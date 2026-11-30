@@ -3,6 +3,8 @@ package org.mywubi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,7 +40,7 @@ internal fun SpellingStrip(model: KeyboardModel, fontSize: TextUnit, modifier: M
     }
 
     val codes = remember(model.candidates) {
-        model.candidates.asSequence().flatMap { it.reverseCodes }.distinct().joinToString("  ")
+        model.candidates.asSequence().flatMap { it.reverseCodes }.distinct().toList()
     }
     var menuIndex by remember(model.epoch, model.query) { mutableStateOf<Int?>(null) }
     BoxWithConstraints(strip) {
@@ -61,9 +63,20 @@ internal fun SpellingStrip(model: KeyboardModel, fontSize: TextUnit, modifier: M
                 }
             }
             if (codes.isNotEmpty()) key(model.query) {
-                Text(codes, Modifier.padding(start = 8.dp).horizontalScroll(rememberScrollState()),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = fontSize,
-                    lineHeight = lineHeight, maxLines = 1, softWrap = false)
+                LazyRow(Modifier.weight(1f).fillMaxHeight().padding(start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    items(codes, key = { it }) { code ->
+                        val choose = {
+                            dispatch(JSONObject().put("ResolveGroupCode", JSONArray().put(JSONObject(model.query)).put(code)))
+                        }
+                        Text(code, Modifier.fillMaxHeight()
+                            .clickable(enabled = model.enabled, role = Role.Button, onClick = choose)
+                            .imeAction("选择编码 $code", model.enabled, choose)
+                            .wrapContentSize().padding(horizontal = 4.dp),
+                            color = codeColor, fontSize = fontSize, lineHeight = lineHeight,
+                            textDecoration = TextDecoration.Underline, maxLines = 1, softWrap = false)
+                    }
+                }
             }
         }
     }

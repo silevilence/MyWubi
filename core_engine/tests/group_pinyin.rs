@@ -128,6 +128,13 @@ fn pinyin_group_session_commits_without_exposing_hint_and_returns_to_main() {
     assert_eq!(window.candidates[0].text, "你好");
     let plan = apply(
         &mut s,
+        Action::ResolveGroupCode(window.query_revision, "ni'hao".into()),
+    );
+    assert_eq!(plan.op, EditSessionOp::NoOp);
+    assert_eq!(s.snapshot().spelling, "nihao");
+    let window = s.candidate_window(0, 10);
+    let plan = apply(
+        &mut s,
         Action::SelectCandidate(window.query_revision, window.candidates[0].id),
     );
     assert!(matches!(plan.op,EditSessionOp::CommitAndReplace{ref text,..} if text=="你好"));

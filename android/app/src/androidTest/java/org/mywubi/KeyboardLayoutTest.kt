@@ -34,6 +34,7 @@ class KeyboardLayoutTest {
         val device = UiDevice.getInstance(instrumentation)
         val height = java.util.concurrent.atomic.AtomicInteger()
         val ready = KeyboardModel(enabled=true, modesAvailable=true, pinyinAvailable=true)
+        val events = CopyOnWriteArrayList<Any>()
         var model by mutableStateOf(ready)
         var layoutState by mutableStateOf("idle")
         val rendered = java.util.concurrent.atomic.AtomicReference<String>()
@@ -53,7 +54,7 @@ class KeyboardLayoutTest {
                     Box(Modifier.fillMaxSize(), contentAlignment=Alignment.BottomCenter) {
                         Box(Modifier.onSizeChanged { height.set(it.height) }
                             .semantics { contentDescription = "layout:$layoutState" }) {
-                            Keyboard(model, {}, {}, switchIme={})
+                            Keyboard(model, { events.add(it) }, {}, switchIme={})
                             val state = layoutState
                             SideEffect { rendered.set(state) }
                         }
@@ -76,8 +77,8 @@ class KeyboardLayoutTest {
                 "clipboard" to ready.copy(clipboard="beancount 今日确认 ".repeat(15)),
                 "composing" to ready.copy(spelling="j", candidates=candidates),
                 "grouped" to ready.copy(spelling="[qw][ert]", groupPositions=listOf("qw" to null, "ert" to null),
-                    candidates=listOf(candidates[0].copy(reverseCodes=listOf("wwww", "qqqq")),
-                        candidates[1].copy(reverseCodes=listOf("wwww", "qwwq")))),
+                    candidates=listOf(candidates[0].copy(reverseCodes=listOf("we", "qr")),
+                        candidates[1].copy(reverseCodes=listOf("we") + ('a'..'z').map { "qt$it" }))),
                 "no matches" to ready.copy(spelling="zzzz"),
                 "long spelling" to ready.copy(spelling="abcdefghijklmnopqrstuvwxyz".repeat(3)),
                 "cleared" to ready,
@@ -99,7 +100,7 @@ class KeyboardLayoutTest {
                 }
                 if (label == "grouped") {
                     assertTrue(device.hasObject(By.desc("第 2 位 [ert]")))
-                    assertTrue(device.hasObject(By.text("wwww  qqqq  qwwq")))
+                    assertEquals(1, device.findObjects(By.desc("选择编码 we").clickable(true)).size)
                     assertFalse(device.hasObject(By.text("筛选")))
                     if (landscape && fontScale == null) {
                         device.takeScreenshot(File(instrumentation.targetContext.filesDir, "keyboard-landscape-grouped.png"))
@@ -124,7 +125,7 @@ class KeyboardLayoutTest {
                     val candidateBounds = candidate.visibleBounds
                     val spellingNodes = when (label) {
                         "composing" -> listOf(By.text(next.spelling))
-                        "grouped" -> listOf(By.desc("第 2 位 [ert]"), By.text("wwww  qqqq  qwwq"))
+                        "grouped" -> listOf(By.desc("第 2 位 [ert]"), By.desc("选择编码 we"))
                         else -> emptyList()
                     }
                     for (selector in spellingNodes) {
@@ -145,6 +146,22 @@ class KeyboardLayoutTest {
                             assertEquals("Both touch targets should fill the row", candidateBounds.bottom, fullCode.bottom)
                         }
                     }
+                }
+                if (label == "grouped") {
+                    val strip = device.findObject(By.scrollable(true).hasDescendant(By.desc("选择编码 we"))).visibleBounds
+                    val last = By.desc("选择编码 qtz")
+                    for (attempt in 0 until 20) {
+                        if (findFresh(device, last, 100) != null) break
+                        device.swipe(strip.right - strip.width() / 5, strip.centerY(),
+                            strip.left + strip.width() / 5, strip.centerY(), 24)
+                        device.waitForIdle()
+                    }
+                    val lastCode = requireNotNull(findFresh(device, last, 2000)) { "Last code is still offscreen" }
+                    assertTrue("Sliding codes must keep the current selection", events.isEmpty())
+                    lastCode.click()
+                    device.waitForIdle()
+                    val choice = events.single() as org.json.JSONObject
+                    assertEquals("qtz", choice.getJSONArray("ResolveGroupCode").getString(1))
                 }
                 if (landscape) {
                     // The full-width landscape keyboard distributes each letter row evenly.

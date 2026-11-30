@@ -98,6 +98,7 @@ pub enum Action {
     ),
     InputGroup(crate::group_input::MappingIdentity, String),
     ResolveGroup(QueryRevision, usize, char),
+    ResolveGroupCode(QueryRevision, String),
     ClearGroupResolution(QueryRevision, usize),
     UndoGroupResolution(QueryRevision),
     Legacy(InputEvent),
@@ -686,6 +687,7 @@ impl SemanticEngine {
             Action::BindMapping(..)
             | Action::InputGroup(..)
             | Action::ResolveGroup(..)
+            | Action::ResolveGroupCode(..)
             | Action::ClearGroupResolution(..)
             | Action::UndoGroupResolution(..) => true,
             Action::SelectCandidate(revision, id) => {
@@ -831,6 +833,7 @@ impl SemanticEngine {
             Action::BindMapping(..)
             | Action::InputGroup(..)
             | Action::ResolveGroup(..)
+            | Action::ResolveGroupCode(..)
             | Action::ClearGroupResolution(..)
             | Action::UndoGroupResolution(..) => {
                 return ActionResult::rejected(Rejection::InvalidCode)
@@ -1026,6 +1029,7 @@ impl SemanticEngine {
             Action::BindMapping(..)
             | Action::InputGroup(..)
             | Action::ResolveGroup(..)
+            | Action::ResolveGroupCode(..)
             | Action::ClearGroupResolution(..)
             | Action::UndoGroupResolution(..) => {
                 return Some(ActionResult::rejected(Rejection::InvalidCode))

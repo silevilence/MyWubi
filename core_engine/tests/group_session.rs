@@ -160,6 +160,48 @@ fn clearing_a_position_restores_ambiguity_and_enter_requires_resolution() {
     assert!(matches!(plan.op,EditSessionOp::CommitAndReplace{ref text,..} if text=="k"));
 }
 #[test]
+fn full_code_filters_existing_positions_atomically_and_waits_for_selection() {
+    let mut r = runtime(1, true);
+    Arc::make_mut(&mut r).dict =
+        Dictionary::from_text("---\nmax_code_len: 3\n---\njkk\t甲\nkkk\t乙\n").unwrap();
+    let mut s = Session::new(&r, BehaviorProfile::TouchV1, HostContext::default());
+    bind_pairs(&mut s);
+    for _ in 0..2 {
+        apply(&mut s, Action::InputGroup(identity(), "pair".into()));
+    }
+    let query = s.candidate_window(0, 0).query_revision;
+    for invalid in ["j", "jx"] {
+        assert!(s
+            .prepare(Action::ResolveGroupCode(query, invalid.into()))
+            .is_err());
+        assert_eq!(s.snapshot().spelling, "[jk][jk]");
+    }
+    assert_eq!(
+        apply(&mut s, Action::ResolveGroupCode(query, "jkk".into())).op,
+        EditSessionOp::NoOp
+    );
+    assert_eq!(s.snapshot().spelling, "jk");
+    assert!(s
+        .prepare(Action::ResolveGroupCode(query, "kkk".into()))
+        .is_err());
+    let window = s.candidate_window(0, 10);
+    assert_eq!(window.total, 1);
+    assert_eq!(window.candidates[0].text, "甲");
+    apply(
+        &mut s,
+        Action::ClearGroupResolution(window.query_revision, 1),
+    );
+    assert_eq!(s.snapshot().spelling, "j[jk]");
+    apply(&mut s, Action::InputGroup(identity(), "pair".into()));
+    let query = s.candidate_window(0, 0).query_revision;
+    assert_eq!(
+        apply(&mut s, Action::ResolveGroupCode(query, "jkk".into())).op,
+        EditSessionOp::NoOp
+    );
+    assert_eq!(s.snapshot().spelling, "jkk");
+}
+
+#[test]
 fn backspace_deletes_one_position_and_keeps_other_selections() {
     let mut r = runtime(1, false);
     Arc::make_mut(&mut r)

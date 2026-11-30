@@ -120,4 +120,6 @@ JNI 使用同一 facade，设备等价验收记录归 CP-13。
 
 `ResolveGroup(query_revision, position, character)` 明确一个位置，`ClearGroupResolution(query_revision, position)` 恢复该位置的原始字符组。退格直接删除末位；旧客户端仍可显式调用 `UndoGroupResolution(query_revision)`。`State.groups` 返回原始 positions、selected 和映射身份；候选剪枝不改变 positions。提示仅显示于键盘，不能写宿主 preedit。未确定回车/原文提交拒绝并提示先选词/消歧；失焦不把组标记当原文提交。密码及 Direct 在 Session 层拒绝组动作。
 
+安卓编码栏使用 `ResolveGroupCode(query_revision, code)` 一次选好已输入的各位字母，再刷新候选。完整编码比已输入的位数长时，只取对应的前缀。点编码后仍可逐位修改或选词上屏。查询已过期、编码过短或字母与字符组不匹配时，整次操作失效。
+
 `groups.json` 由 Rust 和 Android JNI 测试共同消费。组检索及上屏策略分别在 AK-07/08 扩展，不以协议测试替代最终真实宿主验收。

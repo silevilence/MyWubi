@@ -46,6 +46,7 @@ impl SemanticEngine {
                 action,
                 Action::InputGroup(..)
                     | Action::ResolveGroup(..)
+                    | Action::ResolveGroupCode(..)
                     | Action::ClearGroupResolution(..)
                     | Action::UndoGroupResolution(..)
             )
@@ -59,6 +60,7 @@ impl SemanticEngine {
             && matches!(
                 action,
                 Action::ResolveGroup(..)
+                    | Action::ResolveGroupCode(..)
                     | Action::ClearGroupResolution(..)
                     | Action::UndoGroupResolution(..)
             )
@@ -139,6 +141,40 @@ impl SemanticEngine {
                     .ok_or(Rejection::StaleCandidate)?
                     .resolve(*index, *character)
                     .map_err(Rejection::Unavailable)?;
+            }
+            Action::ResolveGroupCode(query, code) => {
+                if *query != self.candidate_window(0, 0).query_revision {
+                    return Err(Rejection::StaleCandidate);
+                }
+                let pinyin = self.sm.mode == InputMode::Pinyin;
+                let sequence = self.sm.groups.as_mut().ok_or(Rejection::StaleCandidate)?;
+                let mut letters = code.chars().peekable();
+                let mut choices = Vec::new();
+                for (index, position) in sequence.positions.iter().enumerate() {
+                    // Pinyin lookup also matches an implicit syllable boundary.
+                    if pinyin
+                        && letters.peek() == Some(&'\'')
+                        && !position.characters.contains('\'')
+                    {
+                        letters.next();
+                    }
+                    let letter = letters.next().ok_or(Rejection::InvalidCode)?;
+                    if !position.characters.contains(letter) {
+                        return Err(Rejection::InvalidCode);
+                    }
+                    if position.characters.chars().count() > 1 && position.selected != Some(letter)
+                    {
+                        choices.push((index, letter));
+                    }
+                }
+                if choices.is_empty() {
+                    return Ok(Transition::None);
+                }
+                for (index, letter) in choices {
+                    sequence
+                        .resolve(index, letter)
+                        .map_err(Rejection::Unavailable)?;
+                }
             }
             Action::ClearGroupResolution(query, index) => {
                 if *query != self.candidate_window(0, 0).query_revision {

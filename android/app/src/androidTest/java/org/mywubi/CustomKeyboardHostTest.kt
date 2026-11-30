@@ -164,6 +164,23 @@ class CustomKeyboardHostTest {
             key("g");key("g");key("l");key("l");candidate("一");expect("一")
             key("退格");expect("")
             switchLayout("shape14","GH")
+            key("OP"); key("QW"); key("BN")
+            assertTrue(device.hasObject(By.descStartsWith("候选 炮，")))
+            val code = By.desc("选择编码 pqbb")
+            val codeStrip = By.scrollable(true).hasDescendant(By.descStartsWith("选择编码 "))
+            if (!device.hasObject(code)) {
+                requireNotNull(device.findObject(codeStrip)).scrollUntil(Direction.RIGHT, Until.hasObject(code))
+            }
+            key("选择编码 pqbb")
+            for ((index, letter) in "pqb".withIndex()) {
+                assertTrue(device.hasObject(By.desc("第 ${index + 1} 位 $letter")))
+            }
+            expect("")
+            assertTrue(device.findObject(hostEditor).isFocused)
+            assertFalse(device.hasObject(By.descStartsWith("候选 炮，")))
+            device.dumpWindowHierarchy(File(context.filesDir, "group-code-filtered.xml"))
+            candidate("宛"); expect("宛")
+            key("退格"); expect("")
             val paired = listOf("q", "w")
             hold("QW", paired, "w", cancel = true); expect("")
             hold("QW", paired, "w"); expect("w")
