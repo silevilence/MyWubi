@@ -94,10 +94,31 @@ jobs:
           python-version: '3.12'
       - name: Prepare pinned ONNX runtime
         run: python -m pip install onnxruntime==1.31.1
-      - uses: humbletim/install-vulkan-sdk@v1.2
+      - name: Cache Vulkan SDK installer
+        uses: actions/cache@v4
         with:
-          version: 1.4.313.0
-          cache: true
+          path: ${{ runner.temp }}/vulkansdk-windows-X64-1.4.363.1.exe
+          key: vulkan-sdk-windows-x64-1.4.363.1
+      - name: Install and verify Vulkan SDK
+        shell: pwsh
+        run: |
+          $version = '1.4.363.1'
+          $file = "vulkansdk-windows-X64-$version.exe"
+          $installer = Join-Path $env:RUNNER_TEMP $file
+          if (!(Test-Path -LiteralPath $installer)) {
+            Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$version/windows/$file" -OutFile $installer
+          }
+          if ((Get-FileHash -LiteralPath $installer).Hash -ne 'c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a') {
+            throw 'Unexpected Vulkan SDK installer SHA-256'
+          }
+          $sdk = Join-Path $env:RUNNER_TEMP "VulkanSDK\$version"
+          $install = Start-Process -FilePath $installer -ArgumentList "--root `"$sdk`" --accept-licenses --default-answer --confirm-command install" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Vulkan SDK installer exited with $($install.ExitCode)" }
+          foreach ($file in 'Include/vulkan/vulkan.h', 'Include/vulkan/vulkan.hpp', 'Lib/vulkan-1.lib', 'Bin/glslc.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $sdk $file) -PathType Leaf)) { throw "Missing Vulkan SDK file: $file" }
+          }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
       - name: Build Windows application and CPU and Vulkan components
         shell: pwsh
         env:
