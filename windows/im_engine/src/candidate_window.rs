@@ -29,6 +29,7 @@ const SHUTDOWN_TIMEOUT_MS: u64 = 500;
 struct WindowData {
     data_src: std::sync::Arc<ArcSwap<CandidateData>>,
     target: HWND,
+    search_host: bool,
     hits: std::cell::RefCell<Vec<(RECT, u64, usize)>>,
     pressed: std::cell::Cell<Option<(u64, usize)>>,
     renderer: std::cell::RefCell<crate::candidate_renderer::Renderer>,
@@ -245,6 +246,15 @@ fn run_window_thread(
     let window_data = Box::new(WindowData {
         data_src,
         target: HWND(target as *mut c_void),
+        search_host: std::env::current_exe().ok().is_some_and(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    ["SearchApp.exe", "SearchHost.exe", "SearchUI.exe"]
+                        .iter()
+                        .any(|host| name.eq_ignore_ascii_case(host))
+                })
+        }),
         hits: Default::default(),
         pressed: Default::default(),
         renderer: Default::default(),
@@ -347,9 +357,11 @@ unsafe extern "system" fn wnd_proc(
         WM_NCHITTEST => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowData;
             if !ptr.is_null() {
-                // The palette's gaps and empty grid space must receive inactive
-                // window scrolling too. MA_NOACTIVATE still preserves host focus.
-                if (*ptr).data_src.load().browser.is_some() {
+                // Returning HTTRANSPARENT on padding can keep Windows Search and
+                // the candidate thread waking each other for the same stationary
+                // pointer in Citrix. Click actions still require a candidate hit.
+                // The special-input palette also receives scrolling in its gaps.
+                if (*ptr).search_host || (*ptr).data_src.load().browser.is_some() {
                     return LRESULT(HTCLIENT as isize);
                 }
                 let mut point = POINT {
@@ -558,6 +570,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn search_candidate_padding_handles_hit_tests() {
+        let mut data = WindowData {
+            data_src: std::sync::Arc::new(ArcSwap::from_pointee(CandidateData::default())),
+            target: HWND::default(),
+            search_host: false,
+            hits: Default::default(),
+            pressed: Default::default(),
+            renderer: Default::default(),
+        };
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                20,
+                20,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::addr_of_mut!(data) as isize);
+            let hit = || wnd_proc(hwnd, WM_NCHITTEST, WPARAM(0), LPARAM(0x000A000A)).0;
+            let normal = hit();
+            data.search_host = true;
+            let search = hit();
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(hwnd).unwrap();
+            assert_eq!(normal, HTTRANSPARENT as isize);
+            assert_eq!(search, HTCLIENT as isize);
+        }
+    }
+
     thread_local! {
         static RESIZES: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -599,6 +649,7 @@ mod tests {
         let window_data = WindowData {
             data_src: std::sync::Arc::new(ArcSwap::from_pointee(data)),
             target: HWND::default(),
+            search_host: false,
             hits: Default::default(),
             pressed: Default::default(),
             renderer: Default::default(),
