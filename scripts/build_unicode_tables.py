@@ -81,6 +81,7 @@ def build():
     old = set()
     for entries in (math_entries(), punctuation_entries(), symbol_entries()):
         old.update(text for text, *_ in entries)
+    emoji_only = {e['text'] for e in json.loads((DIR/'emoji.mwe').read_text(encoding='utf-8').split('\n',1)[1])['entries']}
     for kind in ('emoji', 'kaomoji', 'kana'):
         old.update(e['text'] for e in json.loads((DIR/f'{kind}.mwe').read_text(encoding='utf-8').split('\n',1)[1])['entries'])
     tables = {kind: {} for kind in CATEGORIES}
@@ -95,6 +96,9 @@ def build():
     for cp, name, gc in records:
         block = blocks.get(cp,'No_Block')
         kind = classify(cp,name,gc,block,scripts.get(cp,'Unknown'))
+        if chr(cp) in emoji_only:
+            excluded['dedicated_emoji'] += 1
+            continue
         if cp in invisible:
             if kind: excluded['default_ignorable'] += 1
             continue
@@ -143,7 +147,7 @@ def build():
             entries = {text: entries[text] for text in ordered}
         for order, entry in enumerate(entries.values()):
             entry.update(order=order,sources=['unicode-18','mywubi-curated'])
-        document = dict(kind=kind,name=f'Unicode 18 {CATEGORIES[kind]}',version='18.0.0-1',sources=[
+        document = dict(kind=kind,name=f'Unicode 18 {CATEGORIES[kind]}',version=('18.0.0-2' if kind in ('arrows', 'enclosed', 'shapes', 'symbols') else '18.0.0-1'),sources=[
             dict(id='unicode-18',url='https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt',revision='18.0.0',license='Unicode-3.0',notice=notice),
             dict(id='mywubi-curated',url='local:scripts/build_unicode_tables.py',revision='1',license='MIT',notice=own_notice)],entries=list(entries.values()))
         encoded = document_text(document)

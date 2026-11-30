@@ -116,7 +116,13 @@ impl Components {
         let trusted = runtime::catalog().unwrap_or_default();
         for c in &self.catalog {
             ui.group(|ui| {
-                ui.strong(format!("{} · {}", c.id, c.version));
+                let label = match c.id.as_str() {
+                    "vulkan" => "GPU 加速（Vulkan）",
+                    "cuda" => "GPU 加速（CUDA）",
+                    "cpu" => "CPU 推理",
+                    other => other,
+                };
+                ui.strong(format!("{label} · {}", c.version));
                 if !trusted.iter().any(|known| known.key() == c.key()) {
                     ui.label("旧组件版本；当前应用不会自动启用，可在不被占用时移除。");
                 }

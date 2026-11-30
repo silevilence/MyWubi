@@ -41,11 +41,11 @@
     },
     "enclosed": {
       "label": "圈号与括号",
-      "ucd_expected": 679,
-      "previously_available": 44,
+      "ucd_expected": 655,
+      "previously_available": 20,
       "previously_missing": 635,
-      "entries": 679,
-      "sha256": "10215f287428c502d494797855791daaaeec9ce79305ebfab60ebc4b176d2305"
+      "entries": 655,
+      "sha256": "f2f4295254ea2a6ed42bd2f0c0bd224e65483109060256aaefbe4100541b20b2"
     },
     "numbers": {
       "label": "数字形式",
@@ -57,11 +57,11 @@
     },
     "arrows": {
       "label": "箭头",
-      "ucd_expected": 840,
-      "previously_available": 30,
+      "ucd_expected": 827,
+      "previously_available": 17,
       "previously_missing": 810,
-      "entries": 840,
-      "sha256": "f9d550dcaeeec87d6902d9309b3265f6203bbed442ea441d071e6f1d013d7f65"
+      "entries": 827,
+      "sha256": "c14aca5f45f96e1e1f54de6340ac662c0ccf106b5b60147c0a03167e0a8fc65e"
     },
     "currency": {
       "label": "货币",
@@ -81,11 +81,11 @@
     },
     "shapes": {
       "label": "几何图形",
-      "ucd_expected": 216,
-      "previously_available": 23,
+      "ucd_expected": 201,
+      "previously_available": 8,
       "previously_missing": 193,
-      "entries": 216,
-      "sha256": "32c3d3ab00b72f62fb3119c89db1c84d7179da62422113d50bac950fdb261ff9"
+      "entries": 201,
+      "sha256": "edf3069d568e5b6f612abf88928606beb7480552f2f63907583b29001ef20638"
     },
     "box_drawing": {
       "label": "制表与方块",
@@ -137,11 +137,11 @@
     },
     "symbols": {
       "label": "其他符号",
-      "ucd_expected": 4082,
-      "previously_available": 1166,
-      "previously_missing": 2916,
-      "entries": 4177,
-      "sha256": "46cd4e3a8c30edb5742b1097b4e628a633322291fd31fd1d45bb07554fe3e1cd"
+      "ucd_expected": 2932,
+      "previously_available": 15,
+      "previously_missing": 2917,
+      "entries": 3027,
+      "sha256": "1432b833abdb403cec77ca9497b1481f2e30c870994c75045ea1a8994b2ad98f"
     }
   },
   "excluded_categories": {
@@ -156,7 +156,8 @@
     "Cf": 32,
     "Mc": 463,
     "Zl": 1,
-    "Zp": 1
+    "Zp": 1,
+    "dedicated_emoji": 1202
   },
   "scope": "All assigned, non-default-ignorable P*, S* and N*; Latin/Greek/Cyrillic letters, phonetic and selected combining blocks. No arbitrary scripts, controls, unassigned, private-use or invisible formatting.",
   "missing_symbols_or_punctuation": [],

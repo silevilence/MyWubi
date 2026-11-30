@@ -255,9 +255,47 @@ fn show_table_editor(ui: &mut Ui, state: &mut AppState) {
     let mut save_as = false;
     let mut save_now = false;
     let mut validate_now = false;
+    let table_options: Vec<_> = state
+        .tables
+        .tables()
+        .iter()
+        .map(|name| {
+            (
+                state.tables.directory().join(name),
+                state.tables.label(name).to_owned(),
+                state.tables.table_type(name),
+            )
+        })
+        .collect();
     let mut changed = false;
     {
         let editor = &mut state.tables.editor;
+        if let Some((pinyin, rx)) = &editor.reference_picker {
+            match rx.try_recv() {
+                Ok(Some(path)) => {
+                    let directory = editor.path().parent().unwrap_or(Path::new("."));
+                    let value = path
+                        .strip_prefix(directory)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned();
+                    if *pinyin {
+                        editor.config.temporary.pinyin_table = value;
+                    } else {
+                        editor.config.temporary.english_table = value;
+                    }
+                    editor.reference_picker = None;
+                    changed = true;
+                }
+                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    editor.reference_picker = None
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(150)),
+            }
+        }
+
         ui.label(format!(
             "{}（{} 条）",
             editor.path().display(),
@@ -341,24 +379,77 @@ fn show_table_editor(ui: &mut Ui, state: &mut AppState) {
                         )
                         .changed();
                     ui.end_row();
-                    ui.label("拼音码表（启用拼音必填）");
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut editor.config.temporary.pinyin_table)
-                                .desired_width(400.0)
-                                .hint_text("pinyin.dict"),
-                        )
-                        .changed();
-                    ui.end_row();
-                    ui.label("英文词组码表（可选）");
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut editor.config.temporary.english_table)
-                                .desired_width(400.0)
-                                .hint_text("留空只输入原文"),
-                        )
-                        .changed();
-                    ui.end_row();
+                    let directory = editor.path().parent().unwrap_or(Path::new(".")).to_owned();
+                    for (id, label, empty, value) in [
+                        (
+                            "temporary_pinyin",
+                            "临时拼音码表",
+                            "未选择拼音码表",
+                            &mut editor.config.temporary.pinyin_table,
+                        ),
+                        (
+                            "temporary_english",
+                            "临时英文码表",
+                            "只输入英文原文",
+                            &mut editor.config.temporary.english_table,
+                        ),
+                    ] {
+                        ui.label(label);
+                        let current = directory.join(&*value);
+                        let selected = table_options
+                            .iter()
+                            .find(|(p, _, _)| *p == current)
+                            .map(|(_, name, _)| name.as_str())
+                            .unwrap_or(if value.is_empty() {
+                                empty
+                            } else {
+                                value.as_str()
+                            });
+                        egui::ComboBox::from_id_source(id)
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                changed |=
+                                    ui.selectable_value(value, String::new(), empty).changed();
+                                for (path, name, kind) in &table_options {
+                                    if id == "temporary_pinyin"
+                                        && *kind != Some(core_engine::TableType::Pinyin)
+                                    {
+                                        continue;
+                                    }
+                                    let relative = path.strip_prefix(&directory).unwrap_or(path);
+                                    changed |= ui
+                                        .selectable_value(
+                                            value,
+                                            relative.to_string_lossy().into_owned(),
+                                            format!("{name}（{}）", relative.display()),
+                                        )
+                                        .changed();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        editor.reference_picker.is_none(),
+                                        egui::Button::new("浏览其他码表…"),
+                                    )
+                                    .clicked()
+                                {
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    let directory = directory.clone();
+                                    let ctx = ui.ctx().clone();
+                                    std::thread::spawn(move || {
+                                        let _ = tx.send(
+                                            rfd::FileDialog::new()
+                                                .set_directory(directory)
+                                                .add_filter("码表", &["dict"])
+                                                .pick_file(),
+                                        );
+                                        ctx.request_repaint();
+                                    });
+                                    editor.reference_picker = Some((id == "temporary_pinyin", rx));
+                                    ui.close_menu();
+                                }
+                            });
+                        ui.end_row();
+                    }
                     ui.label("候选提示");
                     changed |= ui
                         .checkbox(

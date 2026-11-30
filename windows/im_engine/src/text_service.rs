@@ -152,8 +152,8 @@ fn fixed_utf16<const N: usize>(text: &str) -> [u16; N] {
     output
 }
 
-fn create_lang_bar_icon(text: &str, ink: [u8; 3]) -> Result<HICON> {
-    const SIZE: i32 = 16;
+fn create_lang_bar_icon(text: &str, ink: [u8; 3], size: i32) -> Result<HICON> {
+    let size = size.clamp(16, 128);
 
     // SAFETY: Every GDI handle created here is restored/deleted before return.
     // CreateIconIndirect copies both bitmaps, so the returned HICON owns no
@@ -167,8 +167,8 @@ fn create_lang_bar_icon(text: &str, ink: [u8; 3]) -> Result<HICON> {
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: SIZE,
-                biHeight: -SIZE,
+                biWidth: size,
+                biHeight: -size,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -194,7 +194,7 @@ fn create_lang_bar_icon(text: &str, ink: [u8; 3]) -> Result<HICON> {
         let old_bitmap = SelectObject(dc, HGDIOBJ(color.0));
 
         let font = CreateFontW(
-            -14,
+            -(size * 15 / 16),
             0,
             0,
             0,
@@ -220,14 +220,14 @@ fn create_lang_bar_icon(text: &str, ink: [u8; 3]) -> Result<HICON> {
         // Render white coverage first; a dark glyph still needs opaque strokes.
         let _ = SetTextColor(dc, COLORREF(0x00ffffff));
 
-        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (SIZE * SIZE * 4) as usize);
+        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (size * size * 4) as usize);
         pixels.fill(0);
         let mut utf16: Vec<u16> = text.encode_utf16().collect();
         let mut rect = RECT {
             left: 0,
             top: 0,
-            right: SIZE,
-            bottom: SIZE,
+            right: size,
+            bottom: size,
         };
         let drawn = DrawTextW(
             dc,
@@ -245,8 +245,8 @@ fn create_lang_bar_icon(text: &str, ink: [u8; 3]) -> Result<HICON> {
             pixel[3] = alpha;
         }
 
-        let mask_bits = [0u8; 32];
-        let mask = CreateBitmap(SIZE, SIZE, 1, 1, Some(mask_bits.as_ptr().cast()));
+        let mask_bits = vec![0u8; (((size + 15) / 16) * 2 * size) as usize];
+        let mask = CreateBitmap(size, size, 1, 1, Some(mask_bits.as_ptr().cast()));
         let icon = if drawn != 0 && !mask.is_invalid() {
             CreateIconIndirect(&ICONINFO {
                 fIcon: true.into(),
@@ -1035,7 +1035,12 @@ impl TextService {
         let wide: Vec<u16> = spelling.encode_utf16().collect();
         unsafe { range.SetText(ec, 0, &wide) }?;
         self.set_range_display_attribute(context, ec, &range, attr)?;
-        Ok(get_range_position(context, ec, &range))
+        // Query a collapsed copy so a wrapped composition follows its insertion end.
+        let position = unsafe { range.Clone() }.ok().and_then(|end| {
+            unsafe { end.Collapse(ec, TF_ANCHOR_END) }.ok()?;
+            get_range_position(context, ec, &end)
+        });
+        Ok(position)
     }
 
     fn edit_session_commit_and_replace(
@@ -1305,7 +1310,12 @@ impl TextService {
     }
 
     /// 两个按键回调共用同一组模式、修饰键与编码规则。
-    fn translated_key(&self, wparam: WPARAM, lparam: LPARAM) -> Option<InputEvent> {
+    fn translated_key(
+        &self,
+        context: Option<&ITfContext>,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<InputEvent> {
         self.sync_runtime_if_needed();
         self.track_shift_toggle_keydown(wparam);
         if !self.input.recover(|op| self.run_edit(op, None))
@@ -1315,14 +1325,30 @@ impl TextService {
             return None;
         }
         let config = self.config_snapshot();
-        key_filter::translate_for_mode(
+        let event = key_filter::translate_for_mode(
             wparam.0,
             lparam.0,
             self.input.selecting(),
             &config.hotkey,
             self.input.mode(),
             self.input.temporary_trigger(),
-        )
+        )?;
+        if config.basic.ascii_punctuation_after_digit
+            && matches!(event, InputEvent::Symbol(_))
+            && self.input.mode() == core_engine::InputMode::Main
+            && self.composition.lock().is_none()
+            && context.is_some_and(|context| {
+                let prefix = crate::prediction_context::read(context, self.lifecycle.tid(), true);
+                prefix
+                    .text
+                    .as_deref()
+                    .and_then(|text| text.as_bytes().last())
+                    .is_some_and(u8::is_ascii_digit)
+            })
+        {
+            return None;
+        }
+        Some(event)
     }
 }
 
@@ -1434,9 +1460,18 @@ impl ITfLangBarItemButton_Impl for TextService_Impl {
 
     fn GetIcon(&self) -> Result<HICON> {
         let chinese = self.input.chinese();
+        use windows::Win32::UI::{
+            HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi},
+            WindowsAndMessaging::{GetForegroundWindow, SM_CXSMICON},
+        };
+        let size = unsafe {
+            let dpi = GetDpiForWindow(GetForegroundWindow());
+            GetSystemMetricsForDpi(SM_CXSMICON, if dpi == 0 { GetDpiForSystem() } else { dpi })
+        };
         create_lang_bar_icon(
             lang_bar_display(chinese).0,
             crate::skin_runtime::taskbar_ink(),
+            size,
         )
     }
 
@@ -1867,7 +1902,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if !self.prepare_context(_pic.as_ref())? {
             return Ok(BOOL(0));
         }
-        let event = self.translated_key(wparam, lparam);
+        let event = self.translated_key(_pic.as_ref(), wparam, lparam);
         if !key_filter::is_system_modifier_pressed()
             && self
                 .input
@@ -1909,7 +1944,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if !self.prepare_context(pic.as_ref())? {
             return Ok(BOOL(0));
         }
-        let event = self.translated_key(wparam, lparam);
+        let event = self.translated_key(pic.as_ref(), wparam, lparam);
         if !key_filter::is_system_modifier_pressed()
             && self
                 .input
@@ -1953,24 +1988,13 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         }
         self.ensure_candidate_window(pic.as_ref());
         let theme = self.theme_snapshot();
-        let local_query = matches!(
-            self.input.mode(),
-            core_engine::InputMode::Menu
-                | core_engine::InputMode::Emoji
-                | core_engine::InputMode::Kaomoji
-                | core_engine::InputMode::Kana
-                | core_engine::InputMode::Math
-                | core_engine::InputMode::Punctuation
-                | core_engine::InputMode::Symbols
-        );
         let anchor = pic
             .as_ref()
-            .filter(|_| local_query)
             .and_then(|context| {
                 crate::screen_geometry::get_selection_position(context, self.lifecycle.tid())
             })
-            .or(self.candidate_tx.load().anchor)
             .or_else(|| crate::screen_geometry::get_caret_position_win32(theme.font_size))
+            .or_else(|| self.candidate_tx.load().anchor)
             .or_else(crate::screen_geometry::get_cursor_position);
         let editor = pic
             .as_ref()
@@ -2140,7 +2164,7 @@ mod tests {
         };
         for text in ["中", "英"] {
             for ink in [32, 250] {
-                let icon = create_lang_bar_icon(text, [ink; 3]).unwrap();
+                let icon = create_lang_bar_icon(text, [ink; 3], 16).unwrap();
                 let mut info = ICONINFO::default();
                 let mut pixels = [0u8; 1024];
                 unsafe {

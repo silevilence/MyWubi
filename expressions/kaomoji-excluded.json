@@ -2,6 +2,13 @@
   {
     "source": "kaomojiya",
     "location": "smile",
+    "index": 0,
+    "text": "☺︎",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "smile",
     "index": 26,
     "text": "(,,&gt;᎑&lt;,,)",
     "reason": "html_entity_residue"
@@ -397,6 +404,62 @@
     "index": 106,
     "text": "⸜ヤッター(๑&#x27;ᵕ&#x27;๑)⸝*",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "sumairu",
+    "index": 0,
+    "text": "☺︎",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "sumairu",
+    "index": 1,
+    "text": "😊",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "sumairu",
+    "index": 2,
+    "text": "😀",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "sumairu",
+    "index": 3,
+    "text": "😁",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "sumairu",
+    "index": 4,
+    "text": "😄",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "sumairu",
+    "index": 5,
+    "text": "😃",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "sumairu",
+    "index": 6,
+    "text": "🙂",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "sumairu",
+    "index": 7,
+    "text": "🙃",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -1433,6 +1496,160 @@
     "index": 26,
     "text": "(&#x27; × &#x27;)",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 0,
+    "text": "😃",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 3,
+    "text": "🙂",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 5,
+    "text": "😢",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 20,
+    "text": "😍",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 21,
+    "text": "🤗",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 22,
+    "text": "😇",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 23,
+    "text": "😚",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 24,
+    "text": "😙",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 25,
+    "text": "🤭",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 26,
+    "text": "😌",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 27,
+    "text": "🌟",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 28,
+    "text": "💕",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 29,
+    "text": "💗",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 30,
+    "text": "💖",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 31,
+    "text": "💓",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 32,
+    "text": "💝",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 40,
+    "text": "😁",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 42,
+    "text": "😆",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 43,
+    "text": "😂",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 44,
+    "text": "🤣",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 46,
+    "text": "😀",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "america",
+    "index": 49,
+    "text": "😸",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -2588,6 +2805,13 @@
     "index": 58,
     "text": "ෆ ෆ ෆ⸒⸒⸜( ˶&#x27;ᵕ&#x27;˶)⸝",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "animal",
+    "index": 6,
+    "text": "🧸",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -7197,6 +7421,20 @@
   },
   {
     "source": "kaomojiya",
+    "location": "speech-bubble",
+    "index": 74,
+    "text": "💭",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "speech-bubble",
+    "index": 75,
+    "text": "💬",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
     "location": "kiss",
     "index": 19,
     "text": "(ᐢ∩3&lt;ᐢ)︎",
@@ -7940,6 +8178,20 @@
   {
     "source": "kaomojiya",
     "location": "haku",
+    "index": 0,
+    "text": "🤮",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "haku",
+    "index": 1,
+    "text": "🤢",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "haku",
     "index": 22,
     "text": "���ｸ＼( &#x27;ω&#x27;)／ﾊｸ",
     "reason": "html_entity_residue"
@@ -8013,6 +8265,13 @@
     "index": 36,
     "text": "( &#x27;ω&#x27;)/ ﾊｲ!",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "hai",
+    "index": 66,
+    "text": "🙋",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -9941,6 +10200,13 @@
   },
   {
     "source": "kaomojiya",
+    "location": "pien",
+    "index": 63,
+    "text": "🥺",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
     "location": "delicious",
     "index": 39,
     "text": "(๑&gt;◡&lt;๑)ｳﾏｳﾏ",
@@ -9952,6 +10218,20 @@
     "index": 40,
     "text": "ヾ(｡&gt;﹏&lt;｡)ﾉ゛♡",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "ribbon",
+    "index": 0,
+    "text": "🎀",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "ribbon",
+    "index": 1,
+    "text": "🎗",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -10253,6 +10533,13 @@
     "index": 22,
     "text": "💥٩(๑&gt;◡&lt;๑)۶ ok",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "ok",
+    "index": 37,
+    "text": "🆗",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -11051,6 +11338,34 @@
     "index": 55,
     "text": "ヾ(◍&#x27;౪`◍)ﾉﾞ♡",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "glasses",
+    "index": 0,
+    "text": "🤓",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "glasses",
+    "index": 21,
+    "text": "🧐",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "glasses",
+    "index": 22,
+    "text": "👁‍🗨",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "glasses",
+    "index": 37,
+    "text": "🕶️",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -12448,6 +12763,13 @@
   {
     "source": "kaomojiya",
     "location": "karasu",
+    "index": 0,
+    "text": "🐦‍⬛",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "karasu",
     "index": 10,
     "text": "&lt;^)",
     "reason": "html_entity_residue"
@@ -13557,6 +13879,41 @@
     "index": 97,
     "text": "［ &#x27;ω&#x27;⸝⸝⸝ ］💨ﾌﾞｯﾌﾞｯ( •́ฅ•̀ )ｸｻｧ",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "kaze",
+    "index": 12,
+    "text": "🍃",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "kaze",
+    "index": 13,
+    "text": "💨",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "kaze",
+    "index": 14,
+    "text": "🌀",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "kaze",
+    "index": 15,
+    "text": "🌬️",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "kaze",
+    "index": 16,
+    "text": "🌪️",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -15926,6 +16283,13 @@
   },
   {
     "source": "kaomojiya",
+    "location": "oukan",
+    "index": 0,
+    "text": "👑",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
     "location": "sowasowa",
     "index": 6,
     "text": "(*&#x27;ω&#x27;*)...ｿﾜｿﾜ",
@@ -17145,6 +17509,13 @@
   {
     "source": "kaomojiya",
     "location": "hokkori",
+    "index": 0,
+    "text": "☺︎",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "hokkori",
     "index": 13,
     "text": "(｡&gt;ω&lt;｡)",
     "reason": "html_entity_residue"
@@ -18180,6 +18551,69 @@
   },
   {
     "source": "kaomojiya",
+    "location": "star",
+    "index": 76,
+    "text": "🌟",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "star",
+    "index": 77,
+    "text": "💫",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "star",
+    "index": 78,
+    "text": "🌠",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "star",
+    "index": 79,
+    "text": "🤩",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "star",
+    "index": 80,
+    "text": "🌃",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "star",
+    "index": 81,
+    "text": "🌉",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "star",
+    "index": 82,
+    "text": "🌌",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "star",
+    "index": 83,
+    "text": "🪐",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "star",
+    "index": 84,
+    "text": "🔯",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
     "location": "chuui",
     "index": 31,
     "text": "⚠(ง&#x27;̀-&#x27;́)ง⚠",
@@ -18450,6 +18884,34 @@
     "index": 76,
     "text": "(💢&#x27;ω&#x27;)",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "guhehe",
+    "index": 0,
+    "text": "👹",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "guhehe",
+    "index": 1,
+    "text": "👺",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "guhehe",
+    "index": 2,
+    "text": "😈",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "guhehe",
+    "index": 3,
+    "text": "👿",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -19059,6 +19521,13 @@
     "index": 43,
     "text": "ｽﾞｲ((ง -&#x27;ᵕ&#x27;-)วｽﾞｲ",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "piero",
+    "index": 0,
+    "text": "🤡",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",
@@ -20932,6 +21401,13 @@
   {
     "source": "kaomojiya",
     "location": "tegami",
+    "index": 0,
+    "text": "✉︎",
+    "reason": "standalone_emoji"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "tegami",
     "index": 52,
     "text": "(っ&#x27;ω&#x27;)っ))手紙",
     "reason": "html_entity_residue"
@@ -22083,6 +22559,13 @@
     "index": 57,
     "text": "(∩&#x27;-&#x27;⊂)ﾆﾝﾆﾝ♪",
     "reason": "html_entity_residue"
+  },
+  {
+    "source": "kaomojiya",
+    "location": "tsuki",
+    "index": 38,
+    "text": "☪︎",
+    "reason": "standalone_emoji"
   },
   {
     "source": "kaomojiya",

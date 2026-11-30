@@ -279,3 +279,171 @@ fn unfinished_text_survives_frames_and_external_changes_refresh_it() {
     assert_eq!(render(vec![], "#FFFFFF"), "#1");
     assert_eq!(render(vec![], "#123456"), "#123456");
 }
+
+#[test]
+fn settings_controls_select_temporary_tables_and_toggle_categories_independently() {
+    use core_engine::expressions::ExpressionKind;
+    use eframe::egui;
+    use settings::state::Panel;
+    let directory = tempfile::tempdir().unwrap();
+    let path = fixture(directory.path());
+    std::fs::write(
+        directory.path().join("py.dict"),
+        include_str!("../../../core_engine/tests/fixtures/temporary/pinyin.dict"),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("en.dict"),
+        include_str!("../../../core_engine/tests/fixtures/temporary/english.dict"),
+    )
+    .unwrap();
+    let mut state = AppState::load_isolated(path);
+    let ctx = egui::Context::default();
+    ctx.style_mut(|s| s.animation_time = 0.0);
+    let click = |state: &mut AppState, label: &str| click_setting(&ctx, state, label);
+    state.active_panel = Panel::Dictionary;
+    state.tables.editor.open = true;
+    click(&mut state, "一次性临时输入（作为主码表时生效）");
+    click(&mut state, "未选择拼音码表");
+    click(&mut state, "（py.dict）");
+    click(&mut state, "只输入英文原文");
+    click(&mut state, "（en.dict）");
+    assert_eq!(state.tables.editor.config.temporary.pinyin_table, "py.dict");
+    assert_eq!(
+        state.tables.editor.config.temporary.english_table,
+        "en.dict"
+    );
+    assert!(state.tables.editor.is_dirty());
+
+    state.active_panel = Panel::SpecialInput;
+    for kind in ExpressionKind::ALL {
+        let s = state.config.expressions.selection_mut(kind);
+        s.append = kind == ExpressionKind::Emoji;
+        s.search = false;
+    }
+    for (label, append, search) in [
+        ("普通输入时全部追加", true, false),
+        ("全部开放专用模式", true, true),
+        ("普通输入时全部追加", false, true),
+        ("全部开放专用模式", false, false),
+    ] {
+        click(&mut state, label);
+        for kind in ExpressionKind::ALL {
+            let s = state.config.expressions.selection(kind);
+            assert_eq!((s.append, s.search), (append, search), "{kind:?}");
+        }
+    }
+    assert!(state.dirty);
+}
+
+fn settings_frame(
+    ctx: &eframe::egui::Context,
+    state: &mut AppState,
+    events: Vec<eframe::egui::Event>,
+) -> eframe::egui::FullOutput {
+    use eframe::egui::{self, Pos2, RawInput};
+    ctx.run(
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(1500.0, 1200.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| settings::panels::show_active(ui, state));
+        },
+    )
+}
+
+fn click_setting(ctx: &eframe::egui::Context, state: &mut AppState, label: &str) {
+    use eframe::egui::{self, Event};
+    settings_frame(ctx, state, vec![]);
+    let output = settings_frame(ctx, state, vec![]);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text.contains(label) => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing control {label}"));
+    for pressed in [true, false] {
+        settings_frame(
+            ctx,
+            state,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+}
+
+#[test]
+fn appearance_deletes_only_the_confirmed_version_and_refreshes_the_list() {
+    use core_engine::skin::{archive, parameters, preferences::Selection, runtime};
+    use eframe::egui;
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture(dir.path());
+    let store = runtime::store_path(&path);
+    let mut skin = parameters::builtin_package("jade").unwrap();
+    skin.metadata.id = "test.workshop".into();
+    skin.metadata.name = "测试工坊".into();
+    skin.metadata.version = "1.1.3".into();
+    let old = archive::install_package(&store, &skin).unwrap().path;
+    skin.metadata.version = "1.1.4".into();
+    let current = archive::install_package(&store, &skin).unwrap().path;
+    let mut cfg = Config::load(&path).unwrap();
+    cfg.skins.windows.selection = Some(Selection {
+        id: skin.metadata.id,
+        version: skin.metadata.version,
+        component: "jade".into(),
+    });
+    cfg.save(&path).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let mut state = AppState::load_isolated(path.clone());
+    state.active_panel = settings::state::Panel::Appearance;
+    let ctx = egui::Context::default();
+    ctx.style_mut(|s| s.animation_time = 0.0);
+    let click = |state: &mut AppState, label: &str| click_setting(&ctx, state, label);
+    click(&mut state, "管理已安装皮肤");
+    click(&mut state, "删除…");
+    click(&mut state, "取消");
+    assert!(old.is_file());
+    // A pending choice must be protected, and the saved active skin is still protected by the core.
+    state
+        .config
+        .skins
+        .windows
+        .selection
+        .as_mut()
+        .unwrap()
+        .version = "1.1.3".into();
+    click(&mut state, "删除…");
+    click(&mut state, "确认删除");
+    assert!(state.status_msg.as_deref().unwrap().contains("正在使用"));
+    assert!(current.is_file() && old.is_file());
+    state.config.skins.windows.selection = cfg.skins.windows.selection;
+    click(&mut state, "删除…");
+    click(&mut state, "确认删除");
+    assert!(!old.exists() && current.is_file());
+    assert_eq!(std::fs::read(path).unwrap(), saved);
+    let frame = settings_frame(&ctx, &mut state, vec![]);
+    let has_label = |label| {
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text.contains(label)))
+    };
+    assert!(has_label("测试工坊 · 1.1.4") && has_label("已选用"));
+    assert!(!has_label("测试工坊 · 1.1.3") && !has_label("删除…"));
+}

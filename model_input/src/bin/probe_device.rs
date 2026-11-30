@@ -51,17 +51,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for index in 0..iterations {
         let mut key = template.key;
         key.request = index as u64;
-        let request = ProposalRequest {
-            key,
-            language: "zh".into(),
-            prefix: ["北京", "明天去", "我想喝"][index % 3].into(),
-            limit: 3,
-        };
         let start = Instant::now();
-        let result = backend.propose(&request, &control());
+        let prefix = ["北京", "明天去", "我想喝"][index % 3];
+        let (event, result) = if manifest.capabilities.proposes_words {
+            let request = ProposalRequest {
+                key,
+                language: "zh".into(),
+                prefix: prefix.into(),
+                limit: 3,
+            };
+            (
+                "prediction",
+                serde_json::to_value(backend.propose(&request, &control()))?,
+            )
+        } else {
+            let mut request = template.clone();
+            request.key = key;
+            request.prefix = prefix.into();
+            (
+                "score",
+                serde_json::to_value(backend.score(&request, &control()))?,
+            )
+        };
         println!(
             "{}",
-            serde_json::json!({"event":"prediction","index":index,"prefix":request.prefix,"ms":start.elapsed().as_secs_f64()*1000.,"result":result,"execution":*state.lock().map_err(|_| "status lock")?})
+            serde_json::json!({"event":event,"index":index,"prefix":prefix,"ms":start.elapsed().as_secs_f64()*1000.,"result":result,"execution":*state.lock().map_err(|_| "status lock")?})
         );
         backend.reset();
     }

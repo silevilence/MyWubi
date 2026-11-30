@@ -75,6 +75,13 @@ pub fn decode(package: &Package, images: &Images) -> Result<Cache, Error> {
     Ok(cache)
 }
 
+/// Leave a bounded column for the full figure; narrow monitors keep room for text.
+pub(crate) fn portrait_width(cache: &Cache, width: f32, scale: f32) -> f32 {
+    cache
+        .get("portrait")
+        .map_or(0.0, |_| (96.0 * scale).min(width / 3.0))
+}
+
 impl super::Bitmap {
     /// Composite image layers behind transparent native text in premultiplied BGRA.
     pub fn skin_background(
@@ -97,6 +104,15 @@ impl super::Bitmap {
                 [0.0, 0.0, self.width as f32, self.height as f32],
                 scale,
             );
+        }
+        if let Some(image) = cache.get("portrait") {
+            let width = self.width as f32;
+            let height = self.height as f32;
+            let ratio = (portrait_width(cache, width, scale) / image.pixels.width as f32)
+                .min(height / image.pixels.height as f32);
+            let left = width - image.pixels.width as f32 * ratio;
+            let top = height - image.pixels.height as f32 * ratio;
+            paint(&mut output, image, [left, top, width, height], scale);
         }
         if let Some(image) = cache.get("selected") {
             for rect in selected {

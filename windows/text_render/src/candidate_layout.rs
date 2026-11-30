@@ -1,6 +1,6 @@
 //! Measured candidate layout; the same rectangles drive drawing and hit testing.
 use crate::candidate_data::CandidateData;
-use crate::{coverage::inspect, TextLayout, TextSpan, TextSystem};
+use crate::{coverage::expression_layout, TextLayout, TextSpan, TextSystem};
 use core_engine::{candidates::ExpressionPhase, expressions::ExpressionKind};
 use windows::core::Result;
 
@@ -64,7 +64,9 @@ impl Scene {
             .max(selected_insets[1] + selected_insets[3]);
         let spacing = pad.max(selected_insets[0] + selected_insets[2]);
         let left = pad.max(background_insets[0]).max(selected_insets[0]);
-        let right = pad.max(background_insets[2]).max(selected_insets[2]);
+        let right = pad.max(background_insets[2]).max(selected_insets[2]).max(
+            crate::skin_images::portrait_width(&data.theme.images, max_width, dip),
+        );
         // On a narrow monitor, leave room for the candidate before allocating artwork margins.
         let inset_budget = (max_width - size * 2.0 - 6.0).max(0.0);
         let inset_scale = (inset_budget / (left + right)).min(1.0);
@@ -85,20 +87,23 @@ impl Scene {
         };
         let mut header = Vec::new();
         let layout = parameters.map_or("auto", |p| p.text("layout"));
+        let menu = data.mode == core_engine::InputMode::Menu;
         let ordinary_row = layout != "vertical"
             && !data.spelling.is_empty()
             && data.expression.is_none()
             && data.notices.is_empty()
+            && !menu
             && data.controls.iter().all(|c| {
                 matches!(
                     c.id,
                     crate::candidate_data::PREVIOUS_PAGE | crate::candidate_data::NEXT_PAGE
                 )
             });
+        let inline_pages = ordinary_row || menu;
         if let Some(query) = &data.expression {
             header.push(format!(
                 "{} · {}",
-                data.mode_label,
+                data.mode.label(),
                 if query.phase == ExpressionPhase::Editing {
                     if query.input == core_engine::candidates::ExpressionInput::Literal {
                         "字面别名"
@@ -123,12 +128,12 @@ impl Scene {
             if let Some(message) = &query.message {
                 header.push(message.clone());
             }
-        } else if ordinary_row {
+        } else if inline_pages {
             // The spelling shares its row with page navigation below.
         } else if !data.spelling.is_empty() {
             header.push(data.spelling.clone());
-        } else if !data.mode_label.is_empty() {
-            header.push(data.mode_label.clone());
+        } else if !data.mode.label().is_empty() {
+            header.push(data.mode.label().to_owned());
         }
         for line in header {
             let layout = system.layout(&line, font, size, content_width)?;
@@ -152,11 +157,20 @@ impl Scene {
             } else {
                 font
             };
-            let fallback = if item.expression_kind.is_some() {
-                let raw = system.layout(&item.text, family, size, 100_000.0)?;
-                inspect(&raw)?.needs_fallback(item.expression_kind == Some(ExpressionKind::Emoji))
+            let (family, fallback) = if let Some(kind) = item.expression_kind {
+                match expression_layout(
+                    system,
+                    &item.text,
+                    family,
+                    size,
+                    100_000.0,
+                    kind == ExpressionKind::Emoji,
+                )? {
+                    Some((supported, _)) => (supported, false),
+                    None => (family, true),
+                }
             } else {
-                false
+                (family, false)
             };
             let text = if fallback {
                 let codes = item
@@ -250,7 +264,7 @@ impl Scene {
             .iter()
             .map(|item| item.layout.width + spacing)
             .sum::<f32>();
-        if ordinary_row {
+        if inline_pages {
             let mut navigation = Vec::new();
             if data.total_pages > 1 {
                 for control in &data.controls {
@@ -273,7 +287,11 @@ impl Scene {
             let nav_gap = spacing.min(content_width / 16.0);
             let nav_width: f32 = navigation.iter().map(|(l, _)| l.width + nav_gap).sum();
             let spelling = system.single_line(
-                &data.spelling,
+                if data.spelling.is_empty() {
+                    data.mode.label()
+                } else {
+                    &data.spelling
+                },
                 font,
                 size,
                 (content_width - nav_width).max(1.0),
@@ -302,6 +320,9 @@ impl Scene {
                 x += width;
             }
             scene.width = scene.width.max(x + right);
+            scene.height = top + header_height + gap;
+        }
+        if ordinary_row {
             let count = items.len().max(1) as f32;
             let spacing = spacing.min(content_width / (2.0 * count));
             let budget = (content_width - (count - 1.0) * spacing).max(1.0);
@@ -317,12 +338,12 @@ impl Scene {
                 }
                 remaining -= width;
             }
-            let row_y = top + header_height + gap;
+            let row_y = scene.height;
             let hint_size = parameters.map_or(size, |p| p.number("hint_size") * dip * 96.0 / 72.0);
             let row_height = system
                 .layout("中Ag", font, size.max(hint_size), 1000.0)?
                 .height;
-            x = left;
+            let mut x = left;
             for mut block in items {
                 block.layout = system.fit_single_line(block.layout, cap.max(1.0))?;
                 block.x = x;
@@ -377,7 +398,7 @@ impl Scene {
                 gap,
             );
         }
-        if data.total_pages > 1 {
+        if !inline_pages && data.total_pages > 1 {
             let layout = system.layout(
                 &format!("第 {} / {} 页", data.page + 1, data.total_pages),
                 "Segoe UI",
@@ -400,6 +421,14 @@ impl Scene {
         let mut x = left;
         let mut row_height = 0.0_f32;
         for control in &data.controls {
+            if inline_pages
+                && matches!(
+                    control.id,
+                    crate::candidate_data::PREVIOUS_PAGE | crate::candidate_data::NEXT_PAGE
+                )
+            {
+                continue;
+            }
             let layout = system.layout(
                 &format!("[ {} ]", control.label),
                 "Segoe UI",
@@ -449,6 +478,31 @@ impl Scene {
 mod tests {
     use super::*;
     use crate::candidate_data::CandidateItem;
+
+    #[test]
+    fn mode_chooser_keeps_page_navigation_in_the_header_with_disabled_options() {
+        use crate::candidate_data::{CandidateControl, NEXT_PAGE};
+        let mut system = TextSystem::new().unwrap();
+        let data = CandidateData {
+            mode: core_engine::InputMode::Menu,
+            total_pages: 3,
+            controls: vec![CandidateControl {
+                id: NEXT_PAGE,
+                label: "下一页".into(),
+            }],
+            notices: vec!["临时拼音：未配置码表".into()],
+            ..Default::default()
+        };
+        let scene = Scene::build(&mut system, &data, 19.0, 360.0).unwrap();
+        let navigation: Vec<_> = scene
+            .blocks
+            .iter()
+            .filter(|b| b.id == Some(NEXT_PAGE))
+            .collect();
+        assert_eq!(navigation.len(), 1);
+        assert_eq!(navigation[0].y, scene.blocks[0].y);
+        assert!(scene.blocks.last().unwrap().y > navigation[0].y);
+    }
 
     #[test]
     fn composing_row_keeps_its_height_with_empty_long_and_paged_results() {

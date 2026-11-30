@@ -137,3 +137,38 @@ fn delete_protects_active_skin_and_keyboard_then_removes_only_the_selected_versi
     assert!(!target.exists());
     assert_eq!(fs::read(neighbor).unwrap(), b"second");
 }
+
+#[test]
+fn renamed_archive_is_deleted_by_its_library_filename_even_before_first_config_save() {
+    use core_engine::skin::{archive, runtime};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let library = runtime::store_path(&path);
+    let mut draft = Draft::builtin("jade").unwrap();
+    draft.package.metadata.id = "test.identity".into();
+    draft.package.metadata.version = "2".into();
+    let original = archive::install_package(&library, &draft.package)
+        .unwrap()
+        .path;
+    let renamed = library.join("test.identity@1.mywubi-skin");
+    std::fs::copy(&original, &renamed).unwrap();
+    let list = execute(Request::List {
+        path: path.clone(),
+        platform: "windows".into(),
+    })
+    .unwrap();
+    let row = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["unreadable"] == true)
+        .unwrap();
+    assert_eq!(row["version"], "1");
+    execute(Request::Delete {
+        path: path.clone(),
+        id: row["id"].as_str().unwrap().into(),
+        version: row["version"].as_str().unwrap().into(),
+    })
+    .unwrap();
+    assert!(original.is_file() && !renamed.exists() && !path.exists());
+}

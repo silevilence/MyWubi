@@ -137,6 +137,8 @@ fn main() {
         endpoint.exchange(&bytes);
     }
     let mut last = Instant::now();
+    let executable = std::env::current_exe().ok();
+    let mut retire = false;
     let mut owner = 0u32;
     let memory = model_ipc::MemoryPressure::new().ok();
     let mut pressure_check = Instant::now() - Duration::from_secs(2);
@@ -153,6 +155,11 @@ fn main() {
                     return br#"{"ok":false,"error":"invalid request"}"#.to_vec();
                 };
                 let op = request["op"].as_str().unwrap_or("").to_owned();
+                if op == "RetireForComponentSwitch" {
+                    retire = request["process_id"].as_u64() == Some(u64::from(std::process::id()));
+                    return serde_json::to_vec(&serde_json::json!({"ok": retire}))
+                        .unwrap_or_default();
+                }
                 if matches!(op.as_str(), "Poll" | "Invalidate" | "Pause" | "Close") && owner != pid
                 {
                     return br#"{"ok":true,"value":null}"#.to_vec();
@@ -184,10 +191,14 @@ fn main() {
                 }
                 if op == "Status" {
                     response["process_id"] = serde_json::json!(std::process::id());
+                    response["executable"] = serde_json::json!(executable);
                 }
                 serde_json::to_vec(&response).unwrap_or_default()
             })
             .unwrap_or(false);
+        if retire {
+            break;
+        }
         if served {
             last = Instant::now();
         }

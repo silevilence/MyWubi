@@ -40,6 +40,7 @@ jjad	乙	80
 [IO.File]::WriteAllText((Join-Path $app 'tables\main.dict'),$table.Replace('\t',"`t"),$utf8)
 $config = @'
 [basic]
+ascii_punctuation_after_digit = true
 candidate_count = 2
 auto_commit_unique = false
 [dictionary]

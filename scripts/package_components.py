@@ -14,7 +14,7 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def package(directory, output, version, backend='cpu', tag=None):
+def package(directory, output, version, backend='cpu', tag=None, *, write_catalog=True):
     directory, output = Path(directory).resolve(), Path(output).resolve()
     if not re.fullmatch(r'\d+\.\d+\.\d+', version):
         raise ValueError('Expected a release version')
@@ -52,7 +52,7 @@ def package(directory, output, version, backend='cpu', tag=None):
     if backend != 'cpu':
         if not features.get(backend):
             raise ValueError('Missing requested GPU capability')
-        capabilities.append(backend)
+        capabilities.insert(0, backend)
     output.mkdir(parents=True, exist_ok=True)
     name = f'MyWubi-components-{backend}-{version}-windows-x86_64.zip'
     archive = output / name
@@ -73,8 +73,16 @@ def package(directory, output, version, backend='cpu', tag=None):
         'archive': {'path': name, 'bytes': archive.stat().st_size, 'sha256': digest(archive)},
         'installed_bytes': sum(f['bytes'] for f in records), 'files': records,
     }
-    (output / 'components.json').write_text(json.dumps([component], ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    if write_catalog:
+        write_components(output, [component])
     return component
+
+
+def write_components(output, components):
+    target = output / 'components.json'
+    temporary = target.with_suffix('.json.tmp')
+    temporary.write_text(json.dumps(components, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    temporary.replace(target)
 
 
 if __name__ == '__main__':
@@ -84,5 +92,9 @@ if __name__ == '__main__':
     parser.add_argument('--version', required=True)
     parser.add_argument('--tag')
     parser.add_argument('--backend', choices=['cpu', 'vulkan', 'cuda'], default='cpu')
+    parser.add_argument('--vulkan-directory', type=Path)
     args = parser.parse_args()
-    print(json.dumps(package(args.directory, args.output, args.version, args.backend, args.tag), indent=2))
+    components = [package(args.directory, args.output, args.version, args.backend, args.tag, write_catalog=False)]
+    if args.vulkan_directory:
+        components.append(package(args.vulkan_directory, args.output, args.version, 'vulkan', args.tag, write_catalog=False))
+    write_components(args.output, components)

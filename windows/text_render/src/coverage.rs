@@ -21,6 +21,32 @@ impl Coverage {
     }
 }
 
+/// Try specialist faces when the preferred font and DirectWrite system fallback miss a glyph.
+pub(crate) fn expression_layout<'a>(
+    system: &mut crate::TextSystem,
+    text: &str,
+    preferred: &'a str,
+    size: f32,
+    width: f32,
+    emoji: bool,
+) -> Result<Option<(&'a str, TextLayout)>> {
+    for family in [
+        preferred,
+        "Segoe UI Symbol",
+        "Cambria Math",
+        "Segoe UI Historic",
+    ] {
+        let layout = system.layout(text, family, size, width)?;
+        if !inspect(&layout)?.needs_fallback(emoji) {
+            return Ok(Some((family, layout)));
+        }
+        if emoji {
+            break;
+        }
+    }
+    Ok(None)
+}
+
 pub fn inspect(layout: &TextLayout) -> Result<Coverage> {
     let probe = ComObject::new(Probe {
         result: RefCell::default(),

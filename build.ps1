@@ -12,6 +12,7 @@
 param(
     [string]$Version,
     [switch]$SkipBuild,
+    [switch]$WithVulkan,
     [switch]$WithModels, # Deprecated: retained only to explain the unified workflow
     [string]$ComponentCatalog,
     [string]$ReleaseTag,
@@ -53,7 +54,7 @@ if ($WithModels) { Write-Warning 'WithModels is deprecated. All packages are now
 if (-not $SkipBuild) {
     if (-not $ComponentCatalog) {
         if (-not $OnnxRuntime) { throw 'Provide -OnnxRuntime (1.31.1 x64) to build the independent CPU component, or -ComponentCatalog for previously built release components.' }
-        & (Join-Path $repoRoot 'scripts/build_components.ps1') -Version $Version -OnnxRuntime $OnnxRuntime -OutputDirectory $releasesDir -Tag $ReleaseTag
+        & (Join-Path $repoRoot 'scripts/build_components.ps1') -Version $Version -OnnxRuntime $OnnxRuntime -OutputDirectory $releasesDir -Tag $ReleaseTag -WithVulkan:$WithVulkan
         $ComponentCatalog = Join-Path $releasesDir 'components.json'
     }
     $previousCatalog = $env:MYWUBI_COMPONENT_CATALOG

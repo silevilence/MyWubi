@@ -63,16 +63,23 @@ pub fn form(
     let mut changed = false;
     ui.collapsing("静态 PNG 与九宫格",|ui| {
         ui.label("共享资源修改会影响引用它的两端；仅改单端请先复制为平台私有资源并重新绑定。留白顺序：左、上、右、下。");
-        for role in images::ROLES.iter().copied().filter(|role|platform=="android" || matches!(*role,"background"|"selected")) {
+        for role in images::ROLES.iter().copied().filter(|role|images::supports_role(platform,role)) {
             ui.push_id(role,|ui| {
                 let mut binding=roles.get(role).map(|s|s.resource.clone()).unwrap_or_default();
-                egui::ComboBox::from_label(role).selected_text(if binding.is_empty(){"参数背景"}else{&binding}).show_ui(ui,|ui|{
+                egui::ComboBox::from_label(if role == "portrait" {"右侧人物（随高度等比缩放）"} else {role}).selected_text(if binding.is_empty(){"参数背景"}else{&binding}).show_ui(ui,|ui|{
                     changed|=ui.selectable_value(&mut binding,String::new(),"参数背景").changed();
                     for id in &resources {changed|=ui.selectable_value(&mut binding,id.clone(),id).changed();}
                 });
                 if binding.is_empty(){roles.remove(role);return;}
                 let style=roles.entry(role.into()).or_insert(Style{resource:binding.clone(),mode:Mode::Stretch,slice:[0;4],content:[0;4],opacity:1.0});
                 style.resource=binding;
+                if role == "portrait" {
+                    style.mode = Mode::Stretch;
+                    style.content = [0;4];
+                    style.slice = [0;4];
+                    changed |= ui.add(egui::Slider::new(&mut style.opacity,0.0..=1.0).text("透明度")).changed();
+                    return;
+                }
                 ui.horizontal(|ui|{
                     for (mode,label) in [(Mode::Stretch,"拉伸"),(Mode::Tile,"平铺"),(Mode::NineSlice,"九宫格")] {changed|=ui.selectable_value(&mut style.mode,mode,label).changed();}
                     changed|=ui.add(egui::Slider::new(&mut style.opacity,0.0..=1.0).text("透明度")).changed();

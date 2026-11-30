@@ -9,17 +9,6 @@ pub fn launch(config: &Path) -> Result<(), String> {
     if crate::skin_mcp::control::signal(config, "focus") {
         return Ok(());
     }
-    launch_editor(config, false)
-}
-pub fn toggle_mcp(config: &Path, enable: bool) -> Result<(), String> {
-    if crate::skin_mcp::control::signal(config, if enable { "enable" } else { "disable" })
-        || !enable
-    {
-        return Ok(());
-    }
-    launch_editor(config, true)
-}
-fn launch_editor(config: &Path, enable: bool) -> Result<(), String> {
     let executable = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("skin_editor.exe");
@@ -29,7 +18,6 @@ fn launch_editor(config: &Path, enable: bool) -> Result<(), String> {
     std::process::Command::new(executable)
         .arg("--config")
         .arg(config)
-        .args(enable.then_some("--enable-mcp"))
         .spawn()
         .map_err(|e| format!("无法打开皮肤编辑器：{e}"))?;
     Ok(())
@@ -157,6 +145,13 @@ impl SkinApp {
                     ui.separator();
                     ui.label(self.editor.title());
                 });
+                let mut enabled = self.mcp.is_some();
+                if ui
+                    .checkbox(&mut enabled, "允许 AI 通过 MCP 接管皮肤编辑器")
+                    .changed()
+                {
+                    self.set_mcp(enabled, ctx);
+                }
                 if let Some(endpoint) = &self.mcp {
                     ui.horizontal_wrapped(|ui| {
                         if endpoint.active() {
@@ -168,9 +163,6 @@ impl SkinApp {
                             ui.output_mut(|o| o.copied_text = endpoint.url.clone());
                         }
                     });
-                    if ui.button("关闭 MCP，恢复手动编辑").clicked() {
-                        self.set_mcp(false, ctx);
-                    }
                 } else {
                     ui.small("编辑草稿 / 预览效果 / 导出文件或应用到 Windows");
                 }

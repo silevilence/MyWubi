@@ -7,9 +7,7 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSY};
 use windows::Win32::UI::TextServices::*;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetCaretPos, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GUITHREADINFO,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetGUIThreadInfo, GUITHREADINFO};
 
 /// 屏幕边缘 padding（像素）。
 const EDGE_PADDING: i32 = 8;
@@ -151,36 +149,22 @@ pub fn get_caret_position_win32(font_size_pt: u16) -> Option<ScreenPoint> {
             return None;
         }
         let caret_hwnd = info.hwndCaret;
-        if caret_hwnd.is_invalid() || caret_hwnd.0.is_null() {
-            // 回退：使用 GetForegroundWindow
-            let fg = GetForegroundWindow();
-            if fg.is_invalid() || fg.0.is_null() {
-                return None;
-            }
-            let mut pt = POINT::default();
-            if GetCaretPos(&mut pt).is_err() {
-                return None;
-            }
-            let _ = ClientToScreen(fg, &mut pt);
-            let line_h = pt_to_line_height_for_window(fg, font_size_pt);
-            return Some(ScreenPoint {
-                x: pt.x,
-                y: pt.y + line_h + 2,
-            });
-        }
-        let mut pt = POINT::default();
-        if GetCaretPos(&mut pt).is_err() {
+        if caret_hwnd.is_invalid() {
             return None;
         }
-        // 使用拥有光标的子窗口进行坐标转换（而非 GetForegroundWindow）
-        let _ = ClientToScreen(caret_hwnd, &mut pt);
-        // GetCaretPos 返回的 y 是文字基线 (baseline) 坐标。
-        // 候选框应位于文字行下方：基线 y + 行高 + 2px 间距
-        let line_h = pt_to_line_height_for_window(caret_hwnd, font_size_pt);
-        Some(ScreenPoint {
-            x: pt.x,
-            y: pt.y + line_h + 2,
-        })
+        let mut pt = POINT {
+            x: info.rcCaret.left,
+            y: info.rcCaret.bottom,
+        };
+        if info.rcCaret.bottom <= info.rcCaret.top {
+            pt.y += pt_to_line_height_for_window(caret_hwnd, font_size_pt);
+        }
+        ClientToScreen(caret_hwnd, &mut pt)
+            .as_bool()
+            .then_some(ScreenPoint {
+                x: pt.x,
+                y: pt.y + 2,
+            })
     }
 }
 

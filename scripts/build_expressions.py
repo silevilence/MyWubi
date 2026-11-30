@@ -149,6 +149,7 @@ def exclusion_reason(text):
 
 def kaomoji():
     mapping = category_mapping()
+    emoji_forms = {text.replace("\ufe0f", "") for text, *_ in emoji_rows(source("emoji-test-18.0.txt"))}
     first = json.loads(source("kaomojiya-kaomoji.json"))
     second = json.loads(source("kaomojikan-kaomoji.json"))
     inputs = [
@@ -168,7 +169,8 @@ def kaomoji():
             if category not in mapping:
                 raise ValueError(f"Untranslated category: {category}")
             counts[source_id]["categories"][category] = counts[source_id]["categories"].get(category, 0) + 1
-        reason = exclusion_reason(text)
+        standalone = text.strip().replace("\ufe0e", "").replace("\ufe0f", "")
+        reason = "standalone_emoji" if standalone in emoji_forms else exclusion_reason(text)
         if reason:
             counts[source_id]["excluded_occurrences"] += 1
             excluded.append(dict(source=source_id, location=location, index=index, text=text, reason=reason))
@@ -196,7 +198,7 @@ def kaomoji():
                         notice=(RESOURCES / "licenses/MyWubi-MIT.txt").read_text(encoding="utf-8")))
     for entry in entries.values():
         entry["sources"].append("mywubi-zh")
-    doc = dict(kind="kaomoji", name="颜文字中文分类合集", version="2026.11.09-1", sources=sources, entries=list(entries.values()))
+    doc = dict(kind="kaomoji", name="颜文字中文分类合集", version="2026.11.30-1", sources=sources, entries=list(entries.values()))
     encoded = document_text(doc)
     report = dict(sources=counts, total_raw=len(inputs), total_unique=len(entries),
                   cross_source_duplicates=len(unique["kaomojiya"] & unique["kaomojikan"]),

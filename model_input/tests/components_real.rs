@@ -146,3 +146,37 @@ fn exercise_release(mode: DownloadMode) {
         component.archive.sha256
     );
 }
+
+/// Install the exact Vulkan package from a previously downloaded verified cache.
+#[test]
+#[ignore = "requires a compiled Vulkan catalog and MYWUBI_VULKAN_ARCHIVE"]
+fn cached_vulkan_component_installs_and_reports_its_backend() {
+    use std::{fs, process::Command, sync::atomic::AtomicBool};
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("config.toml");
+    let candidates = runtime_components::catalog().unwrap();
+    let vulkan = candidates.iter().find(|c| c.id == "vulkan").unwrap();
+    let cache = runtime_components::store(&config).join(".downloads");
+    fs::create_dir_all(&cache).unwrap();
+    fs::copy(
+        std::env::var_os("MYWUBI_VULKAN_ARCHIVE").unwrap(),
+        cache.join(format!("{}-{}.part", vulkan.key(), vulkan.archive.sha256)),
+    )
+    .unwrap();
+    model_input::components::install(&config, "vulkan", &AtomicBool::new(false), |_| {}).unwrap();
+    let worker = runtime_components::worker(&config, "vulkan").unwrap();
+    assert_eq!(
+        worker
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        vulkan.key()
+    );
+    let features = Command::new(&worker).arg("--features").output().unwrap();
+    assert!(features.status.success());
+    let available: serde_json::Value = serde_json::from_slice(&features.stdout).unwrap();
+    assert_eq!(available["vulkan"], true);
+}

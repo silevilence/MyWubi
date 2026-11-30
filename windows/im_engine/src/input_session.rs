@@ -864,7 +864,7 @@ impl InputSession {
             }
             match &plan.preview {
                 core_engine::candidates::ViewUpdate::Reset(view) => {
-                    candidate_view(view, core.config(), None)
+                    candidate_view(view, core.config(), anchor.filter(|_| view.visible))
                 }
                 core_engine::candidates::ViewUpdate::Unchanged => {
                     (*self.candidates.load_full()).clone()
@@ -953,7 +953,7 @@ fn candidate_view(
 ) -> CandidateData {
     let mut data = CandidateData::hidden(ThemeSnapshot::from_config(config));
     data.visible = view.visible;
-    data.mode_label = view.mode.label().into();
+    data.mode = view.mode;
     data.expression = view.expression.clone();
     if let Some(error) = &view.shortcut_error {
         data.notices.push(format!("日期时间不可用：{error}"));
@@ -1688,12 +1688,12 @@ mod tests {
         // separate status fields are covered by the versioned-click tests above.
         fn without_status_labels(data: &CandidateData) -> String {
             let mut data = data.clone();
-            let menu = data.mode_label == InputMode::Menu.label()
-                || data.spelling.starts_with(InputMode::Menu.label());
+            let menu =
+                data.mode == InputMode::Menu || data.spelling.starts_with(InputMode::Menu.label());
             data.selection_query = None;
             data.selection_token = None;
             data.selection_ids.clear();
-            data.mode_label.clear();
+            data.mode = InputMode::Main;
             data.notices.clear();
             for mode in [InputMode::Menu, InputMode::Pinyin, InputMode::English] {
                 if let Some(spelling) = data.spelling.strip_prefix(mode.label()) {

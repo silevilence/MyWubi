@@ -6,7 +6,7 @@
 
 每个组件记录版本、应用 semver 范围、系统/架构、能力、精确依赖、官方 Release 来源、许可证、压缩包大小/哈希、展开大小和逐文件大小/哈希。仅接受该应用版本官方 Release 下的固定制品。下载和启动均验证完整性，不能从模型目录或 PATH 选择服务。升级应用会重新检查清单兼容性。
 
-首批 `cpu` 包同时提供 `llama`（GGUF）和 `onnx`（ONNX）能力，共用服务与 app-local MSVC 依赖，避免为两个后端重复安装 CRT。清单还支持依赖图并去重、拒绝缺失依赖和循环。GPU 包可用相同协议表达独立能力，不代表 GPU 设备验收已通过。
+首批 `cpu` 包同时提供 `llama`（GGUF）和 `onnx`（ONNX）能力，共用服务与 app-local MSVC 依赖，避免为两个后端重复安装 CRT。清单还支持依赖图并去重、拒绝缺失依赖和循环。Windows 正式构建还提供独立的 Vulkan 包。在「预测与学习」展开「预测模型与资源」，下载「GPU 加速（Vulkan）」，再选择 Vulkan 设备并保存。GGUF 模型可使用 GPU，运行状态会显示实际设备。ONNX 继续使用 CPU。
 
 组件保存在配置旁的 `components/<id>--<version>/`；模型仍在原 `models/` 下。安装包和便携目录都使用同一个定位规则。暂存下载不会成为可启动组件，版本更新不覆盖旧目录。关闭预测不删除文件。
 
@@ -14,7 +14,7 @@
 
 ## 构建与升级
 
-Windows 发布需要 Python 3.12+、Rust/MSVC、Velopack 及 ONNX Runtime 1.31.1 x64。运行 `./build.ps1 -Version 0.7.0 -OnnxRuntime <onnxruntime.dll> -OutputDirectory <新输出目录>`，先生成 CPU ZIP 和 `components.json`，再把该清单编译进轻量应用。CI 从固定版本 Python wheel 取得 ONNX Runtime，最终资产共同发布。相同版本输出目录已有 nupkg 时拒绝重打包，避免混合两次构建。
+Windows 发布需要 Python 3.12+、Rust/MSVC、Velopack、Vulkan SDK 及 ONNX Runtime 1.31.1 x64。运行 `./build.ps1 -Version <版本> -OnnxRuntime <onnxruntime.dll> -WithVulkan -OutputDirectory <新输出目录>` 会生成 CPU 和 Vulkan 两个 ZIP 包，并将对应的 `components.json` 编译进应用。CI 从固定版本 Python wheel 取得 ONNX Runtime，最终资产共同发布。相同版本输出目录已有 nupkg 时拒绝重打包，避免混合两次构建。
 
 分步构建可先运行 `scripts/build_components.ps1`，再将同一输出目录中的 `components.json` 传给 `build.ps1 -ComponentCatalog`。启动检查会核对应用内清单与独立 ZIP 的大小及哈希；组件打包检查两后端特性、运行库初始化、PE 架构、许可和必需依赖。普通开发构建不会自动获得发布下载源。
 

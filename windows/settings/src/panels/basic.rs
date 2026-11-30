@@ -108,6 +108,16 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         });
         ui.small("万能键由当前码表 YAML 头配置，请在“码表与词库”面板编辑。");
 
+        if ui
+            .checkbox(
+                &mut state.config.basic.ascii_punctuation_after_digit,
+                "数字后使用英文标点",
+            )
+            .changed()
+        {
+            state.mark_dirty();
+        }
+
         // 标点输入
         ui.horizontal(|ui| {
             ui.label("标点输入:");

@@ -319,6 +319,7 @@ impl StateMachine {
             {
                 (1..=self.candidates.len()).contains(&(c.to_digit(10).unwrap() as usize))
             }
+            InputEvent::Char(c) if self.is_idle_literal_digit(c) => false,
             InputEvent::Char(c) => {
                 self.accepts_code_char(c)
                     || (is_buffered_punctuation(c) && !self.spelling.is_empty())
@@ -424,12 +425,21 @@ impl StateMachine {
         }
     }
 
+    fn is_idle_literal_digit(&self, c: char) -> bool {
+        self.spelling.is_empty()
+            && c.is_ascii_digit()
+            && !self.dict.table_config().charset.contains(c)
+    }
+
     fn on_char(&mut self, c: char) -> Transition {
         if c.is_ascii_digit()
             && (!self.dict.table_config().charset.contains(c) || self.has_shortcut_candidates())
             && self.can_select_with_digit(c)
         {
             return self.on_select(c.to_digit(10).unwrap() as usize);
+        }
+        if self.is_idle_literal_digit(c) {
+            return Transition::Passthrough(InputEvent::Char(c));
         }
 
         self.on_code_char(c)

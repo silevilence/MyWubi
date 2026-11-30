@@ -119,7 +119,8 @@ pub struct AppState {
     pub user_dictionary_editor: UserDictionaryEditor,
     /// 当前系统码表的编辑状态。
     pub tables: TableSession,
-    pub(crate) skin_choices: Option<Vec<(core_engine::skin::preferences::Selection, String)>>,
+    pub(crate) skin_library: Option<crate::skin_file::SkinLibrary>,
+    pub(crate) pending_skin_delete: Option<crate::skin_file::InstalledSkin>,
 }
 
 /// 配置加载失败信息。用户需在 UI 中确认后才覆盖损坏文件。
@@ -200,7 +201,8 @@ impl AppState {
             update_worker: None,
             user_dictionary_editor: UserDictionaryEditor::default(),
             tables,
-            skin_choices: None,
+            skin_library: None,
+            pending_skin_delete: None,
         }
     }
 

@@ -34,21 +34,10 @@ pub fn prepare_saved_model(path: &std::path::Path) -> Result<(), String> {
 /// Runs in a short-lived helper so saving and immediate UI exit do not interrupt preparation.
 pub fn run_saved_model(path: &std::path::Path) -> Result<(), String> {
     let config = core_engine::Config::load(path).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    {
-        let prepare = serde_json::json!({"op":"Prepare", "root":core_engine::config_path::model_store_path(path), "config":config.prediction});
-        if model_ipc::exchange(
-            prepare.to_string().as_bytes(),
-            std::time::Duration::from_millis(300),
-        )
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .is_some_and(|v| v["ok"] == true)
-        {
-            return Ok(());
-        }
-    }
+    let prepare = serde_json::json!({"op":"Prepare", "root":core_engine::config_path::model_store_path(path), "config":config.prediction});
     if !config.prediction.enabled || config.prediction.model.is_none() {
+        #[cfg(windows)]
+        let _ = request_worker(&prepare);
         return Ok(());
     }
     let name = config
@@ -63,13 +52,29 @@ pub fn run_saved_model(path: &std::path::Path) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let requested = match config.prediction.device {
-        core_engine::config::ModelDevice::Vulkan => "vulkan",
+        core_engine::config::ModelDevice::Vulkan | core_engine::config::ModelDevice::Auto
+            if capability == "llama" =>
+        {
+            "vulkan"
+        }
         core_engine::config::ModelDevice::Cuda => "cuda",
         _ => capability,
     };
     let program = runtime_components::worker(path, requested)
         .or_else(|_| runtime_components::worker(path, capability))
         .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let Some(status) = request_worker(&serde_json::json!({"op":"Status"})) {
+        let current = status["executable"].as_str().map(std::path::Path::new);
+        if current.is_some_and(|exe| exe != program) {
+            if !request_worker(&serde_json::json!({"op":"RetireForComponentSwitch","process_id":status["process_id"]}))
+                .is_some_and(|reply| reply["ok"] == true) {
+                return Err("无法切换运行中的推理组件".into());
+            }
+        } else if request_worker(&prepare).is_some_and(|reply| reply["ok"] == true) {
+            return Ok(());
+        }
+    }
     let mut command = std::process::Command::new(&program);
     command
         .current_dir(program.parent().ok_or("组件路径无效")?)
@@ -82,6 +87,16 @@ pub fn run_saved_model(path: &std::path::Path) -> Result<(), String> {
     }
     command.spawn().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn request_worker(command: &serde_json::Value) -> Option<serde_json::Value> {
+    let bytes = model_ipc::exchange(
+        command.to_string().as_bytes(),
+        std::time::Duration::from_millis(300),
+    )
+    .ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 type BackendStatus = (
@@ -335,7 +350,9 @@ fn probe_backends(path: &std::path::Path) -> model_input::service::BackendAvaila
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let result = runtime_components::worker(path, "llama")
+        let result = runtime_components::worker(path, "vulkan")
+            .or_else(|_| runtime_components::worker(path, "cuda"))
+            .or_else(|_| runtime_components::worker(path, "llama"))
             .or_else(|_| runtime_components::worker(path, "onnx"))
             .ok()
             .and_then(|exe| {

@@ -26,6 +26,7 @@ tempfile = "3"
 base64 = "0.23.1"
 crc32fast = "1.5.0"
 sha2 = "0.10.9"
+semver = "1"
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }

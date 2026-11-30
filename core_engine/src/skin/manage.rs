@@ -72,7 +72,7 @@ fn describe(package: &Package, platform: &str) -> Value {
         Err(e) => reason = Some(e.to_string()),
     }
     json!({"id":package.metadata.id,"version":package.metadata.version,"name":package.metadata.name,
-        "platforms":package.platforms.keys().collect::<Vec<_>>(),"components":components,"reason":reason})
+        "platforms":package.platforms.keys().collect::<Vec<_>>(),"minimum_app_version":package.metadata.minimum_app_version.get(platform),"components":components,"reason":reason})
 }
 
 pub fn execute(request: Request) -> Result<Value, Error> {
@@ -89,7 +89,13 @@ pub fn execute(request: Request) -> Result<Value, Error> {
             paths.sort();
             let items: Vec<_> = paths.iter()
                 .filter(|p| p.extension().is_some_and(|e| e == "mywubi-skin"))
-                .map(|p| match Package::open(p) {
+                .map(|p| match Package::open(p).and_then(|package| {
+                    let key = format!("{}@{}", package.metadata.id, package.metadata.version);
+                    if p.file_stem().and_then(|stem| stem.to_str()) != Some(key.as_str()) {
+                        return Err(Error::Invalid("库文件名与包内身份不一致".into()));
+                    }
+                    Ok(package)
+                }) {
                     Ok(package) => describe(&package, &platform),
                     Err(e) => {
                         let name = p.file_stem().unwrap_or_default().to_string_lossy();
@@ -119,7 +125,13 @@ pub fn execute(request: Request) -> Result<Value, Error> {
                 return Err(Error::Invalid("皮肤身份或版本无效".into()));
             }
             let _guard = super::combination::LIBRARY_WRITE.lock();
-            let config = crate::Config::load(&path).map_err(|e| Error::Invalid(e.to_string()))?;
+            let config = match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    crate::Config::from_str(&text).map_err(|e| Error::Invalid(e.to_string()))?
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::Config::default(),
+                Err(e) => return Err(e.into()),
+            };
             let matches = |s: &Selection| s.id == id && s.version == version;
             if [&config.skins.android, &config.skins.windows]
                 .iter()

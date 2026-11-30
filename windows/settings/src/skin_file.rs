@@ -54,21 +54,64 @@ fn windows_choices(
         .collect()
 }
 
-pub(crate) fn list_for_settings(
-    config: &Path,
-) -> Result<Vec<(core_engine::skin::preferences::Selection, String)>, String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InstalledSkin {
+    pub id: String,
+    pub version: String,
+    pub name: String,
+}
+
+impl InstalledSkin {
+    pub fn selected_in(&self, config: &core_engine::Config) -> bool {
+        [&config.skins.windows, &config.skins.android]
+            .iter()
+            .any(|p| {
+                p.selection
+                    .as_ref()
+                    .is_some_and(|s| s.id == self.id && s.version == self.version)
+            })
+    }
+    pub fn delete(&self, path: &Path) -> Result<(), String> {
+        use core_engine::skin::manage::{execute, Request};
+        execute(Request::Delete {
+            path: path.into(),
+            id: self.id.clone(),
+            version: self.version.clone(),
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SkinLibrary {
+    pub choices: Vec<(core_engine::skin::preferences::Selection, String)>,
+    pub versions: Vec<InstalledSkin>,
+}
+
+pub(crate) fn list_for_settings(config: &Path) -> Result<SkinLibrary, String> {
     use core_engine::skin::manage::{execute, Request};
     let result = execute(Request::List {
         path: config.to_owned(),
         platform: "windows".into(),
     })
     .map_err(|e| e.to_string())?;
-    Ok(result["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(windows_choices)
-        .collect())
+    let mut library = SkinLibrary::default();
+    for item in result["items"].as_array().into_iter().flatten() {
+        library.choices.extend(windows_choices(item));
+        if let (Some(id), Some(version), Some(name)) = (
+            item["id"].as_str(),
+            item["version"].as_str(),
+            item["name"].as_str(),
+        ) {
+            library.versions.push(InstalledSkin {
+                id: id.into(),
+                version: version.into(),
+                name: name.into(),
+            });
+        }
+    }
+    Ok(library)
 }
 
 pub(crate) fn import_for_settings(source: &Path, config: &Path) -> Result<String, String> {
@@ -81,10 +124,24 @@ pub(crate) fn import_for_settings(source: &Path, config: &Path) -> Result<String
     .map_err(|e| e.to_string())?;
     let item = &result["item"];
     let name = item["name"].as_str().unwrap_or_default();
+    let minimum = item["minimum_app_version"]
+        .as_str()
+        .map(|v| format!(" 皮肤声明的 Windows 最低版本为 {v}。"))
+        .unwrap_or_default();
     Ok(if windows_choices(item).is_empty() {
-        format!("「{name}」已在皮肤库中，此包没有可用于 Windows 的外观。")
+        let reason = item["reason"]
+            .as_str()
+            .or_else(|| {
+                item["components"]
+                    .as_array()?
+                    .iter()
+                    .filter(|c| c["kind"] == "appearance")
+                    .find_map(|c| c["reason"].as_str())
+            })
+            .unwrap_or("此包没有可用于 Windows 的外观");
+        format!("「{name}」已在皮肤库中。{reason}。{minimum}")
     } else {
-        format!("「{name}」已在皮肤库中，可在「皮肤方案」中选用。")
+        format!("「{name}」已在皮肤库中，可在「皮肤方案」中选用。{minimum}")
     })
 }
 
@@ -153,7 +210,7 @@ mod tests {
             package.export_new(&path).unwrap();
             import_for_settings(&path, &config).unwrap();
         }
-        let choices = list_for_settings(&config).unwrap();
+        let choices = list_for_settings(&config).unwrap().choices;
         assert_eq!(choices.len(), 2);
         for (selection, _) in choices {
             settings.skins.windows.selection = Some(selection.clone());

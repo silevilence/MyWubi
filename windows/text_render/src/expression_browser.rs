@@ -1,7 +1,7 @@
 //! Focusless special-input palette: pinned controls and a clipped, measured grid.
 use crate::{
-    candidate_data::*, candidate_layout::foreground, coverage::inspect, Bitmap, Draw, TextLayout,
-    TextSystem,
+    candidate_data::*, candidate_layout::foreground, coverage::expression_layout, Bitmap, Draw,
+    TextLayout, TextSystem,
 };
 use core_engine::expressions::ExpressionKind;
 use windows::core::Result;
@@ -232,23 +232,35 @@ impl BrowserScene {
                 } else {
                     item.text.clone()
                 };
-                let raw = system.layout(
+                let raw = expression_layout(
+                    system,
                     &display_text,
                     family,
                     glyph_size,
                     (cell_width - 12.0 * scale).max(1.0),
+                    item.expression_kind == Some(ExpressionKind::Emoji),
                 )?;
-                let unsupported = inspect(&raw)?
-                    .needs_fallback(item.expression_kind == Some(ExpressionKind::Emoji));
+                let unsupported = raw.is_none();
                 let label = if unsupported {
                     format!("{} · 字体不支持完整显示", item.hint)
                 } else {
                     item.hint.clone()
                 };
-                let glyph = if unsupported {
-                    system.layout("□", "Segoe UI", glyph_size, cell_width - 12.0 * scale)?
+                let glyph = if let Some((_, layout)) = raw {
+                    layout
                 } else {
-                    raw
+                    let codes = item
+                        .text
+                        .chars()
+                        .map(|c| format!("U+{:04X}", c as u32))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    system.layout(
+                        &codes,
+                        "Segoe UI",
+                        size * 0.70,
+                        (cell_width - 12.0 * scale).max(1.0),
+                    )?
                 };
                 let name = system.single_line(
                     &label,

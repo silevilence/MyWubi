@@ -172,6 +172,14 @@ pub fn translate_for_mode(
     if expression_tab(vk, mode) {
         return Some(InputEvent::FindExpressions);
     }
+    if mode == core_engine::InputMode::Menu && !shift_pressed {
+        if key_name_to_vk(&hotkey.page_next) == Some(vk) {
+            return Some(InputEvent::PageNext);
+        }
+        if key_name_to_vk(&hotkey.page_prev) == Some(vk) {
+            return Some(InputEvent::PagePrev);
+        }
+    }
     if mode != core_engine::InputMode::Main {
         match vk {
             v if (mode.expression_kind().is_some() || mode == core_engine::InputMode::Menu)
@@ -275,6 +283,27 @@ mod tests {
             assert!(!expression_tab(VK_TAB.0, mode));
         }
         assert!(!expression_tab(VK_NEXT.0, InputMode::Emoji));
+    }
+
+    #[test]
+    fn menu_paging_keeps_the_configured_direction_even_before_selection() {
+        let keys = Hotkey::default();
+        for (vk, expected) in [
+            (VK_OEM_COMMA, InputEvent::PageNext),
+            (VK_OEM_PERIOD, InputEvent::PagePrev),
+        ] {
+            assert_eq!(
+                translate_for_mode(
+                    vk.0 as usize,
+                    0,
+                    false,
+                    &keys,
+                    core_engine::InputMode::Menu,
+                    None
+                ),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

@@ -143,3 +143,91 @@ fn image_resource_edits_preserve_other_platform_and_block_referenced_deletion() 
     reopened.validate_images().unwrap();
     assert_eq!(reopened.package.files["windows/appearance.toml"], windows);
 }
+
+#[test]
+fn minimum_app_versions_distinguish_strict_numeric_bounds_and_optional_legacy_metadata() {
+    use core_engine::skin::compatibility::{catalog, Minimum};
+    use semver::Version;
+    for (expr, equal) in [(">0.9.10", false), (">=0.9.10", true)] {
+        let min = Minimum::try_from(expr.to_owned()).unwrap();
+        assert_eq!(min.accepts(&Version::new(0, 9, 10)), equal);
+        assert!(min.accepts(&Version::new(0, 10, 0)));
+        assert!(!min.accepts(&Version::new(0, 9, 9)));
+    }
+    for bad in ["", "0.15.5", "<0.12.0", ">0.x", ">=1"] {
+        assert!(Minimum::try_from(bad.to_owned()).is_err());
+    }
+    assert!(catalog(Some("0.9.0")).unwrap().is_empty());
+    assert!(!catalog(Some("0.10.0"))
+        .unwrap()
+        .iter()
+        .any(|f| f.id == "android.images.space"));
+    assert!(catalog(Some("0.12.0"))
+        .unwrap()
+        .iter()
+        .any(|f| f.id == "android.images.space"));
+    let dir = tempfile::tempdir().unwrap();
+    let draft = Draft::builtin("jade").unwrap();
+    assert!(draft.package.metadata.minimum_app_version.is_empty());
+    let stamped = draft.package_for_save().unwrap();
+    assert_eq!(
+        stamped.metadata.minimum_app_version["windows"].to_string(),
+        ">=0.10.0"
+    );
+    for (first, second) in [(&draft.package, &stamped), (&stamped, &draft.package)] {
+        let store = dir
+            .path()
+            .join(if first.metadata.minimum_app_version.is_empty() {
+                "legacy"
+            } else {
+                "new"
+            });
+        core_engine::skin::archive::install_package(&store, first).unwrap();
+        assert!(
+            core_engine::skin::archive::install_package(&store, second)
+                .unwrap()
+                .already_present
+        );
+    }
+}
+
+#[test]
+fn content_insets_use_the_release_threshold_and_unknown_requirements_keep_their_floor() {
+    use core_engine::skin::compatibility::analyze;
+    let mut d = Draft::builtin("jade").unwrap();
+    let path = "windows/appearance.toml";
+    let original = d.package.files[path].clone();
+    for (width, expected) in [(64, ">=0.10.0"), (65, ">=0.12.0")] {
+        let mut bytes = original.clone();
+        bytes.extend_from_slice(
+            format!("\n[images.dark.background]\ncontent=[0,0,{width},0]\n").as_bytes(),
+        );
+        d.package.files.insert(path.into(), bytes);
+        let report = analyze(&d.package).unwrap();
+        assert_eq!(report.platforms["windows"].minimum.to_string(), expected);
+        assert_eq!(report.platforms["android"].minimum.to_string(), ">=0.10.0");
+    }
+    d.package
+        .platforms
+        .get_mut("windows")
+        .unwrap()
+        .capabilities
+        .required
+        .push("future.paint/1".into());
+    d.package
+        .metadata
+        .minimum_app_version
+        .insert("windows".into(), ">1.2.3".to_owned().try_into().unwrap());
+    let report = analyze(&d.package).unwrap();
+    assert_eq!(report.minimum.to_string(), ">1.2.3");
+    assert!(report.platforms["windows"]
+        .unknown_required
+        .contains("future.paint/1"));
+    d.remove_platform("windows").unwrap();
+    assert!(!d
+        .package_for_save()
+        .unwrap()
+        .metadata
+        .minimum_app_version
+        .contains_key("windows"));
+}

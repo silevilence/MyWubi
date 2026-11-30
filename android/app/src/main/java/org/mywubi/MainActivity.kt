@@ -141,7 +141,7 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
                 if (config == null) Text("正在读取设置…") else {
                     val basic = config.getJSONObject("basic")
                     val dict = config.getJSONObject("dictionary")
-                    for ((key, label) in listOf("auto_commit_unique" to "唯一候选自动上屏", "commit_on_max_code_overflow" to "超过最大码长时顶字", "show_code_hints" to "显示候选编码提示")) {
+                    for ((key, label) in listOf("auto_commit_unique" to "唯一候选自动上屏", "commit_on_max_code_overflow" to "超过最大码长时顶字", "show_code_hints" to "显示候选编码提示", "ascii_punctuation_after_digit" to "数字后使用英文标点（Windows）")) {
                         SettingToggle(label, basic.getBoolean(key), !model.busy) { model.change("basic", key, it) }
                     }
                     SettingToggle("启用用户词库", dict.getBoolean("enable_user_dict"), !model.busy) { model.change("dictionary", "enable_user_dict", it) }

@@ -155,6 +155,7 @@ fn overlay_layer(
 pub fn builtin_package(name: &str) -> Result<Package, Error> {
     let mut files = BTreeMap::new();
     let metadata = super::Metadata {
+        minimum_app_version: BTreeMap::new(),
         format: 1,
         id: format!("mywubi.{name}"),
         version: "1".into(),

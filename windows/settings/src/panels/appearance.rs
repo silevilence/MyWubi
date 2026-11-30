@@ -32,6 +32,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 rx,
             });
         }
+        installed_skins(ui, state);
         ui.add_space(4.0);
         if ui.button("打开皮肤编辑器…").clicked() {
             state.status_msg = Some(match crate::skin_app::launch(&state.config_path) {
@@ -39,17 +40,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 Err(e) => format!("[ERR] {e}"),
             });
         }
-        let mut enabled = crate::skin_mcp::control::enabled(&state.config_path);
-        if ui
-            .checkbox(&mut enabled, "允许 AI 通过 MCP 接管皮肤编辑器")
-            .changed()
-        {
-            if let Err(e) = crate::skin_app::toggle_mcp(&state.config_path, enabled) {
-                state.status_msg = Some(e);
-            }
-        }
-        ui.ctx()
-            .request_repaint_after(crate::skin_mcp::control::POLL);
         #[cfg(windows)]
         if ui.button("注册皮肤文件打开方式").clicked() {
             let portable =
@@ -107,17 +97,71 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
 }
 
+fn installed_skins(ui: &mut Ui, state: &mut AppState) {
+    let Some(library) = &state.skin_library else {
+        return;
+    };
+    let mut deleting = None;
+    let section = ui.collapsing("管理已安装皮肤", |ui| {
+        if library.versions.is_empty() {
+            ui.label("皮肤库中还没有导入的皮肤。");
+        }
+        for skin in &library.versions {
+            let selected = skin.selected_in(&state.config);
+            ui.push_id((&skin.id, &skin.version), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{} · {}", skin.name, skin.version))
+                        .on_hover_text(&skin.id);
+                    if selected {
+                        ui.label("已选用");
+                    } else if state.pending_skin_delete.as_ref() == Some(skin) {
+                        ui.label("从本机皮肤库移除此版本？");
+                        if ui.button("确认删除").clicked() {
+                            deleting = Some(skin.clone());
+                        }
+                        if ui.button("取消").clicked() {
+                            state.pending_skin_delete = None;
+                        }
+                    } else if ui.button("删除…").clicked() {
+                        state.pending_skin_delete = Some(skin.clone());
+                    }
+                });
+            });
+        }
+    });
+    if section.fully_closed()
+        || state
+            .pending_skin_delete
+            .as_ref()
+            .is_some_and(|s| s.selected_in(&state.config))
+    {
+        state.pending_skin_delete = None;
+    }
+    if let Some(skin) = deleting {
+        state.pending_skin_delete = None;
+        state.status_msg = Some(match skin.delete(&state.config_path) {
+            Ok(()) => format!("已从皮肤库删除「{}」{}", skin.name, skin.version),
+            Err(reason) => format!("无法删除「{}」{}：{reason}", skin.name, skin.version),
+        });
+        state.skin_library = None;
+    }
+}
+
 fn skin_preferences(ui: &mut Ui, state: &mut AppState) {
     use core_engine::skin::preferences::Mode;
-    if state.skin_choices.is_none() {
-        state.skin_choices = Some(
+    if state.skin_library.is_none() {
+        state.skin_library = Some(
             crate::skin_file::list_for_settings(&state.config_path).unwrap_or_else(|error| {
                 state.status_msg = Some(format!("读取皮肤库失败：{error}"));
-                Vec::new()
+                Default::default()
             }),
         );
     }
-    let choices = state.skin_choices.as_deref().unwrap_or_default();
+    let choices = state
+        .skin_library
+        .as_ref()
+        .map(|library| library.choices.as_slice())
+        .unwrap_or_default();
     let preference = &mut state.config.skins.windows;
     let before = preference.clone();
     eframe::egui::ComboBox::from_label("皮肤方案")

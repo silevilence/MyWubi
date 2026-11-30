@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod archive;
 pub mod combination;
+pub mod compatibility;
 pub mod directions;
 pub mod editor;
 pub mod images;
@@ -51,6 +52,9 @@ pub struct Metadata {
     pub name: String,
     pub author: String,
     pub license: String,
+    /// Minimum released MyWubi version for the full authored feature set of each platform.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub minimum_app_version: BTreeMap<String, compatibility::Minimum>,
     #[serde(default)]
     pub capabilities: Capabilities,
     pub platforms: BTreeMap<String, String>,
@@ -193,6 +197,13 @@ impl Package {
             || metadata.platforms.is_empty()
         {
             return Err(Error::Invalid("根格式、身份或平台入口无效".into()));
+        }
+        if metadata
+            .minimum_app_version
+            .keys()
+            .any(|p| !metadata.platforms.contains_key(p))
+        {
+            return Err(Error::Invalid("最低兼容版本引用了包中不存在的平台".into()));
         }
         metadata.capabilities.validate()?;
         validate_resources(&files, &metadata.resources, "shared/", "")?;

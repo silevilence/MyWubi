@@ -237,6 +237,21 @@ fn http_client_inspects_the_open_draft() {
             )["protocolVersion"],
             VERSION
         );
+        let read = |name, args| {
+            let reply = invoke(name, args);
+            assert!(reply.get("isError").is_none(), "{reply}");
+            serde_json::from_str::<Value>(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        assert_eq!(
+            read("get_skin_compatibility", json!({}))["minimum"],
+            ">=0.10.0"
+        );
+        let features = read("list_skin_features", json!({"version":"0.12.0"}));
+        assert!(features["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == "android.images.space"));
         for version in ["2025-03-26", "2025-06-18"] {
             assert_eq!(
                 rpc(
@@ -282,4 +297,75 @@ fn http_client_inspects_the_open_draft() {
     }
     let response = client.join().unwrap();
     assert!(response.contains(editor.title()));
+}
+
+#[test]
+fn compatibility_tools_follow_edits_and_export_without_a_read_lease() {
+    let mut endpoint = Endpoint::start(egui::Context::default()).unwrap();
+    let mut editor = SkinEditor::default();
+    fn query(endpoint: &mut Endpoint, editor: &mut SkinEditor, name: &str, args: Value) -> Value {
+        let reply = endpoint.rpc(
+            &json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":args}}),
+            editor,
+        );
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    let tools = endpoint.tools();
+    for name in ["list_skin_features", "get_skin_compatibility"] {
+        assert!(tools.iter().any(|t| t["name"] == name));
+    }
+    let features = query(&mut endpoint, &mut editor, "list_skin_features", json!({}));
+    assert!(features["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["minimum"] == ">0.15.5"));
+    let released = query(
+        &mut endpoint,
+        &mut editor,
+        "list_skin_features",
+        json!({"version":"0.15.5"}),
+    );
+    assert!(released["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["id"] != "windows.images.portrait"));
+    assert!(query(
+        &mut endpoint,
+        &mut editor,
+        "get_skin_compatibility",
+        json!({})
+    )["minimum"]
+        .is_null());
+    author::write("create_skin", &json!({"template":"bamboo"}), &mut editor).unwrap();
+    let query_draft =
+        |e: &mut Endpoint, d: &mut SkinEditor| query(e, d, "get_skin_compatibility", json!({}));
+    let before = query_draft(&mut endpoint, &mut editor);
+    let edit = |e: &mut SkinEditor, value: Value| {
+        author::write("edit_appearance",
+        &json!({"platform":"windows","component":"jade","variant":"dark","images":{"portrait":value}}),e).unwrap()
+    };
+    edit(
+        &mut editor,
+        json!({"resource":"shared:bamboo","mode":"stretch","opacity":1.0}),
+    );
+    let changed = query_draft(&mut endpoint, &mut editor);
+    assert_eq!(changed["minimum"], ">0.15.5");
+    assert_eq!(changed["platforms"]["windows"]["minimum"], ">0.15.5");
+    assert_eq!(
+        changed["platforms"]["android"],
+        before["platforms"]["android"]
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("updated.mywubi-skin");
+    author::write("export", &json!({"path":file}), &mut editor).unwrap();
+    let saved = query_draft(&mut endpoint, &mut editor);
+    assert_eq!(saved["declared"]["windows"], ">0.15.5");
+    edit(&mut editor, Value::Null);
+    assert_eq!(
+        query_draft(&mut endpoint, &mut editor)["platforms"],
+        before["platforms"]
+    );
 }

@@ -33,6 +33,22 @@ pub fn load_chinese_fonts(ctx: &eframe::egui::Context) {
     #[cfg(windows)]
     if let Some(windows_dir) = std::env::var_os("WINDIR") {
         let directory = std::path::PathBuf::from(windows_dir).join("Fonts");
+        for file in [
+            "seguisym.ttf",
+            "cambria.ttc",
+            "seguiemj.ttf",
+            "Nirmala.ttf",
+            "seguihis.ttf",
+        ] {
+            if let Ok(bytes) = std::fs::read(directory.join(file)) {
+                fonts
+                    .font_data
+                    .insert(file.into(), FontData::from_owned(bytes));
+                for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                    fonts.families.entry(family).or_default().push(file.into());
+                }
+            }
+        }
         for (name, file) in [("windows-cjk", "msyh.ttc"), ("windows-ui", "segoeui.ttf")] {
             if let Ok(bytes) = std::fs::read(directory.join(file)) {
                 fonts

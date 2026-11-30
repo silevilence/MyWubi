@@ -52,10 +52,10 @@ fn existing_window_observes_both_switches_and_ctrl_s_is_readonly() {
         mcp: None,
     };
     let ctx = egui::Context::default();
-    toggle_mcp(&path, true).unwrap();
+    app.set_mcp(true, &ctx);
     let first = frame(&mut app, &ctx, vec![]);
     label(&first, "等待 Agent 接管");
-    let restore = label(&first, "关闭 MCP，恢复手动编辑");
+    let restore = label(&first, "允许 AI 通过 MCP 接管皮肤编辑器");
     assert_eq!(app.editor.title(), title);
     assert!(crate::skin_mcp::control::enabled(&path));
     frame(
@@ -86,10 +86,10 @@ fn existing_window_observes_both_switches_and_ctrl_s_is_readonly() {
         );
     }
     assert!(app.mcp.is_none());
-    toggle_mcp(&path, true).unwrap();
+    app.set_mcp(true, &ctx);
     frame(&mut app, &ctx, vec![]);
     assert!(app.mcp.is_some());
-    toggle_mcp(&path, false).unwrap();
+    app.set_mcp(false, &ctx);
     frame(&mut app, &ctx, vec![]);
     assert!(app.mcp.is_none());
     assert_eq!(app.editor.title(), title);

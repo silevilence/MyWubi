@@ -2,9 +2,9 @@
   "sources": {
     "kaomojiya": {
       "raw": 41596,
-      "accepted_occurrences": 38268,
-      "excluded_occurrences": 3328,
-      "unique_outputs": 33054,
+      "accepted_occurrences": 38199,
+      "excluded_occurrences": 3397,
+      "unique_outputs": 32992,
       "categories": {
         "smile": 85,
         "happy": 64,
@@ -542,7 +542,7 @@
         "raamen": 59,
         "yureru": 60
       },
-      "duplicates_within_source": 5214
+      "duplicates_within_source": 5207
     },
     "kaomojikan": {
       "raw": 1808,
@@ -578,14 +578,15 @@
     }
   },
   "total_raw": 43404,
-  "total_unique": 34354,
+  "total_unique": 34292,
   "cross_source_duplicates": 361,
   "excluded_by_reason": {
+    "standalone_emoji": 69,
     "html_entity_residue": 3254,
     "multiline": 120,
     "control_character": 1
   },
   "translated_categories": 547,
-  "chinese_trigger_coverage": 34354,
-  "output_sha256": "b0b4f8f9fd1772d81896df85cce5b1197caae162cdbae81d6178029d65bd7814"
+  "chinese_trigger_coverage": 34292,
+  "output_sha256": "d5f983f9b75de8178abd44afcee9787d97377f5a97ae050d4eb1df27715509ce"
 }

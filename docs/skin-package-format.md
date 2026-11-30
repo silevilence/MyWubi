@@ -2,6 +2,14 @@
 
 SK-02 固定的容器为标准 ZIP（`.mywubi-skin` 或 `.zip`），根文件 `metadata.toml`。所有 metadata 为 UTF-8 TOML。解析入口为 `core_engine::skin::Package::from_files`，其文件映射保留未知 TOML 字段、组件文件和资源的原始字节。导入不意味着应用。
 
+编辑器导出皮肤、或将新版本应用到 Windows 时，会在根 metadata 写入各平台完整呈现所需的最低 MyWubi 正式版。应用库中已有的同版同内容皮肤会复用其存档。例如以下声明表示 Windows 使用了 0.15.5 发布之后的功能，Android 从 0.12.0 起可用。已有皮肤可以省略本表。功能首次正式发布时，在 `core_engine/src/skin/compatibility.rs` 将对应门槛从 `>上一版` 更新为 `>=首发版`，并同步最新正式版号。开发构建以实际实现的组件能力渲染。皮肤自身的 `version` 继续用于区分同一作品的多个版本。
+
+```toml
+[minimum_app_version]
+windows = ">0.15.5"
+android = ">=0.12.0"
+```
+
 ```toml
 format = 1
 id = "author.skin"

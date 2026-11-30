@@ -157,6 +157,49 @@ pub(crate) fn import_library(
     })
 }
 
+/// Match only byte-identical stock tables from before standalone emoji were separated.
+/// Both the shipped and settings-serialized encodings were used by existing installations.
+fn legacy_builtin(path: &Path, kind: ExpressionKind) -> bool {
+    use sha2::{Digest, Sha256};
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    let expected = match (kind, meta.len()) {
+        (ExpressionKind::Kaomoji, 6948341) => {
+            "b0b4f8f9fd1772d81896df85cce5b1197caae162cdbae81d6178029d65bd7814"
+        }
+        (ExpressionKind::Kaomoji, 6204459) => {
+            "0a330aa4901031d4c745f56bbf3ca113a216dbf7de2b90f6b8ae18d210e6a68e"
+        }
+        (ExpressionKind::Symbols, 1204650) => {
+            "46cd4e3a8c30edb5742b1097b4e628a633322291fd31fd1d45bb07554fe3e1cd"
+        }
+        (ExpressionKind::Symbols, 1108587) => {
+            "a2be9c1fa6a6d522cdfcbe7d79e072b011695d40d8605355175c7e72bd37d2e5"
+        }
+        (ExpressionKind::Arrows, 233901) => {
+            "f9d550dcaeeec87d6902d9309b3265f6203bbed442ea441d071e6f1d013d7f65"
+        }
+        (ExpressionKind::Arrows, 214389) => {
+            "dcfcb5facb55379788d045d8d37121c8278498fdfa5d5eb8991a599c032d3bf3"
+        }
+        (ExpressionKind::Enclosed, 216359) => {
+            "10215f287428c502d494797855791daaaeec9ce79305ebfab60ebc4b176d2305"
+        }
+        (ExpressionKind::Enclosed, 200455) => {
+            "3e4881ac95024dfa7dd0339ec01f25ea8bdec4e408308c1a11dda024197fe049"
+        }
+        (ExpressionKind::Shapes, 67499) => {
+            "32c3d3ab00b72f62fb3119c89db1c84d7179da62422113d50bac950fdb261ff9"
+        }
+        (ExpressionKind::Shapes, 62372) => {
+            "4d183a89160ccb2157f28b5b1c095230f68bb89aa3845f9e7f6c140c5085be8f"
+        }
+        _ => return false,
+    };
+    std::fs::read(path).is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == expected)
+}
+
 /// Prepare a missing bundled file. Existing data, including user edits, is preserved.
 pub fn prepare_builtin(config: &Path, bundle: &Path, kind: ExpressionKind) -> Result<(), String> {
     let expanded_name = format!("{}-unicode18.mwe", slug(kind));
@@ -165,7 +208,9 @@ pub fn prepare_builtin(config: &Path, bundle: &Path, kind: ExpressionKind) -> Re
         config,
         &Path::new("expressions").join(expanded_name),
     );
-    if expanded_source.is_file() && !expanded_target.exists() {
+    if expanded_source.is_file()
+        && (!expanded_target.exists() || legacy_builtin(&expanded_target, kind))
+    {
         let library = ExpressionLibrary::load(&expanded_source, kind).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(expanded_target.parent().ok_or("词库路径没有父目录")?)
             .map_err(|e| e.to_string())?;
@@ -176,7 +221,7 @@ pub fn prepare_builtin(config: &Path, bundle: &Path, kind: ExpressionKind) -> Re
         .map_err(|e| e.to_string())?;
     }
     let destination = crate::config_path::resolve_resource_path(config, &kind.default_path());
-    if destination.exists() {
+    if destination.exists() && !legacy_builtin(&destination, kind) {
         return Ok(());
     }
     let source = bundle.join(format!("{}.mwe", slug(kind)));

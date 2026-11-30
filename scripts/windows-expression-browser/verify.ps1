@@ -59,6 +59,13 @@ try {
     [BrowserAutomation]::Key(0x1B)
     [BrowserAutomation]::CtrlA()
     [BrowserAutomation]::Key(0x08)
+    [BrowserAutomation]::Key(0x30)
+    Expect-Text '0' '首位零直接写入宿主'
+    Check ([BrowserAutomation]::Palette() -eq [IntPtr]::Zero) '无编码数字不弹候选'
+    foreach ($vk in 0x31,0xBE,0x35) { [BrowserAutomation]::Key($vk) }
+    Expect-Text '01.5' '无编码数字连续直输及英文小数点'
+    [BrowserAutomation]::CtrlA()
+    [BrowserAutomation]::Key(0x08)
     [BrowserAutomation]::Key(0x41)
     [BrowserAutomation]::Key(0x20)
     Expect-Text '笑脸' '形码空格上屏'
@@ -66,15 +73,20 @@ try {
     Expect-Text '笑' '上屏后退格'
     [BrowserAutomation]::CtrlA()
     foreach ($vk in 0x4A,0x4A,0x41,0x44) {[BrowserAutomation]::Key($vk)}
-    [BrowserAutomation]::Key(0x22) # capacity two, global position three is on the second page
+    [BrowserAutomation]::Key(0xBC) # capacity two, global position three is on the second page
     [BrowserAutomation]::Key(0x31)
     Expect-Text '2026-11-12' 'SI-C04 第二页动态同文候选替换选区'
     [BrowserAutomation]::CtrlA()
     [BrowserAutomation]::Key(0x08)
     [BrowserAutomation]::Key(0xC0)
-    Start-Sleep -Milliseconds 180
-    [BrowserAutomation]::Key(0x22)
-    [BrowserAutomation]::Key(0x22)
+    Wait-Until { [BrowserAutomation]::Palette() -ne [IntPtr]::Zero } '临时模式首屏未出现'
+    $origin = [BrowserAutomation]::PaletteOrigin()
+    $bounds = $script:editor.Current.BoundingRectangle
+    Check ([Math]::Abs($origin.X-$bounds.Left) -lt 30 -and $origin.Y -ge $bounds.Top -and $origin.Y -lt $bounds.Bottom) '菜单首屏定位到空编辑框的插入点'
+    [BrowserAutomation]::Key(0xBC)
+    [BrowserAutomation]::Key(0xBE)
+    [BrowserAutomation]::Key(0xBC)
+    [BrowserAutomation]::Key(0xBC)
     [BrowserAutomation]::Key(0x36)
     [BrowserAutomation]::Key(0x71)
     Wait-Until { ((Names) -join '|').Contains('分类 (F3) · 组合附加符') } '辅助菜单第三页未进入最后一类'
@@ -181,8 +193,10 @@ try {
     Expect-Text $emoji[0].text '替换宿主选区'
     [BrowserAutomation]::Key(0x1B)
     $config=[IO.File]::ReadAllText('C:\Browser-App\config.toml').Replace('0xFFFFFFFF','0xFF202420').Replace('0xFFFFD54F','0xFF395B49').Replace("[expressions.math]`nsearch = true","[expressions.math]`nsearch = false")
+    $engineLog = 'C:\Browser-App\log\im_engine.log'
+    $beforeReload = @(Select-String -LiteralPath $engineLog -SimpleMatch '[reload] 已发布新的运行时快照').Count
     [IO.File]::WriteAllText('C:\Browser-App\config.toml',$config,[Text.UTF8Encoding]::new($false))
-    Start-Sleep -Seconds 2
+    Wait-Until { @(Select-String -LiteralPath $engineLog -SimpleMatch '[reload] 已发布新的运行时快照').Count -gt $beforeReload } '新配置未完成加载'
     Open-Browser
     [BrowserAutomation]::Key(0x72)
     Start-Sleep -Milliseconds 180

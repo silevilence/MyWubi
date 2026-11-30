@@ -58,7 +58,13 @@ impl Draft {
         self.check_source()?;
         self.validate_images()?;
         self.validate_keyboards()?;
-        self.package.export_new(path)
+        self.package_for_save()?.export_new(path)
+    }
+
+    pub fn package_for_save(&self) -> Result<Package, Error> {
+        let mut package = self.package.clone();
+        super::compatibility::declare(&mut package)?;
+        Ok(package)
     }
     pub fn validate_images(&self) -> Result<(), Error> {
         for (platform, descriptor) in &self.package.platforms {
@@ -267,6 +273,7 @@ impl Draft {
         }
         self.package.platforms.remove(platform);
         self.package.metadata.platforms.remove(platform);
+        self.package.metadata.minimum_app_version.remove(platform);
         self.package
             .files
             .retain(|p, _| !p.starts_with(&format!("{platform}/")));

@@ -23,7 +23,9 @@ fn kaomoji_is_an_attributed_lossless_subset_of_pinned_sources_and_all_triggers_w
         .iter()
         .map(|entry| (entry.text.as_str(), entry))
         .collect();
-    assert_eq!(outputs.len(), 34354);
+    assert_eq!(outputs.len(), 34292);
+    assert!(!outputs.contains_key("😊"));
+    assert!(!outputs.contains_key("☺︎"));
     let source_one: BTreeSet<_> = first.values().flatten().map(String::as_str).collect();
     let source_two: BTreeSet<_> = second
         .iter()

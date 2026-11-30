@@ -185,3 +185,45 @@ fn shipped_bamboo_template_uses_native_layout_and_rejects_bad_png() {
     )
     .is_err());
 }
+
+#[test]
+fn portrait_shows_both_ends_at_different_candidate_heights() {
+    use text_render::skin_images::{Cached, Pixels};
+    let (_, mut images) = fixture();
+    let mut image = images.remove("background").unwrap();
+    image.style.mode = Mode::Stretch;
+    image.style.slice = [0; 4];
+    let mut pixels = vec![255; 16 * 16 * 4];
+    pixels[..16 * 4]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|p| *p = [0, 0, 255, 255]);
+    pixels[15 * 16 * 4..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|p| *p = [255, 0, 0, 255]);
+    let cache = BTreeMap::from([(
+        "portrait".into(),
+        Cached {
+            image,
+            pixels: Arc::new(Pixels {
+                width: 16,
+                height: 16,
+                bgra: pixels,
+            }),
+        },
+    )]);
+    let system = TextSystem::new().unwrap();
+    for height in [24, 80, 140] {
+        let width = 300;
+        let background = system.render_alpha(width, height, 0, &[]).unwrap();
+        let drawn = background.skin_background(&cache, 1.0, 0, &[]).unwrap();
+        let edge = height.min(96);
+        let sample = |x: u32, y: u32| &drawn.pixels()[((width * y + x) * 4) as usize..][..4];
+        assert_eq!(sample(width - 1, height - edge), [0, 0, 255, 255]);
+        assert_eq!(sample(width - 1, height - 1), [255, 0, 0, 255]);
+        assert_eq!(sample(width - edge - 1, height - 1), [0; 4]);
+    }
+}

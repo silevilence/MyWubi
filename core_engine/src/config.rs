@@ -165,6 +165,9 @@ pub struct Basic {
     /// 标点输入处理策略。
     #[serde(default)]
     pub punctuation_mode: PunctuationMode,
+    /// Windows uses the host caret context to choose ASCII punctuation.
+    #[serde(default)]
+    pub ascii_punctuation_after_digit: bool,
 }
 
 /// 上屏方式。
@@ -270,6 +273,7 @@ impl Default for Basic {
             commit_on_max_code_overflow: true,
             show_code_hints: true,
             punctuation_mode: PunctuationMode::BufferedCommit,
+            ascii_punctuation_after_digit: false,
         }
     }
 }

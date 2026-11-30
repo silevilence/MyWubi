@@ -237,7 +237,8 @@ impl SettingsApp {
                                 )
                                 .unwrap_or_else(|error| format!("[ERR] {error}")),
                             );
-                            self.state.skin_choices = None;
+                            self.state.skin_library = None;
+                            self.state.pending_skin_delete = None;
                             return;
                         }
                         FilePickTarget::SystemTableImport => {
@@ -467,7 +468,8 @@ fn nav_item(ui: &mut egui::Ui, state: &mut AppState, panel: Panel, label: &str) 
     );
     if response.clicked() {
         if panel == Panel::Appearance && !selected {
-            state.skin_choices = None;
+            state.skin_library = None;
+            state.pending_skin_delete = None;
         }
         state.active_panel = panel;
         state.uninstall_confirm = false;

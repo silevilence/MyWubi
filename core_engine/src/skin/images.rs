@@ -8,6 +8,7 @@ pub const MAX_DIMENSION: u32 = 2048;
 pub const MAX_DECODED: u64 = 32 * 1024 * 1024;
 pub const ROLES: &[&str] = &[
     "background",
+    "portrait",
     "candidate",
     "selected",
     "key",
@@ -115,6 +116,14 @@ pub fn resource_path(package: &Package, platform: &str, reference: &str) -> Resu
         .ok_or_else(|| Error::Invalid(format!("图片资源引用不存在：{reference}")))
 }
 
+pub fn supports_role(platform: &str, role: &str) -> bool {
+    match platform {
+        "windows" => matches!(role, "background" | "selected" | "portrait"),
+        "android" => ROLES.contains(&role) && role != "portrait",
+        _ => false,
+    }
+}
+
 pub fn max_content_inset(platform: &str, role: &str) -> u32 {
     if platform == "windows" && role == "background" {
         192
@@ -169,9 +178,7 @@ pub fn resolve(
                     component.id
                 ))
             };
-            if !ROLES.contains(&role.as_str())
-                || (platform == "windows" && !matches!(role.as_str(), "background" | "selected"))
-            {
+            if !supports_role(platform, &role) {
                 return Err(Error::Invalid(format!("平台不支持图片角色：{role}")));
             }
             if !style.opacity.is_finite()
@@ -194,6 +201,12 @@ pub fn resolve(
                 size
             };
             let [left, top, right, bottom] = style.slice;
+            if role == "portrait" && (style.mode != Mode::Stretch || style.content != [0; 4]) {
+                return Err(invalid(
+                    "mode/content",
+                    "人物图由候选框等比缩放，请使用 stretch 且留白为零",
+                ));
+            }
             if style.mode == Mode::Tile && (width < 8 || height < 8) {
                 return Err(invalid("mode", "平铺纹理至少为 8×8 像素"));
             }

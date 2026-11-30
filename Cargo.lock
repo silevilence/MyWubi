@@ -832,6 +832,7 @@ dependencies = [
  "dirs 6.0.0",
  "log",
  "parking_lot",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml_ng",

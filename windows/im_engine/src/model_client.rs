@@ -188,7 +188,12 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>) {
                     .map_err(|_| Unavailable::MissingModel)?;
                 let config_path = job.root.with_file_name("config.toml");
                 let requested = match job.config.device {
-                    core_engine::config::ModelDevice::Vulkan => "vulkan",
+                    core_engine::config::ModelDevice::Vulkan
+                    | core_engine::config::ModelDevice::Auto
+                        if capability == "llama" =>
+                    {
+                        "vulkan"
+                    }
                     core_engine::config::ModelDevice::Cuda => "cuda",
                     _ => capability,
                 };

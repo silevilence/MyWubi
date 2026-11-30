@@ -211,8 +211,20 @@ fn existing(package: &Package, target: &Path) -> Result<Imported, Error> {
     if fs::symlink_metadata(target)?.file_type().is_symlink() {
         return Err(Error::Invalid("版本库目标是链接".into()));
     }
-    let old = Package::open(target)?;
-    if old.encoded()? != package.encoded()? {
+    let mut old = Package::open(target)?;
+    // Treat an automatically annotated export and its otherwise identical legacy
+    // source as the same installation, in either import order.
+    let mut incoming = std::borrow::Cow::Borrowed(package);
+    if old.metadata.minimum_app_version.is_empty()
+        != incoming.metadata.minimum_app_version.is_empty()
+    {
+        if old.metadata.minimum_app_version.is_empty() {
+            super::compatibility::declare(&mut old)?;
+        } else {
+            super::compatibility::declare(incoming.to_mut())?;
+        }
+    }
+    if old.encoded()? != incoming.encoded()? {
         return Err(Error::Conflict(
             package.metadata.id.clone(),
             package.metadata.version.clone(),

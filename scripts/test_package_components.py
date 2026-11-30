@@ -33,6 +33,12 @@ class PackageComponentsTests(unittest.TestCase):
                 self.assertEqual(first, second)
                 self.assertEqual(first['archive']['sha256'], digest(root / 'two' / second['archive']['path']))
                 self.assertEqual(json.loads((root / 'one/components.json').read_text(encoding='utf-8'))[0], first)
+                with patch('package_components.subprocess.run', return_value=SimpleNamespace(stdout=b'{"llama":true,"onnx":true,"vulkan":true}')):
+                    gpu = package(stage, root / 'one', '0.7.0', 'vulkan', write_catalog=False)
+                    self.assertEqual(gpu['capabilities'][0], 'vulkan')
+                    from package_components import write_components
+                    write_components(root / 'one', [first, gpu])
+                    self.assertEqual([c['id'] for c in json.loads((root / 'one/components.json').read_text())], ['cpu','vulkan'])
                 (stage / 'model.gguf').write_bytes(b'weights')
                 with self.assertRaisesRegex(ValueError, 'separately'):
                     package(stage, root / 'three', '0.7.0')

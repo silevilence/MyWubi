@@ -116,7 +116,7 @@ pub struct CandidateData {
     pub selection_query: Option<core_engine::candidates::QueryRevision>,
     pub selection_token: Option<u64>,
     pub selection_ids: Vec<usize>,
-    pub mode_label: String,
+    pub mode: core_engine::InputMode,
     pub expression: Option<core_engine::candidates::ExpressionQueryView>,
     pub notices: Vec<String>,
     /// 候选框是否可见。
@@ -163,7 +163,7 @@ impl CandidateData {
             selection_query: None,
             selection_token: None,
             selection_ids: Vec::new(),
-            mode_label: String::new(),
+            mode: core_engine::InputMode::Main,
             expression: None,
             notices: Vec::new(),
             visible: true,

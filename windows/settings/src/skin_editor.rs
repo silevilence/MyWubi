@@ -275,12 +275,9 @@ impl SkinEditor {
         draft.check_source().map_err(|e| e.to_string())?;
         crate::skin_image_editor::validate(draft).map_err(|e| e.to_string())?;
         let mut candidate = core_engine::Config::load(path).map_err(|e| e.to_string())?;
-        let bytes = draft.package.encoded().map_err(|e| e.to_string())?;
-        skin::archive::import(
-            &skin::runtime::store_path(path),
-            std::io::Cursor::new(bytes),
-        )
-        .map_err(|e| e.to_string())?;
+        let package = draft.package_for_save().map_err(|e| e.to_string())?;
+        skin::archive::install_package(&skin::runtime::store_path(path), &package)
+            .map_err(|e| e.to_string())?;
         candidate.skins.windows.selection = Some(Selection {
             id: draft.package.metadata.id.clone(),
             version: draft.package.metadata.version.clone(),
@@ -603,6 +600,15 @@ impl SkinEditor {
             ui.separator();
 
             if self.section == Section::Metadata { ui.vertical(|ui| {
+                match skin::compatibility::analyze(&draft.package) {
+                    Ok(report) => for (platform, info) in report.platforms {
+                        ui.label(format!("{platform} 最低 MyWubi 版本  {}", info.minimum));
+                        if !info.unknown_required.is_empty() {
+                            ui.small(format!("无法判定引入版本的功能：{}", info.unknown_required.into_iter().collect::<Vec<_>>().join("、")));
+                        }
+                    },
+                    Err(error) => { ui.colored_label(crate::ui_style::ERROR, error.to_string()); }
+                }
                 for (label,value) in [("包 ID",&mut draft.package.metadata.id),("版本",&mut draft.package.metadata.version),
                     ("名称",&mut draft.package.metadata.name),("作者",&mut draft.package.metadata.author),("许可证",&mut draft.package.metadata.license)] {
                     ui.horizontal_wrapped(|ui| {ui.label(label);draft.dirty|=ui.text_edit_singleline(value).changed();});

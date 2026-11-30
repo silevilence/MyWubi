@@ -51,6 +51,39 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         state.mark_dirty();
     }
     let mut view = std::mem::take(&mut state.special_input);
+    ui.horizontal_wrapped(|ui| {
+        for (append, label) in [(true, "普通输入时全部追加"), (false, "全部开放专用模式")]
+        {
+            let config = &mut state.config.expressions;
+            let count = ExpressionKind::ALL
+                .iter()
+                .filter(|&&kind| {
+                    let selection = config.selection(kind);
+                    if append {
+                        selection.append
+                    } else {
+                        selection.search
+                    }
+                })
+                .count();
+            let mut all = count == ExpressionKind::ALL.len();
+            let mixed = count > 0 && !all;
+            if ui
+                .add(egui::Checkbox::new(&mut all, label).indeterminate(mixed))
+                .changed()
+            {
+                for kind in ExpressionKind::ALL {
+                    let selection = config.selection_mut(kind);
+                    if append {
+                        selection.append = all;
+                    } else {
+                        selection.search = all;
+                    }
+                }
+                state.mark_dirty();
+            }
+        }
+    });
     view.backup.show(ui, state);
     let narrow = ui.available_width() < 760.0;
     let popup_was_open = ui.memory(|memory| memory.any_popup_open());

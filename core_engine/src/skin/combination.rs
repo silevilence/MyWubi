@@ -44,7 +44,11 @@ pub fn validate_layout(
         mapping,
         &[KeyAction::Space, KeyAction::Enter, KeyAction::Cancel],
     )?;
-    let known: BTreeSet<_> = super::images::ROLES.iter().copied().collect();
+    let known: BTreeSet<_> = super::images::ROLES
+        .iter()
+        .copied()
+        .filter(|role| super::images::supports_role("android", role))
+        .collect();
     if layout
         .required_styles
         .iter()

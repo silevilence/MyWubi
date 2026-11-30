@@ -142,6 +142,8 @@ impl Endpoint {
     }
     fn tools(&self) -> Vec<Value> {
         let mut tools = vec![
+            tool("list_skin_features", "List skin features and introduction bounds. Supply a released MyWubi version to list its supported features; omit to include unpublished features.", json!({"version":{"type":"string","description":"Exact MyWubi release, for example 0.15.5"}}), &[]),
+            tool("get_skin_compatibility", "Compute the current draft’s minimum MyWubi version by platform and the features responsible. Also returns the editor and last released versions.", json!({}), &[]),
             tool(
                 "lookup_skin_docs",
                 "Search bundled authoring documentation in Chinese or English",
@@ -174,6 +176,27 @@ impl Endpoint {
     }
     fn call(&mut self, name: &str, args: &Value, editor: &mut SkinEditor) -> Result<Value, String> {
         let result = match name {
+            "list_skin_features" => {
+                let version = args
+                    .get("version")
+                    .map(|v| v.as_str().ok_or("version 须为版本字符串"))
+                    .transpose()?;
+                let features = core_engine::skin::compatibility::catalog(version)?;
+                json!({"version":version,"latest_release":core_engine::skin::compatibility::LAST_RELEASE,"features":features})
+            }
+            "get_skin_compatibility" => {
+                use core_engine::skin::compatibility;
+                let mut current = json!({"editor_version":env!("CARGO_PKG_VERSION"),"latest_release":compatibility::LAST_RELEASE,
+                                         "minimum":null,"platforms":{},"declared":{}});
+                if let Ok(draft) = editor.draft() {
+                    let report =
+                        compatibility::analyze(&draft.package).map_err(|e| e.to_string())?;
+                    current["declared"] = json!(draft.package.metadata.minimum_app_version);
+                    current["minimum"] = json!(report.minimum);
+                    current["platforms"] = json!(report.platforms);
+                }
+                current
+            }
             "lookup_skin_docs" => docs::lookup(args["query"].as_str().unwrap_or_default())?,
             "status" => {
                 json!({"draft":editor.title(),"hasDraft":editor.has_draft(),"controlled":self.active(),"operation":self.operation})

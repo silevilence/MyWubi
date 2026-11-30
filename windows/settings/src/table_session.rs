@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub struct TableEditor {
     pub open: bool,
+    pub reference_picker: Option<(bool, std::sync::mpsc::Receiver<Option<PathBuf>>)>,
     path: PathBuf,
     pub config: TableConfig,
     pub wildcard_key: String,
@@ -32,6 +33,7 @@ impl Default for TableEditor {
     fn default() -> Self {
         Self {
             open: false,
+            reference_picker: None,
             path: PathBuf::new(),
             config: TableConfig::default(),
             wildcard_key: String::new(),
@@ -234,7 +236,7 @@ fn search_relevance(entry: &Entry, query: &str) -> Option<(u8, usize, Reverse<i6
 pub struct TableSession {
     directory: PathBuf,
     tables: Vec<String>,
-    labels: HashMap<String, String>,
+    labels: HashMap<String, (String, core_engine::TableType)>,
     pub editor: TableEditor,
 }
 
@@ -280,7 +282,17 @@ impl TableSession {
         if self.directory.join(name) == self.editor.path && self.editor.load_error.is_none() {
             self.editor.config.display_label(name)
         } else {
-            self.labels.get(name).map(String::as_str).unwrap_or(name)
+            self.labels
+                .get(name)
+                .map(|(label, _)| label.as_str())
+                .unwrap_or(name)
+        }
+    }
+    pub fn table_type(&self, name: &str) -> Option<core_engine::TableType> {
+        if self.directory.join(name) == self.editor.path {
+            Some(self.editor.config.table_type)
+        } else {
+            self.labels.get(name).map(|(_, kind)| *kind)
         }
     }
     pub fn is_dirty(&self) -> bool {
@@ -435,14 +447,18 @@ impl TableSession {
     }
 }
 
-fn table_labels(directory: &Path, tables: &[String]) -> HashMap<String, String> {
+fn table_labels(
+    directory: &Path,
+    tables: &[String],
+) -> HashMap<String, (String, core_engine::TableType)> {
     tables
         .iter()
-        .map(|name| {
-            let label = core_engine::read_table_config(directory.join(name))
-                .map(|config| config.display_label(name).to_owned())
-                .unwrap_or_else(|_| name.clone());
-            (name.clone(), label)
+        .filter_map(|name| {
+            let config = core_engine::read_table_config(directory.join(name)).ok()?;
+            Some((
+                name.clone(),
+                (config.display_label(name).to_owned(), config.table_type),
+            ))
         })
         .collect()
 }

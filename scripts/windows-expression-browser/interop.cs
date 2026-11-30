@@ -23,6 +23,11 @@ public static class BrowserAutomation {
             if (IsWindowVisible(w)) return w;
         return IntPtr.Zero;
     }
+    public static Point PaletteOrigin() {
+        Rect bounds;
+        if (!GetWindowRect(Palette(),out bounds)) throw new Exception("Candidate window rectangle unavailable");
+        return new Point(bounds.L,bounds.T);
+    }
     public static AccessibleSnapshot Snapshot() {
         var hwnd=Palette(); if(hwnd==IntPtr.Zero) throw new Exception("Palette not visible");
         var iid=typeof(IAccessible).GUID; IAccessible result;
