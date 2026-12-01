@@ -130,10 +130,16 @@ try {
             $selection=$textPattern.GetSelection()[0]
             if (!$editor.Current.HasKeyboardFocus -or $selection.GetText(-1) -ne '' -or $selection.CompareEndpoints('Start',$textPattern.DocumentRange,'End') -ne 0) { throw 'focus or selection' }
             $preview=Preview
-            if ($preview.count -ne 1) {throw "preview: $($preview|ConvertTo-Json)"}
+            $expectedChanges = if ($template.Contains('algorithm = "bayesian"')) {2} else {1}
+            if ($preview.count -ne $expectedChanges) {throw "preview: $($preview|ConvertTo-Json)"}
             Key 65; Key 66
+            if ($template.Contains('algorithm = "bayesian"')) {
+                Until { try { @([BrowserAutomation]::Names([BrowserAutomation]::Snapshot())) -contains '前缀，c' } catch { $false } } 'candidate window did not publish ab'
+            }
             $items=[BrowserAutomation]::Names([BrowserAutomation]::Snapshot()); Key 27
             $signature=($items -join '|')+' '+($preview.examples -join '|')
+            if ($template.Contains('algorithm = "bayesian"') -and
+                (! $items[0].Contains('已经') -or ! $items[1].Contains('以及') -or ! $items[2].Contains('前缀'))) {throw "Bayesian first candidate: $($items[0])"}
             if ($case -eq 'control') { $baseline=$signature } elseif ($baseline -cne $signature) {throw 'ranking or preview differs from control'}
             Report @{case=$case;passed=$true;text='已经';focus=$true;selection=@(2,2);counts=(Stats);order=$items;preview=$preview.examples}
         } catch { Report @{case=$case;passed=$false;reason=$_.Exception.Message;text=(EditorText)}; Key 27 }

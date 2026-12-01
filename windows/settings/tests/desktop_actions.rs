@@ -336,6 +336,34 @@ fn settings_controls_select_temporary_tables_and_toggle_categories_independently
     assert!(state.dirty);
 }
 
+#[test]
+fn frequency_controls_save_bayesian_options_without_enabling_recording() {
+    use core_engine::frequency::{Algorithm, DictionaryMode, Speed};
+    let directory = tempfile::tempdir().unwrap();
+    let path = fixture(directory.path());
+    let mut state = AppState::load_isolated(path.clone());
+    state.active_panel = settings::state::Panel::Dictionary;
+    let ctx = eframe::egui::Context::default();
+    if !state.config.dictionary.enable_user_dict {
+        click_setting(&ctx, &mut state, "启用用户词库功能");
+    }
+    for label in [
+        "按使用习惯调整候选顺序",
+        "贝叶斯调频",
+        "慢",
+        "计入个人使用偏好",
+    ] {
+        click_setting(&ctx, &mut state, label);
+    }
+    assert!(settings::save::save(&mut state));
+    let frequency = AppState::load_isolated(path).config.frequency;
+    assert_eq!(frequency.algorithm, Algorithm::Bayesian);
+    assert_eq!(frequency.speed, Speed::Slow);
+    assert_eq!(frequency.dictionary_mode, DictionaryMode::Preference);
+    assert!(frequency.rank);
+    assert!(!frequency.record);
+}
+
 fn settings_frame(
     ctx: &eframe::egui::Context,
     state: &mut AppState,

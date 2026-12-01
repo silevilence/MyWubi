@@ -2,6 +2,7 @@ param(
     [string]$Dll = "$PSScriptRoot\..\target\debug\im_engine.dll",
     [string]$Core = "$PSScriptRoot\..\target\debug\core_engine.dll",
     [string]$Output = "$PSScriptRoot\..\target\frequency-acceptance\windows-$(Get-Date -Format yyyyMMdd-HHmmss)",
+    [ValidateSet("gap_weighted", "bayesian")][string]$Algorithm = "gap_weighted",
     [switch]$PrepareOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -13,7 +14,9 @@ $results = New-Item -ItemType Directory -Path "$root\results"
 Copy-Item -LiteralPath $Dll -Destination "$root\app\im_engine.dll"
 Copy-Item -LiteralPath $Core -Destination "$root\app\core_engine.dll"
 $utf8 = [Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText("$app\main.dict","ab|以及|10!ab|已经|9!".Replace('|',[char]9).Replace('!',[char]10),$utf8)
+$sample = "ab|以及|10!ab|已经|9!"
+if ($Algorithm -eq "bayesian") { $sample += "abc|前缀|100000!" }
+[IO.File]::WriteAllText("$app\main.dict",$sample.Replace('|',[char]9).Replace('!',[char]10),$utf8)
 $config = @"
 [basic]
 auto_commit_unique = false
@@ -24,6 +27,7 @@ enable_user_dict = true
 [frequency]
 record = true
 rank = true
+algorithm = "$Algorithm"
 "@
 [IO.File]::WriteAllText("$root\app\config.toml",$config,$utf8)
 foreach ($name in 'start.ps1','host.ps1','interop.cs') {

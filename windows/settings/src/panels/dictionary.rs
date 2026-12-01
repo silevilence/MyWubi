@@ -173,10 +173,58 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             state.mark_dirty();
         }
         if ui
-            .checkbox(&mut state.config.frequency.rank, "按选词次数调整候选顺序")
+            .checkbox(&mut state.config.frequency.rank, "按使用习惯调整候选顺序")
             .changed()
         {
             state.mark_dirty();
+        }
+
+        if state.config.frequency.rank {
+            use core_engine::frequency::{Algorithm, DictionaryMode, Speed};
+            let freq = &mut state.config.frequency;
+            let previous = freq.clone();
+            ui.label("词频算法");
+            ui.radio_value(&mut freq.algorithm, Algorithm::GapWeighted, "按分差加权");
+            ui.small("按同码候选的分差加分，每选一次加分相同。");
+            ui.radio_value(&mut freq.algorithm, Algorithm::Bayesian, "贝叶斯调频");
+            ui.small("起初参考码表顺序，选词记录越多，越贴近你的习惯。");
+            if !freq.record {
+                ui.small("正在使用已有选词记录。");
+            }
+            if freq.algorithm == Algorithm::Bayesian {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("适应速度");
+                    for (value, label) in [
+                        (Speed::Fast, "快"),
+                        (Speed::Standard, "标准"),
+                        (Speed::Slow, "慢"),
+                    ] {
+                        ui.radio_value(&mut freq.speed, value, label);
+                    }
+                });
+                ui.small("速度越快，常选的词越容易靠前。");
+                ui.label("用户词典如何参与");
+                ui.add_enabled_ui(state.config.dictionary.enable_user_dict, |ui| {
+                    ui.radio_value(
+                        &mut freq.dictionary_mode,
+                        DictionaryMode::Prior,
+                        "调整码表初始顺序",
+                    );
+                    ui.radio_value(
+                        &mut freq.dictionary_mode,
+                        DictionaryMode::Preference,
+                        "计入个人使用偏好",
+                    );
+                });
+                ui.small(if state.config.dictionary.enable_user_dict {
+                    "有来源的手工调整可作为偏好票，旧词典的调整用于初始顺序。"
+                } else {
+                    "启用用户词库后可设置。"
+                });
+            }
+            if *freq != previous {
+                state.mark_dirty();
+            }
         }
 
         if ui

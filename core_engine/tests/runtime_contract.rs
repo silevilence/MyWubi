@@ -262,3 +262,70 @@ fn moving_by_query_keeps_preedit_and_invalidates_old_clicks() {
         .is_none());
     assert_eq!(s.snapshot().spelling, "a");
 }
+
+#[test]
+fn switching_frequency_algorithm_preserves_counts_and_partitions_before_paging() {
+    use core_engine::{frequency::Algorithm, session::*};
+    let dir = tempfile::tempdir_in(dirs::data_local_dir().unwrap()).unwrap();
+    let path = dir.path().join("config.toml");
+    let table = dir.path().join("main.dict");
+    std::fs::write(
+        &table,
+        "a\t甲\t9000\na\t乙\t1000\na\t丙\t1\nab\t丁\t90000\nabc\t戊\t1000000\n",
+    )
+    .unwrap();
+    let stats = frequency::store_path(&path, &table).unwrap();
+    std::fs::create_dir_all(stats.parent().unwrap()).unwrap();
+    let history = r#"{"id":"test","scales":{},"counts":{"a":{"乙":9},"ab":{"丁":1000}}}"#;
+    std::fs::write(&stats, history).unwrap();
+    let mut config = Config::default();
+    config.dictionary.system_table = table;
+    config.dictionary.enable_user_dict = false;
+    config.frequency.rank = true;
+    config.basic.candidate_count = 2;
+    let runtime = |c: &Config| {
+        RuntimeBuilder::build(
+            path.clone(),
+            c.clone(),
+            BehaviorProfile::TouchV1,
+            LoadPolicy::Reload,
+        )
+        .unwrap()
+    };
+    let mut session = Session::new(
+        &runtime(&config),
+        BehaviorProfile::TouchV1,
+        HostContext::default(),
+    );
+    for (algorithm, expected) in [
+        (Algorithm::GapWeighted, "甲乙丙戊丁"),
+        (Algorithm::Bayesian, "乙甲丙丁戊"),
+        (Algorithm::GapWeighted, "甲乙丙戊丁"),
+    ] {
+        config.frequency.algorithm = algorithm;
+        if let Some(edit) = session
+            .apply_runtime(std::sync::Arc::new(runtime(&config)))
+            .unwrap()
+        {
+            session.acknowledge(edit.token, HostOutcome::Applied);
+        }
+        let input = session.prepare(Action::InputCode('a')).unwrap();
+        session.acknowledge(input.token, HostOutcome::Applied);
+        let window = session.candidate_window(0, 10);
+        assert_eq!(
+            window
+                .candidates
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>(),
+            expected
+        );
+        let page = session.prepare(Action::MoveCandidatePage(true)).unwrap();
+        session.acknowledge(page.token, HostOutcome::Applied);
+        assert_eq!(
+            session.state_machine().candidates().concat(),
+            expected.chars().skip(2).take(2).collect::<String>()
+        );
+        assert_eq!(std::fs::read_to_string(&stats).unwrap(), history);
+    }
+}

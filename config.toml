@@ -82,6 +82,9 @@ search = false
 # 分别控制有效选词计数和候选排序。
 record = false
 rank = false
+algorithm = "gap_weighted"
+speed = "standard"
+dictionary_mode = "prior"
 
 [personal]
 collect = false

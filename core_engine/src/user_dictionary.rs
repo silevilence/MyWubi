@@ -32,6 +32,7 @@ pub struct UserDictionary {
     system_path: Option<PathBuf>,
     entries: Vec<Entry>,
     pub(crate) learned: BTreeMap<String, crate::frequency::Counts>,
+    pub(crate) contributions: crate::frequency::Contributions,
     baseline: Option<[u8; 32]>,
     pub(crate) order: BTreeMap<String, Vec<String>>,
 }
@@ -39,19 +40,26 @@ pub struct UserDictionary {
 impl UserDictionary {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, UserDictionaryError> {
         let path = path.as_ref().to_path_buf();
-        let (entries, additive, order, learned, baseline) = match std::fs::read_to_string(&path) {
-            Ok(text) => (
-                parse(&text)?,
-                text.lines().any(|line| line.trim() == HEADER),
-                read_order(&text)?,
-                read_learned(&text)?,
-                Some(fingerprint(text.as_bytes())),
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (Vec::new(), true, BTreeMap::new(), BTreeMap::new(), None)
-            }
-            Err(error) => return Err(UserDictionaryError::Io(path, error.to_string())),
-        };
+        let (entries, additive, order, learned, contributions, baseline) =
+            match std::fs::read_to_string(&path) {
+                Ok(text) => (
+                    parse(&text)?,
+                    text.lines().any(|line| line.trim() == HEADER),
+                    read_order(&text)?,
+                    read_learned(&text)?,
+                    read_contributions(&text)?,
+                    Some(fingerprint(text.as_bytes())),
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+                    Vec::new(),
+                    true,
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                    None,
+                ),
+                Err(error) => return Err(UserDictionaryError::Io(path, error.to_string())),
+            };
         Ok(Self {
             path,
             additive,
@@ -59,6 +67,7 @@ impl UserDictionary {
             order,
             entries,
             learned,
+            contributions,
             baseline,
         })
     }
@@ -99,6 +108,17 @@ impl UserDictionary {
         word: &str,
         rank: usize,
     ) -> Result<(), UserDictionaryError> {
+        self.move_ranked(visible, code, word, rank, &Default::default())
+    }
+
+    pub(crate) fn move_ranked(
+        &mut self,
+        visible: &crate::Dictionary,
+        code: &str,
+        word: &str,
+        rank: usize,
+        ranking: &crate::frequency::Ranking,
+    ) -> Result<(), UserDictionaryError> {
         let invalid = |message: &str| UserDictionaryError::InvalidEntry(message.into());
         if !self.additive {
             return Err(invalid("请先按当前码表载入用户词典"));
@@ -109,6 +129,7 @@ impl UserDictionary {
             .into_iter()
             .filter(|row| seen.insert(row.word.as_str()))
             .collect();
+        ranking.sort(code, &mut rows);
         if rank == 0 || rank > rows.len() {
             return Err(invalid("指定名次超出同码候选数"));
         }
@@ -119,7 +140,30 @@ impl UserDictionary {
         if from == rank - 1 {
             return Ok(());
         }
-        let destination = rows[rank - 1].weight;
+        let target = rows[rank - 1];
+        let mut parts = self.contributions.clone();
+        let part = parts
+            .entry(code.to_owned())
+            .or_default()
+            .entry(word.to_owned())
+            .or_default();
+        let source = rows[from];
+        let delta = if ranking.bayesian() {
+            let scores = ranking.bayesian_group(&rows);
+            let microvotes =
+                i128::from(part.move_microvotes) + scores[rank - 1].1.max(0) - scores[from].1;
+            part.move_microvotes =
+                i64::try_from(microvotes).map_err(|_| invalid("手工调位超出范围"))?;
+            let delta = i128::from(target.weight) - i128::from(source.weight);
+            part.move_points = i64::try_from(i128::from(part.move_points) + delta)
+                .map_err(|_| invalid("调整值超出范围"))?;
+            delta
+        } else {
+            let delta = i128::from(ranking.weight(target)) - i128::from(ranking.weight(source));
+            part.manual = i64::try_from(i128::from(part.manual) + delta)
+                .map_err(|_| invalid("调整值超出范围"))?;
+            delta
+        };
         let entry = rows.remove(from);
         rows.insert(rank - 1, entry);
         let mut entries = self.entries.clone();
@@ -127,10 +171,8 @@ impl UserDictionary {
             .iter()
             .position(|row| row.code == code && row.word == word);
         let previous = position.map_or(0, |i| entries[i].weight);
-        let weight = i64::try_from(
-            i128::from(previous) + i128::from(destination) - i128::from(entry.weight),
-        )
-        .map_err(|_| invalid("调整值超出范围"))?;
+        let weight =
+            i64::try_from(i128::from(previous) + delta).map_err(|_| invalid("调整值超出范围"))?;
         if let Some(i) = position {
             entries[i].weight = weight;
         } else {
@@ -145,7 +187,7 @@ impl UserDictionary {
             code.into(),
             rows.iter().map(|row| row.word.clone()).collect(),
         );
-        self.replace_ordered(entries, order)
+        self.replace_all(entries, order, self.learned.clone(), parts)
     }
 
     /// Stable input to the dictionary's weight sort, used only to break ties.
@@ -193,8 +235,15 @@ impl UserDictionary {
             return Err(UserDictionaryError::Duplicate(entry.code, entry.word));
         }
         let mut entries = self.entries.clone();
+        let mut parts = self.contributions.clone();
+        parts
+            .entry(entry.code.clone())
+            .or_default()
+            .entry(entry.word.clone())
+            .or_default()
+            .manual = entry.weight;
         entries.push(entry);
-        self.replace_entries(entries)
+        self.replace_all(entries, self.order.clone(), self.learned.clone(), parts)
     }
 
     pub fn update(&mut self, index: usize, entry: Entry) -> Result<(), UserDictionaryError> {
@@ -208,8 +257,24 @@ impl UserDictionary {
             return Err(UserDictionaryError::Duplicate(entry.code, entry.word));
         }
         let mut entries = self.entries.clone();
+        let old = &entries[index];
+        let mut parts = self.contributions.clone();
+        let same = old.code == entry.code && old.word == entry.word;
+        let part = parts
+            .entry(entry.code.clone())
+            .or_default()
+            .entry(entry.word.clone())
+            .or_default();
+        part.manual = if same {
+            i64::try_from(
+                i128::from(part.manual) + i128::from(entry.weight) - i128::from(old.weight),
+            )
+            .map_err(|_| UserDictionaryError::InvalidEntry("手工调整超出范围".into()))?
+        } else {
+            entry.weight
+        };
         entries[index] = entry;
-        self.replace_entries(entries)
+        self.replace_all(entries, self.order.clone(), self.learned.clone(), parts)
     }
 
     pub fn remove(&mut self, index: usize) -> Result<Entry, UserDictionaryError> {
@@ -238,7 +303,22 @@ impl UserDictionary {
         }
         let before = self.entries.len();
         let mut entries = self.entries.clone();
+        let incoming = read_contributions(&text)?;
+        let mut parts = self.contributions.clone();
+        let mut learned = self.learned.clone();
+        // An imported row replaces its previous dictionary points and provenance together.
         for entry in imported {
+            for counts in learned.values_mut() {
+                if let Some(words) = counts.get_mut(&entry.code) {
+                    words.remove(&entry.word);
+                }
+            }
+            let code = parts.entry(entry.code.clone()).or_default();
+            if let Some(part) = incoming.get(&entry.code).and_then(|r| r.get(&entry.word)) {
+                code.insert(entry.word.clone(), *part);
+            } else {
+                code.remove(&entry.word);
+            }
             if let Some(existing) = entries
                 .iter_mut()
                 .find(|item| item.code == entry.code && item.word == entry.word)
@@ -251,7 +331,6 @@ impl UserDictionary {
         let added = entries.len() - before;
         let mut order = self.order.clone();
         order.extend(read_order(&text)?);
-        let mut learned = self.learned.clone();
         for (id, counts) in read_learned(&text)? {
             for (code, words) in counts {
                 learned
@@ -262,7 +341,7 @@ impl UserDictionary {
                     .extend(words);
             }
         }
-        self.replace_all(entries, order, learned)?;
+        self.replace_all(entries, order, learned, parts)?;
         Ok(added)
     }
 
@@ -273,6 +352,7 @@ impl UserDictionary {
             self.additive,
             &self.order,
             &self.learned,
+            &self.contributions,
         )
         .map(|_| ())
     }
@@ -290,14 +370,20 @@ impl UserDictionary {
         entries: Vec<Entry>,
         order: BTreeMap<String, Vec<String>>,
     ) -> Result<(), UserDictionaryError> {
-        self.replace_all(entries, order, self.learned.clone())
+        self.replace_all(
+            entries,
+            order,
+            self.learned.clone(),
+            self.contributions.clone(),
+        )
     }
 
     pub(crate) fn replace_all(
         &mut self,
         mut entries: Vec<Entry>,
         order: BTreeMap<String, Vec<String>>,
-        learned: BTreeMap<String, crate::frequency::Counts>,
+        mut learned: BTreeMap<String, crate::frequency::Counts>,
+        mut parts: crate::frequency::Contributions,
     ) -> Result<(), UserDictionaryError> {
         let error = |e: std::io::Error| UserDictionaryError::Io(self.path.clone(), e.to_string());
         let _guard = crate::frequency::lock_file(&self.path).map_err(error)?;
@@ -320,13 +406,32 @@ impl UserDictionary {
                 .then_with(|| right.weight.cmp(&left.weight))
                 .then_with(|| left.word.cmp(&right.word))
         });
+        let retained: HashSet<_> = entries
+            .iter()
+            .map(|e| (e.code.as_str(), e.word.as_str()))
+            .collect();
+        learned.retain(|_, counts| {
+            counts.retain(|code, words| {
+                words.retain(|word, _| retained.contains(&(code.as_str(), word.as_str())));
+                !words.is_empty()
+            });
+            !counts.is_empty()
+        });
+        parts.retain(|code, words| {
+            words.retain(|word, part| {
+                retained.contains(&(code.as_str(), word.as_str())) && *part != Default::default()
+            });
+            !words.is_empty()
+        });
         self.baseline = Some(write_entries(
             &self.path,
             &entries,
             self.additive,
             &order,
             &learned,
+            &parts,
         )?);
+        self.contributions = parts;
         self.learned = learned;
         self.order = order;
         self.entries = entries;
@@ -351,6 +456,18 @@ fn read_learned(
         }
     }
     Ok(BTreeMap::new())
+}
+
+const PARTS_PREFIX: &str = "# mywubi-frequency-parts ";
+
+fn read_contributions(text: &str) -> Result<crate::frequency::Contributions, UserDictionaryError> {
+    for (i, line) in text.lines().enumerate() {
+        if let Some(json) = line.strip_prefix(PARTS_PREFIX) {
+            return serde_json::from_str(json)
+                .map_err(|e| UserDictionaryError::InvalidLine(i + 1, e.to_string()));
+        }
+    }
+    Ok(Default::default())
 }
 
 const ORDER_PREFIX: &str = "# mywubi-order ";
@@ -436,6 +553,7 @@ fn write_entries(
     additive: bool,
     order: &BTreeMap<String, Vec<String>>,
     learned: &BTreeMap<String, crate::frequency::Counts>,
+    parts: &crate::frequency::Contributions,
 ) -> Result<[u8; 32], UserDictionaryError> {
     if let Some(parent) = path
         .parent()
@@ -446,6 +564,11 @@ fn write_entries(
     }
     let header = if additive { HEADER } else { LEGACY_HEADER };
     let mut text = format!("{header}\n");
+    if !parts.is_empty() {
+        let json = serde_json::to_string(parts)
+            .map_err(|e| UserDictionaryError::InvalidEntry(e.to_string()))?;
+        text.push_str(&format!("{PARTS_PREFIX}{json}\n"));
+    }
     if !learned.is_empty() {
         let json = serde_json::to_string(learned)
             .map_err(|e| UserDictionaryError::InvalidEntry(e.to_string()))?;

@@ -456,20 +456,14 @@ impl Session {
             Some(&self.resources.system_table_path),
         )
         .map_err(|e| e.to_string())?;
-        let mut rows: Vec<_> = self.resources.dict.exact(&code);
-        self.state_machine().frequency.sort(&code, &mut rows);
-        let weighted = rows
-            .iter()
-            .map(|row| {
-                let mut e = (*row).clone();
-                e.weight = self.state_machine().frequency.weight(row);
-                e
-            })
-            .collect();
-        let visible = Dictionary::from_entries(weighted, None, Default::default())
-            .map_err(|e| e.to_string())?;
-        user.move_to_rank(&visible, &code, &candidate.text, rank)
-            .map_err(|e| e.to_string())?;
+        user.move_ranked(
+            &self.resources.dict,
+            &code,
+            &candidate.text,
+            rank,
+            &self.state_machine().frequency,
+        )
+        .map_err(|e| e.to_string())?;
         let dict = runtime::load_dictionary(
             &self.resources.system_table_path,
             &self.resources.user_table_path,

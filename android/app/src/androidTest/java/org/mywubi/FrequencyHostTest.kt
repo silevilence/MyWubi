@@ -32,8 +32,16 @@ class FrequencyHostTest {
         waitFor("未找到按键 $label") { device.hasObject(selector) }
         device.findObject(selector).click()
     }
-    private fun choose(word: String) {
+    private fun composeCode() {
         key("a"); key("b")
+        waitFor("ab 的精确候选尚未显示") {
+            device.hasObject(By.desc("候选 以及").pkg("org.mywubi")) &&
+                device.hasObject(By.desc("候选 已经").pkg("org.mywubi"))
+        }
+    }
+
+    private fun choose(word: String) {
+        composeCode()
         val selector = By.descStartsWith("候选 $word").pkg("org.mywubi")
         waitFor("未找到候选 $word") { device.hasObject(selector) }
         device.findObject(selector).click()
@@ -46,6 +54,63 @@ class FrequencyHostTest {
     }
     @Test fun correctSelectionsWithHostPreedit() = checkExternalEditor(false)
     @Test fun correctSelectionsWithLocalPreedit() = checkExternalEditor(true)
+
+    @Test fun saveBayesianSettingsFromControls() {
+        val disk = store.readConfig()
+        NativeHandle(disk.getLong("version")).close()
+        val original = disk.getJSONObject("config")
+        val draft = android.util.AtomicFile(File(app.filesDir, "settings-draft.json"))
+        val previousDraft = if (draft.baseFile.exists()) draft.readFully() else null
+        draft.delete()
+        try {
+            val config = JSONObject(original.toString())
+            config.getJSONObject("dictionary").put("enable_user_dict", true)
+            config.put("frequency", JSONObject().put("rank", false).put("record", false))
+            save(config,store.readConfig().getLong("version"))
+            device.executeShellCommand("am start -W -n org.mywubi/.MainActivity")
+            fun clickText(label: String) {
+                val selector = By.text(label).pkg("org.mywubi")
+                waitFor("找不到设置 $label") {
+                    if (device.hasObject(selector)) return@waitFor true
+                    device.findObject(By.desc("设置内容"))?.visibleBounds?.let { area ->
+                        device.swipe(area.centerX(), area.bottom - area.height()/5,
+                            area.centerX(), area.top + area.height()/4, 32)
+                    }
+                    false
+                }
+                device.findObject(selector).click()
+                device.waitForIdle()
+            }
+            clickText("按使用习惯调整候选顺序")
+            clickText("贝叶斯调频")
+            clickText("标准")
+            clickText("慢")
+            clickText("计入个人使用偏好")
+            clickText("保存设置")
+            waitFor("设置未保存") {
+                val saved = store.readConfig()
+                NativeHandle(saved.getLong("version")).close()
+                val freq = saved.getJSONObject("config").getJSONObject("frequency")
+                freq.getBoolean("rank") && !freq.getBoolean("record") &&
+                    freq.optString("algorithm") == "bayesian" && freq.optString("speed") == "slow" &&
+                    freq.optString("dictionary_mode") == "preference"
+            }
+        } finally {
+            device.pressBack()
+            save(original,store.readConfig().getLong("version"))
+            draft.delete()
+            if (previousDraft != null) {
+                val stream = draft.startWrite()
+                try {
+                    stream.write(previousDraft)
+                    draft.finishWrite(stream)
+                } catch (error: Exception) {
+                    draft.failWrite(stream)
+                    throw error
+                }
+            }
+        }
+    }
 
     private fun checkExternalEditor(localPreedit: Boolean) {
         val original = store.readConfig()
@@ -70,11 +135,13 @@ class FrequencyHostTest {
             for (scenario in listOf("control", "backspace", "undo", "replace")) {
                 val table = File(samples.parentFile, samples.name + scenario)
                 val user = File(samples.parentFile, samples.name + scenario + ".user")
-                table.writeText("ab\t以及\t10\nab\t已经\t9\n")
+                table.writeText("ab\t以及\t10\nab\t已经\t9\nabc\t前缀\t100000\n")
                 val config = JSONObject(initial.toString())
                 config.getJSONObject("dictionary").put("system_table",table.path).put("user_table",user.path).put("enable_user_dict",true)
                 config.getJSONObject("basic").put("auto_commit_unique",false)
-                config.put("frequency",JSONObject().put("record",true).put("rank",true))
+                config.put("frequency",JSONObject().put("record",true).put("rank",true).apply {
+                    if (localPreedit) put("algorithm", "bayesian").put("speed", "standard")
+                })
                 config.put("personal",JSONObject()); config.put("prediction",JSONObject()); config.put("expressions",JSONObject())
                 save(config,store.readConfig().getLong("version"))
                 val name = MessageDigest.getInstance("SHA-256").digest(table.canonicalPath.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -101,37 +168,43 @@ class FrequencyHostTest {
                 val node = instrumentation.uiAutomation.rootInActiveWindow.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                 assertEquals("已经",node.text.toString()); assertEquals(2,node.textSelectionStart); assertEquals(2,node.textSelectionEnd)
                 val preview = NativeBridge.objectCall("SaveFrequency","path" to store.configFile.path)
-                assertEquals(1,preview.getInt("count"))
+                assertEquals(if (localPreedit) 2 else 1,preview.getInt("count"))
                 val examples = preview.getJSONArray("examples").toString()
                 if (scenario=="control") controlPreview=examples else assertEquals(controlPreview,examples)
-                key("a"); key("b")
+                composeCode()
                 val items=device.findObjects(By.descStartsWith("候选 ").pkg("org.mywubi"))
                 assertTrue("两候选须可见",items.size>=2)
                 val first=items.minBy {it.visibleBounds.left}.contentDescription
+                if (localPreedit) {
+                    // 10:9 prior with strength 10. One confirmed choice makes 已经 first;
+                    // the large prefix weight stays in its own group.
+                    assertTrue(first.startsWith("候选 已经"))
+                }
                 if(scenario=="control") controlFirst = first
                 else assertEquals(controlFirst,first)
                 report.appendText(JSONObject().put("case",scenario).put("wrong",count("以及")).put("correct",count("已经"))
                     .put("text",node.text).put("selection","2,2").put("first",first).put("examples",examples).toString()+"\n")
                 if (scenario == "replace") {
-                    items.first { it.contentDescription.startsWith("候选 已经") }.longClick()
+                    val moveWord = if (localPreedit) "以及" else "已经"
+                    items.first { it.contentDescription.startsWith("候选 $moveWord") }.longClick()
                     val move = By.text("移到第 1 位").pkg("org.mywubi")
                     waitFor("长按候选未打开调位菜单") { device.hasObject(move) }
                     device.pressBack()
                     waitFor("取消调位后候选未恢复") { device.hasObject(By.descStartsWith("候选 已经").pkg("org.mywubi")) && !device.hasObject(move) }
                     host(if (localPreedit) "已经" else "已经ab")
                     key("展开")
-                    device.findObject(By.descStartsWith("候选 已经").pkg("org.mywubi")).longClick()
+                    device.findObject(By.descStartsWith("候选 $moveWord").pkg("org.mywubi")).longClick()
                     waitFor("重新长按未打开调位菜单") { device.hasObject(move) }
                     device.findObject(move).click()
                     waitFor("调位后编码或首选丢失") {
                         device.findObjects(By.descStartsWith("候选 ").pkg("org.mywubi")).minByOrNull {it.visibleBounds.left}
-                            ?.contentDescription?.startsWith("候选 已经") == true
+                            ?.contentDescription?.startsWith("候选 $moveWord") == true
                     }
                     if (device.hasObject(By.desc("收起"))) key("收起")
                     key("空格")
-                    host("已经已经")
+                    host("已经$moveWord")
                     val savedUser = user.readText()
-                    key("a"); key("b")
+                    composeCode()
                     device.findObject(By.descStartsWith("候选 以及").pkg("org.mywubi")).longClick()
                     waitFor("切换编辑框前未打开菜单") { device.hasObject(move) }
                     device.executeShellCommand("am start -W -f 0x18000000 -n org.mywubi.acceptancehost/.EditorActivity")
