@@ -365,3 +365,60 @@ fn none_keeps_view_and_overflow_has_one_edit_operation_with_converted_attribute(
         }
     );
 }
+
+#[test]
+fn repeat_key_exposes_one_page_of_confirmed_commits_in_both_profiles() {
+    for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
+        let mut runtime = (*runtime(1)).clone();
+        runtime.config.basic.candidate_count = 2;
+        runtime.dict = Dictionary::from_text(
+            "---\nrepeat_key: z\nwildcard_key: z\nmax_code_len: 2\n---\na\t甲\nb\t乙\nba\t丙\n",
+        )
+        .unwrap();
+        let mut s = Session::new(&runtime, profile, HostContext::default());
+        let key = |c| {
+            if profile == BehaviorProfile::LegacyV1 {
+                Action::Legacy(InputEvent::Char(c))
+            } else {
+                Action::InputText(c, TextIntent::Normal)
+            }
+        };
+        apply(&mut s, key('z'));
+        assert_eq!(s.candidate_window(0, 10).total, 0);
+        apply(&mut s, Action::Cancel);
+        for c in ['a', 'b', 'a'] {
+            apply(&mut s, key(c));
+            apply(&mut s, Action::Space);
+        }
+        let rejected = s.prepare(Action::InsertLiteral("拒写".into())).unwrap();
+        s.acknowledge(rejected.token, HostOutcome::RejectedBeforeWrite);
+        if let Some(cleanup) = s.recover().unwrap() {
+            s.acknowledge(cleanup.token, HostOutcome::Applied);
+        }
+        apply(&mut s, key('z'));
+        assert_eq!(s.state_machine().candidates(), ["甲", "乙"]);
+        assert_eq!(s.candidate_window(1, 10).candidates[0].text, "乙");
+        apply(&mut s, key('a'));
+        assert_eq!(s.state_machine().candidates(), ["丙"]);
+        apply(&mut s, Action::Backspace);
+        assert_eq!(s.state_machine().candidates(), ["甲", "乙"]);
+        let window = s.candidate_window(1, 1);
+        let commit = apply(
+            &mut s,
+            Action::SelectCandidate(window.query_revision, window.candidates[0].id),
+        );
+        assert!(matches!(commit.op, EditSessionOp::CommitAndReplace { text, .. } if text == "乙"));
+        apply(&mut s, key('b'));
+        apply(&mut s, key('a'));
+        apply(&mut s, key('z'));
+        assert_eq!(s.state_machine().candidates(), ["丙", "乙"]);
+        assert_eq!(s.snapshot().items[0].text, "丙");
+        s.set_assistance_allowed(false);
+        assert_eq!(s.candidate_window(0, 10).total, 0);
+        apply(&mut s, Action::Cancel);
+        apply(&mut s, Action::InsertLiteral("私密".into()));
+        s.set_assistance_allowed(true);
+        apply(&mut s, key('z'));
+        assert_eq!(s.candidate_window(0, 10).total, 0);
+    }
+}

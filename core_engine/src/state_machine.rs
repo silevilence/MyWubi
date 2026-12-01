@@ -117,6 +117,8 @@ pub struct StateMachine {
     expression_query: Option<Box<expression_query::ExpressionQuery>>,
     /// 当前绑定的码表（不可变，多线程共享）。
     dict: Arc<Dictionary>,
+    /// Newest first. Session snapshots share the page until a commit changes it.
+    recent_commits: Arc<Vec<String>>,
     /// 单页候选数。
     page_size: usize,
     /// 四码唯一时自动上屏。
@@ -184,6 +186,7 @@ impl StateMachine {
     ) -> Self {
         let page_size = page_size.clamp(1, 10);
         Self {
+            recent_commits: Arc::default(),
             groups: None,
             group_matches: None,
             frequency: Default::default(),
@@ -354,10 +357,21 @@ impl StateMachine {
 
     /// 提交当前输入：有候选上屏首选，否则上屏原始缓冲。
     pub fn commit_current(&mut self) -> Option<(String, usize)> {
-        if self.groups.is_some() {
-            return None;
-        }
-        if self.expression_query.is_some() {
+        let commit = self.take_current(false)?;
+        self.remember_commit(&commit.0);
+        Some(commit)
+    }
+
+    /// 提交当前原始编码，不选候选词。
+    pub fn commit_raw_current(&mut self) -> Option<(String, usize)> {
+        let commit = self.take_current(true)?;
+        self.remember_commit(&commit.0);
+        Some(commit)
+    }
+
+    // Semantic actions can append literal text before confirming the full commit.
+    fn take_current(&mut self, raw: bool) -> Option<(String, usize)> {
+        if self.groups.is_some() || self.expression_query.is_some() {
             return None;
         }
         if self.spelling.is_empty() {
@@ -365,8 +379,8 @@ impl StateMachine {
             return None;
         }
         let replace_len = self.spelling.chars().count();
-        let dynamic = self.is_shortcut_candidate(self.candidate_offset());
-        let text = if self.has_buffered_punctuation() || self.candidates.is_empty() {
+        let dynamic = !raw && self.is_shortcut_candidate(self.candidate_offset());
+        let text = if raw || self.has_buffered_punctuation() || self.candidates.is_empty() {
             self.spelling.clone()
         } else {
             self.candidates[0].clone()
@@ -376,26 +390,14 @@ impl StateMachine {
         Some((text, replace_len))
     }
 
-    /// 提交当前原始编码，不选候选词。
-    pub fn commit_raw_current(&mut self) -> Option<(String, usize)> {
-        if self.groups.is_some() {
-            return None;
-        }
-        if self.expression_query.is_some() {
-            return None;
-        }
-        if self.spelling.is_empty() {
-            self.reset();
-            return None;
-        }
-        let text = self.spelling.clone();
-        let replace_len = self.spelling.chars().count();
-        self.reset();
-        Some((text, replace_len))
-    }
-
     /// 处理一个输入事件并返回对外行为。
     pub fn handle(&mut self, event: InputEvent) -> Transition {
+        let transition = self.handle_event(event);
+        self.remember_transition(&transition);
+        transition
+    }
+
+    fn handle_event(&mut self, event: InputEvent) -> Transition {
         self.shortcut_committed = false;
         if self.expression_query.is_some() {
             return self.handle_expression(event);
@@ -468,6 +470,7 @@ impl StateMachine {
         self.shortcut_time = None;
         if self.state == InputState::Selecting && !self.has_buffered_punctuation() {
             if self.commit_on_max_code_overflow
+                && !self.is_repeat_query()
                 && !next_reaches
                 && self.lookup_key().chars().count() >= self.max_code_len
                 && !self.candidates.is_empty()
@@ -494,6 +497,7 @@ impl StateMachine {
 
         // 四码唯一自动上屏。
         if self.auto_commit_unique
+            && !self.is_repeat_query()
             && !self.shortcut_reaches(&self.spelling)
             && self.lookup_key().chars().count() >= self.max_code_len
             && self.total_candidates == 1
@@ -671,8 +675,52 @@ impl StateMachine {
 
     // ── 内部辅助 ──────────────────────────────────────────────
 
+    fn is_repeat_query(&self) -> bool {
+        self.mode == InputMode::Main
+            && self.groups.is_none()
+            && self.dict.table_config().is_repeat_code(&self.spelling)
+    }
+
+    fn remember_commit(&mut self, text: &str) {
+        if self.expressions_allowed
+            && self.dict.table_config().repeat_key.is_some()
+            && !text.is_empty()
+        {
+            let recent = Arc::make_mut(&mut self.recent_commits);
+            recent.truncate(self.page_size - 1);
+            recent.insert(0, text.to_owned());
+        }
+    }
+
+    fn remember_transition(&mut self, transition: &Transition) {
+        match transition {
+            Transition::Commit(text)
+            | Transition::CommitThenCandidates { text, .. }
+            | Transition::CommitThenSpelling { text, .. } => self.remember_commit(text),
+            _ => {}
+        }
+    }
+
+    fn repeat_candidates(&mut self, committing: Option<&str>) {
+        self.reset_candidates();
+        if self.expressions_allowed {
+            self.candidates = committing
+                .into_iter()
+                .chain(self.recent_commits.iter().map(String::as_str))
+                .take(self.page_size)
+                .map(str::to_owned)
+                .collect();
+            self.total_candidates = self.candidates.len();
+            self.code_hints.resize(self.total_candidates, String::new());
+        }
+    }
+
     /// 重新扫一遍码表，刷新候选总数与当前页可见候选快照。
     fn candidates_snapshot(&mut self) {
+        if self.is_repeat_query() {
+            self.repeat_candidates(None);
+            return;
+        }
         self.capture_shortcut_time();
         if self.reuse_appended_page() {
             return;
@@ -721,7 +769,12 @@ impl StateMachine {
     fn commit_and_start_next(&mut self, text: String, replace_len: usize, c: char) -> Transition {
         self.reset();
         self.spelling.push(c);
-        self.candidates_snapshot();
+        if self.is_repeat_query() {
+            // The same host edit commits the old word and opens the history page.
+            self.repeat_candidates(Some(&text));
+        } else {
+            self.candidates_snapshot();
+        }
         if self.candidates.is_empty() {
             self.state = InputState::Composing;
             return Transition::CommitThenSpelling {

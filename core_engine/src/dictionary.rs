@@ -53,10 +53,17 @@ pub struct TableConfig {
     /// 万能键字符；`None` 表示禁用。
     #[serde(
         default,
-        deserialize_with = "deserialize_wildcard_key",
-        serialize_with = "serialize_wildcard_key"
+        deserialize_with = "deserialize_table_key",
+        serialize_with = "serialize_table_key"
     )]
     pub wildcard_key: Option<char>,
+    /// 单独输入时显示一页最近上屏的内容。
+    #[serde(
+        default,
+        deserialize_with = "deserialize_table_key",
+        serialize_with = "serialize_table_key"
+    )]
+    pub repeat_key: Option<char>,
     /// 码表可用编码字符。
     #[serde(default = "default_charset")]
     pub charset: String,
@@ -97,6 +104,7 @@ impl Default for TableConfig {
             table_type: TableType::default(),
             temporary: TemporaryConfig::default(),
             wildcard_key: None,
+            repeat_key: None,
             charset: default_charset(),
             max_code_len: default_max_code_len(),
         }
@@ -114,6 +122,20 @@ impl TableConfig {
         }
     }
 
+    pub(crate) fn is_repeat_code(&self, code: &str) -> bool {
+        self.repeat_key
+            .is_some_and(|key| code.len() == key.len_utf8() && code.starts_with(key))
+    }
+
+    fn reserved_code_error(&self, code: &str) -> Option<String> {
+        [(self.wildcard_key, "万能键"), (self.repeat_key, "重复键")]
+            .into_iter()
+            .find_map(|(key, label)| {
+                key.filter(|c| code.contains(*c))
+                    .map(|key| format!("编码 `{code}` 不得包含{label} `{key}`"))
+            })
+    }
+
     /// 与保存一致的 YAML 预览，避免前端自行拼接导致遗漏字段。
     pub fn yaml_header(&self) -> Result<String, DictError> {
         serde_yaml_ng::to_string(self).map_err(|error| DictError::InvalidHeader(error.to_string()))
@@ -128,7 +150,7 @@ fn default_max_code_len() -> u8 {
     4
 }
 
-fn deserialize_wildcard_key<'de, D>(deserializer: D) -> Result<Option<char>, D::Error>
+fn deserialize_table_key<'de, D>(deserializer: D) -> Result<Option<char>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -137,16 +159,16 @@ where
         return Ok(None);
     };
     let mut chars = value.chars();
-    let Some(wildcard) = chars.next() else {
+    let Some(key) = chars.next() else {
         return Ok(None);
     };
     if chars.next().is_some() {
-        return Err(serde::de::Error::custom("wildcard_key 必须是单个字符"));
+        return Err(serde::de::Error::custom("万能键和重复键各只能设置一个字符"));
     }
-    Ok(Some(wildcard))
+    Ok(Some(key))
 }
 
-fn serialize_wildcard_key<S>(value: &Option<char>, serializer: S) -> Result<S::Ok, S::Error>
+fn serialize_table_key<S>(value: &Option<char>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
 {
@@ -429,7 +451,7 @@ impl Dictionary {
         if let Some(index) = &self.pinyin_index {
             return index.search(&self.entries, prefix, opts);
         }
-        if prefix.is_empty() {
+        if prefix.is_empty() || self.table_config.is_repeat_code(prefix) {
             return Vec::new();
         }
         if let Some(wildcard) = self
@@ -644,7 +666,7 @@ fn parse_dictionary(
 ) -> Result<(TableConfig, Vec<Entry>), DictError> {
     let (config, body, line_offset) = split_yaml_header(text)?;
     validate_table_config(&config)?;
-    let entries = parse_lines_with_config(body, line_offset, config.wildcard_key)?;
+    let entries = parse_lines_with_config(body, line_offset, Some(&config))?;
     if let Some(issue) = validate_table(&config, &entries, 1).issues.first() {
         return match issue.entry_index {
             Some(index) => Err(DictError::InvalidLine(
@@ -780,6 +802,9 @@ pub fn validate_table(
                 "拼音码表 charset 必须为 abcdefghijklmnopqrstuvwxyz".into(),
             );
         }
+        if config.repeat_key.is_some() {
+            push_issue(None, "拼音码表不能设置重复键".into());
+        }
         if config.wildcard_key.is_some() {
             push_issue(None, "拼音码表不能设置 wildcard_key".into());
         }
@@ -807,6 +832,12 @@ pub fn validate_table(
     if let Some(wildcard) = config.wildcard_key {
         if !config.charset.contains(wildcard) {
             push_issue(None, format!("wildcard_key `{wildcard}` 不在 charset 中"));
+        }
+    }
+
+    if let Some(key) = config.repeat_key {
+        if !config.charset.contains(key) {
+            push_issue(None, format!("重复键 `{key}` 不在 charset 中"));
         }
     }
 
@@ -860,13 +891,8 @@ pub fn validate_table(
                 format!("编码 `{}` 超过最大码长 {}", entry.code, config.max_code_len),
             );
         }
-        if let Some(wildcard) = config.wildcard_key {
-            if entry.code.contains(wildcard) {
-                push_issue(
-                    Some(index),
-                    format!("编码 `{}` 不得包含万能键 `{wildcard}`", entry.code),
-                );
-            }
+        if let Some(message) = config.reserved_code_error(&entry.code) {
+            push_issue(Some(index), message);
         }
     }
 
@@ -917,7 +943,7 @@ pub fn save_table<P: AsRef<Path>>(
 fn parse_lines_with_config(
     text: &str,
     line_offset: usize,
-    wildcard_key: Option<char>,
+    config: Option<&TableConfig>,
 ) -> Result<Vec<Entry>, DictError> {
     let mut out = Vec::new();
     for (i, raw) in text.lines().enumerate() {
@@ -944,13 +970,8 @@ fn parse_lines_with_config(
         if code.is_empty() || word.is_empty() {
             return Err(DictError::InvalidLine(line_number, "编码或词条为空".into()));
         }
-        if let Some(wildcard) = wildcard_key {
-            if code.contains(wildcard) {
-                return Err(DictError::InvalidLine(
-                    line_number,
-                    format!("编码 `{code}` 不得包含万能键 `{wildcard}`"),
-                ));
-            }
+        if let Some(message) = config.and_then(|config| config.reserved_code_error(&code)) {
+            return Err(DictError::InvalidLine(line_number, message));
         }
         out.push(Entry {
             code,

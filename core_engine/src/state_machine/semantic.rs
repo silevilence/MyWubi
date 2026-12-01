@@ -204,6 +204,10 @@ impl SemanticEngine {
             view_revision: 0,
         }
     }
+    pub(crate) fn remember_commit(&mut self, text: &str) {
+        self.sm.remember_commit(text);
+    }
+
     pub fn state_machine(&self) -> &StateMachine {
         &self.sm
     }
@@ -233,6 +237,9 @@ impl SemanticEngine {
             return None;
         }
         self.sm.expressions_allowed = allowed;
+        if !allowed {
+            self.sm.recent_commits = Arc::default();
+        }
         if !allowed && self.sm.expression_query.is_some() {
             let previous = self
                 .sm
@@ -355,6 +362,29 @@ impl SemanticEngine {
                 offset,
                 candidates: (offset..end)
                     .filter_map(|index| self.sm.appended_candidate(index))
+                    .collect(),
+            };
+        }
+        if self.sm.is_repeat_query() {
+            let rows = self.sm.candidates();
+            let offset = offset.min(rows.len());
+            return CandidateWindow {
+                query_revision: self.query_revision,
+                view_revision: self.view_revision,
+                total: rows.len(),
+                offset,
+                candidates: rows
+                    .iter()
+                    .enumerate()
+                    .skip(offset)
+                    .take(count.min(MAX_WINDOW))
+                    .map(|(index, text)| Candidate {
+                        id: CandidateId(index),
+                        text: text.clone(),
+                        exact: false,
+                        expression_kind: None,
+                        hints: Vec::new(),
+                    })
                     .collect(),
             };
         }
@@ -749,6 +779,12 @@ impl SemanticEngine {
     }
 
     pub fn dispatch(&mut self, action: Action) -> ActionResult {
+        let result = self.prepare_action(action);
+        self.sm.remember_transition(&result.transition);
+        result
+    }
+
+    fn prepare_action(&mut self, action: Action) -> ActionResult {
         self.sm.shortcut_committed = false;
         let restores_entry_mode = !matches!(
             action,
@@ -810,11 +846,11 @@ impl SemanticEngine {
         time: Option<Result<crate::shortcut_time::LocalTime, String>>,
     ) -> ActionResult {
         let Some(time) = time else {
-            return self.dispatch(action);
+            return self.prepare_action(action);
         };
         let clock = Arc::clone(&self.sm.clock);
         self.sm.clock = Arc::new(crate::shortcut_time::ReplayClock(time));
-        let result = self.dispatch(action);
+        let result = self.prepare_action(action);
         self.sm.clock = clock;
         result
     }
@@ -912,10 +948,10 @@ impl SemanticEngine {
                 self.sm.mode = InputMode::Menu;
                 self.sm.refresh_temporary()
             }
-            Action::Legacy(event) => self.sm.handle(event),
+            Action::Legacy(event) => self.sm.handle_event(event),
             Action::InputCode(c) if self.sm.mode != InputMode::Main => match self.sm.mode {
                 InputMode::Pinyin if c.is_ascii_lowercase() || c == '\'' => {
-                    self.sm.handle(InputEvent::Char(c))
+                    self.sm.handle_event(InputEvent::Char(c))
                 }
                 InputMode::English if !c.is_control() => {
                     self.sm.spelling.push(c);
@@ -956,7 +992,7 @@ impl SemanticEngine {
                 if self.sm.mode == InputMode::Pinyin && !c.is_ascii_lowercase() && c != '\'' {
                     self.insert_literal(&c.to_string())
                 } else {
-                    self.sm.handle(InputEvent::Char(c))
+                    self.sm.handle_event(InputEvent::Char(c))
                 }
             }
             Action::InputText(c, _) | Action::InputSymbol(c) => self.insert_literal(&c.to_string()),
@@ -971,16 +1007,16 @@ impl SemanticEngine {
             }
             Action::CommitPreferred => self
                 .sm
-                .commit_current()
+                .take_current(false)
                 .map_or(Transition::None, |(text, _)| Transition::Commit(text)),
             Action::CommitRaw => self
                 .sm
-                .commit_raw_current()
+                .take_current(true)
                 .map_or(Transition::None, |(text, _)| Transition::Commit(text)),
             Action::Space if self.persistent_english() => {
                 let mut text = self
                     .sm
-                    .commit_current()
+                    .take_current(false)
                     .map_or_else(String::new, |(text, _)| text);
                 text.push(' ');
                 Transition::Commit(text)
@@ -991,11 +1027,11 @@ impl SemanticEngine {
             Action::Backspace if self.persistent_english() && self.sm.spelling.is_empty() => {
                 Transition::Passthrough(InputEvent::Backspace)
             }
-            Action::Space => self.sm.handle(InputEvent::Space),
-            Action::Enter => self.sm.handle(InputEvent::Enter),
-            Action::Backspace => self.sm.handle(InputEvent::Backspace),
-            Action::Cancel => self.sm.handle(InputEvent::Esc),
-            Action::MoveCandidatePage(next) => self.sm.handle(if next {
+            Action::Space => self.sm.handle_event(InputEvent::Space),
+            Action::Enter => self.sm.handle_event(InputEvent::Enter),
+            Action::Backspace => self.sm.handle_event(InputEvent::Backspace),
+            Action::Cancel => self.sm.handle_event(InputEvent::Esc),
+            Action::MoveCandidatePage(next) => self.sm.handle_event(if next {
                 InputEvent::PageNext
             } else {
                 InputEvent::PagePrev
@@ -1015,9 +1051,9 @@ impl SemanticEngine {
             return Transition::None;
         }
         let previous = if self.sm.mode == InputMode::Main {
-            self.sm.commit_current()
+            self.sm.take_current(false)
         } else {
-            self.sm.commit_raw_current()
+            self.sm.take_current(true)
         };
         let mut text = previous.map_or_else(String::new, |(text, _)| text);
         text.push_str(literal);

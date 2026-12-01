@@ -1272,6 +1272,11 @@ impl Session {
         let status = match outcome {
             HostOutcome::Applied => {
                 self.engine = pending.next;
+                if let EditSessionOp::CommitAndReplace { text, .. }
+                | EditSessionOp::CommitThenUpdate { text, .. } = &pending.plan.op
+                {
+                    self.engine.remember_commit(text);
+                }
                 self.published_engine = self.engine.clone();
                 if let ViewUpdate::Replace(view) | ViewUpdate::Reset(view) = pending.plan.preview {
                     self.view = view;

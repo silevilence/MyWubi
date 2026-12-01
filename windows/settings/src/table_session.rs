@@ -15,6 +15,7 @@ pub struct TableEditor {
     path: PathBuf,
     pub config: TableConfig,
     pub wildcard_key: String,
+    pub repeat_key: String,
     pub entries: Vec<Entry>,
     pub search: String,
     pub filtered_indices: Option<Vec<usize>>,
@@ -37,6 +38,7 @@ impl Default for TableEditor {
             path: PathBuf::new(),
             config: TableConfig::default(),
             wildcard_key: String::new(),
+            repeat_key: String::new(),
             entries: Vec::new(),
             search: String::new(),
             filtered_indices: None,
@@ -58,6 +60,8 @@ impl TableEditor {
         self.config.table_type = table_type;
         if table_type == core_engine::TableType::Pinyin {
             self.config.charset = "abcdefghijklmnopqrstuvwxyz".into();
+            self.repeat_key.clear();
+            self.config.repeat_key = None;
             self.wildcard_key.clear();
             self.config.wildcard_key = None;
         }
@@ -95,6 +99,10 @@ impl TableEditor {
                     .wildcard_key
                     .map(|character| character.to_string())
                     .unwrap_or_default();
+                editor.repeat_key = config
+                    .repeat_key
+                    .map(|key| key.to_string())
+                    .unwrap_or_default();
                 editor.config = config;
                 editor.entries = entries;
                 editor.refresh_validation();
@@ -105,21 +113,19 @@ impl TableEditor {
     }
 
     pub fn draft_config(&self) -> Result<TableConfig, String> {
-        let wildcard = self.wildcard_key.trim();
-        let wildcard_key = if wildcard.is_empty() {
-            None
-        } else {
-            let mut characters = wildcard.chars();
-            let first = characters.next().unwrap_or_default();
-            if characters.next().is_some() {
-                return Err("wildcard_key 必须为空或单个字符".into());
+        fn optional_key(value: &str, label: &str) -> Result<Option<char>, String> {
+            let value = value.trim();
+            if value.is_empty() {
+                return Ok(None);
             }
-            Some(first)
-        };
+            value
+                .parse()
+                .map(Some)
+                .map_err(|_| format!("{label} 必须为空或单个字符"))
+        }
         Ok(TableConfig {
-            wildcard_key,
-            charset: self.config.charset.clone(),
-            max_code_len: self.config.max_code_len,
+            wildcard_key: optional_key(&self.wildcard_key, "wildcard_key")?,
+            repeat_key: optional_key(&self.repeat_key, "重复键")?,
             ..self.config.clone()
         })
     }
@@ -862,6 +868,22 @@ mod tests {
         editor.refresh_filter();
 
         assert_eq!(editor.filtered_indices, Some(vec![2, 1, 0]));
+    }
+
+    #[test]
+    fn repeat_key_round_trips_and_conflicting_edits_leave_the_saved_table_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shared.dict");
+        std::fs::write(&path, "---\nwildcard_key: z\n---\nab\t字\n").unwrap();
+        let mut editor = TableEditor::load(path.clone());
+        assert!(editor.repeat_key.is_empty());
+        editor.repeat_key = "z".into();
+        editor.save_to(path.clone()).unwrap();
+        let mut editor = TableEditor::load(path.clone());
+        assert_eq!(editor.repeat_key, "z");
+        editor.repeat_key = "b".into();
+        assert!(editor.save_to(path.clone()).unwrap_err().contains("重复键"));
+        assert_eq!(TableEditor::load(path).repeat_key, "z");
     }
 
     #[test]

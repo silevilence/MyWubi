@@ -127,7 +127,14 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun change(key: String, value: Any, section: String? = null) {
         val copy = JSONObject(form.toString())
         when (section) {
-            "header" -> copy.getJSONObject("header").put(key, value)
+            "header" -> copy.getJSONObject("header").apply {
+                put(key, value)
+                if (key == "type" && value == "pinyin") {
+                    put("charset", "abcdefghijklmnopqrstuvwxyz")
+                    put("wildcard_key", "")
+                    put("repeat_key", "")
+                }
+            }
             "temporary" -> copy.getJSONObject("header").getJSONObject("temporary").put(key, value)
             else -> copy.put(key, value)
         }

@@ -77,9 +77,12 @@ private fun LibraryScreen(model: LibraryModel, leave: () -> Unit) {
                             }
                         }
                     }
-                    LibraryField("编码字符集", header.getString("charset"), !model.busy) { model.change("charset", it, "header") }
+                    val shape = header.getString("type") == "shape"
+                    LibraryField("编码字符集", header.getString("charset"), !model.busy && shape) { model.change("charset", it, "header") }
                     LibraryField("最大码长", header.get("max_code_len").toString(), !model.busy) { model.change("max_code_len", it, "header") }
-                    LibraryField("万能键（空为关闭）", if(header.isNull("wildcard_key")) "" else header.getString("wildcard_key"), !model.busy) { model.change("wildcard_key", it, "header") }
+                    LibraryField("万能键（空为关闭）", if(header.isNull("wildcard_key")) "" else header.getString("wildcard_key"), !model.busy && shape) { model.change("wildcard_key", it, "header") }
+                    LibraryField("重复键（空为关闭）", if (header.isNull("repeat_key")) "" else header.getString("repeat_key"), !model.busy && shape) { model.change("repeat_key", it, "header") }
+                    if (shape) Text("单输重复键可选最近上屏的内容。与万能键共用时，输入两码及以上才按万能键匹配。两键都须选用字符集中未用于词条编码的字符。")
                     val temporary = header.getJSONObject("temporary")
                     for ((key, label) in listOf("pinyin_table" to "拼音辅助码表", "english_table" to "英文辅助码表")) {
                         TableChoice(label, model.referenceLabel(temporary.getString(key)), model.referenceChoices(), !model.busy) {

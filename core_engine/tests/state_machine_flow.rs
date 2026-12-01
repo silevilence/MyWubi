@@ -600,3 +600,48 @@ fn reset_clears_all_runtime_state() {
     assert!(m.candidates().is_empty());
     assert_eq!(m.page(), 0);
 }
+
+#[test]
+fn distinct_repeat_key_never_matches_dictionary_codes() {
+    let dict = Dictionary::from_text(
+        "---\nrepeat_key: '?'\nwildcard_key: z\ncharset: 'abz?'\n---\naa\t甲\n",
+    )
+    .unwrap();
+    let mut machine = StateMachine::with_options(dict, 1, true);
+    drive_chars(&mut machine, "aa");
+    machine.handle(InputEvent::Space);
+    machine.handle(InputEvent::Symbol('?'));
+    assert_eq!(machine.candidates(), ["甲"]);
+    drive_chars(&mut machine, "a");
+    assert!(machine.candidates().is_empty());
+    machine.handle(InputEvent::Esc);
+    drive_chars(&mut machine, "za");
+    assert_eq!(machine.candidates(), ["甲"]);
+}
+
+#[test]
+fn repeat_key_must_be_one_unused_character_in_the_table_charset() {
+    for key in ["a", "b", "z", "ab"] {
+        let table = format!("---\ncharset: abx\nrepeat_key: {key}\n---\nab\t词组\n");
+        assert!(Dictionary::from_text(&table).is_err(), "{key}");
+    }
+    let dict =
+        Dictionary::from_text("---\ncharset: abx\nwildcard_key: x\nrepeat_key: x\n---\nab\tx\n")
+            .unwrap();
+    assert_eq!(dict.table_config().repeat_key, Some('x'));
+}
+
+#[test]
+fn history_waits_for_selection_even_on_a_one_code_table() {
+    let dict = Dictionary::from_text("---\nrepeat_key: z\nmax_code_len: 1\n---\na\t甲\n").unwrap();
+    let mut machine = StateMachine::with_options(dict, 1, true);
+    assert_eq!(
+        machine.handle(InputEvent::Char('a')),
+        Transition::Commit("甲".into())
+    );
+    machine.handle(InputEvent::Char('z'));
+    assert_eq!(machine.candidates(), ["甲"]);
+    assert_eq!(machine.commit_raw_current(), Some(("z".into(), 1)));
+    machine.handle(InputEvent::Char('z'));
+    assert_eq!(machine.candidates(), ["z"]);
+}

@@ -326,7 +326,7 @@ fn show_table_editor(ui: &mut Ui, state: &mut AppState) {
                 editor.set_table_type(kind);
                 changed = true;
             }
-            ui.label("切换为全拼会固定字符集并关闭万能键，不修改词条");
+            ui.label("切换为全拼会固定字符集并关闭万能键和重复键");
         });
         let pinyin = editor.config.table_type == core_engine::TableType::Pinyin;
         ui.horizontal_wrapped(|ui| {
@@ -335,6 +335,14 @@ fn show_table_editor(ui: &mut Ui, state: &mut AppState) {
                 changed |= ui
                     .add(
                         egui::TextEdit::singleline(&mut editor.wildcard_key)
+                            .desired_width(48.0)
+                            .hint_text("留空禁用"),
+                    )
+                    .changed();
+                ui.label("重复键:");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut editor.repeat_key)
                             .desired_width(48.0)
                             .hint_text("留空禁用"),
                     )
@@ -352,14 +360,18 @@ fn show_table_editor(ui: &mut Ui, state: &mut AppState) {
                 .changed();
             validate_now = ui.button("验证码表").clicked();
         });
+        if !pinyin {
+            ui.small("单输重复键可选最近上屏的内容。与万能键共用时，输入两码及以上才按万能键匹配。两键都须选用字符集中未用于词条编码的字符。");
+        }
         if pinyin {
             ui.label("全拼固定 a～z，无万能键；码长只计字母，不计单引号。");
             ui.label("词组需完整分隔，例如 zhong'guo'ren；输入可省略任意分隔符，例如 zhong'guoren。暂不支持简拼。");
             if editor.config.charset != "abcdefghijklmnopqrstuvwxyz"
                 || !editor.wildcard_key.is_empty()
+                || !editor.repeat_key.is_empty()
             {
                 ui.colored_label(crate::ui_style::ERROR, "已加载的拼音头配置不合法。");
-                if ui.button("修正拼音字符集与万能键配置").clicked() {
+                if ui.button("修正拼音字符集与按键配置").clicked() {
                     editor.set_table_type(core_engine::TableType::Pinyin);
                     changed = true;
                 }
