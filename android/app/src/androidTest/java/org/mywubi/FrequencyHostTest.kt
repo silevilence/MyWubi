@@ -82,9 +82,12 @@ class FrequencyHostTest {
                 device.waitForIdle()
             }
             clickText("按使用习惯调整候选顺序")
+            assertFalse(device.hasObject(By.text("贝叶斯调频")))
+            clickText("按分差加权")
             clickText("贝叶斯调频")
             clickText("标准")
             clickText("慢")
+            clickText("调整码表初始顺序")
             clickText("计入个人使用偏好")
             clickText("保存设置")
             waitFor("设置未保存") {

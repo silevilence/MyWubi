@@ -17,8 +17,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -152,21 +150,23 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
                     SettingToggle("记录有效选词次数", frequency.getBoolean("record"), !model.busy) { model.change("frequency", "record", it) }
                     SettingToggle("按使用习惯调整候选顺序", frequency.getBoolean("rank"), !model.busy) { model.change("frequency", "rank", it) }
                     if (frequency.getBoolean("rank")) {
-                        val algorithm = frequency.optString("algorithm", "gap_weighted")
-                        FrequencyOptions("词频算法", algorithm, listOf(
-                            "gap_weighted" to "按分差加权", "bayesian" to "贝叶斯调频"
-                        ), !model.busy, listOf("按同码候选的分差加分，每选一次加分相同。", "起初参考码表顺序，选词记录越多，越贴近你的习惯。")) {
-                            model.change("frequency", "algorithm", it)
-                        }
+                        val algorithm = FrequencyAlgorithm.entries.firstOrNull {
+                            it.key == frequency.optString("algorithm")
+                        } ?: FrequencyAlgorithm.GapWeighted
+                        TableChoice("词频算法", algorithm.title, FrequencyAlgorithm.entries.map { it.title to it.key },
+                            !model.busy) { model.change("frequency", "algorithm", it) }
+                        Text(algorithm.description, style = MaterialTheme.typography.bodySmall)
                         if (!frequency.getBoolean("record")) Text("正在使用已有选词记录。")
-                        if (algorithm == "bayesian") {
+                        if (algorithm == FrequencyAlgorithm.Bayesian) {
                             val speeds = listOf("快" to "fast", "标准" to "standard", "慢" to "slow")
                             TableChoice("适应速度", speeds.firstOrNull { it.second == frequency.optString("speed") }?.first ?: "标准",
                                 speeds, !model.busy) { model.change("frequency", "speed", it) }
                             Text("速度越快，常选的词越容易靠前。", style = MaterialTheme.typography.bodySmall)
-                            FrequencyOptions("用户词典如何参与", frequency.optString("dictionary_mode", "prior"),
-                                listOf("prior" to "调整码表初始顺序", "preference" to "计入个人使用偏好"),
-                                !model.busy && dict.getBoolean("enable_user_dict")) { model.change("frequency", "dictionary_mode", it) }
+                            val modes = listOf("调整码表初始顺序" to "prior", "计入个人使用偏好" to "preference")
+                            val mode = modes.firstOrNull { it.second == frequency.optString("dictionary_mode") } ?: modes.first()
+                            TableChoice("用户词典如何参与", mode.first, modes, !model.busy && dict.getBoolean("enable_user_dict")) {
+                                model.change("frequency", "dictionary_mode", it)
+                            }
                             Text(if (dict.getBoolean("enable_user_dict")) "有来源的手工调整可作为偏好票，旧词典的调整用于初始顺序。" else "启用用户词库后可设置。",
                                 style = MaterialTheme.typography.bodySmall)
                         }
@@ -302,24 +302,9 @@ internal fun TableChoice(label: String, current: String, options: List<Pair<Stri
     }
 }
 
-@Composable
-private fun FrequencyOptions(label: String, current: String, choices: List<Pair<String, String>>,
-    enabled: Boolean, descriptions: List<String> = emptyList(), select: (String) -> Unit) {
-    Text(label, style = MaterialTheme.typography.labelLarge)
-    Column(Modifier.selectableGroup()) {
-        choices.forEachIndexed { index, (value, title) ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .selectable(current == value, enabled, Role.RadioButton) { select(value) },
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                RadioButton(selected = current == value, onClick = null, enabled = enabled)
-                Column {
-                    Text(title)
-                    descriptions.getOrNull(index)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-        }
-    }
+private enum class FrequencyAlgorithm(val key: String, val title: String, val description: String) {
+    GapWeighted("gap_weighted", "按分差加权", "按同码候选的分差加分，每选一次加分相同。"),
+    Bayesian("bayesian", "贝叶斯调频", "起初参考码表顺序，选词记录越多，越贴近你的习惯。")
 }
 
 @Composable

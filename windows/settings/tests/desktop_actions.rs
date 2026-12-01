@@ -347,14 +347,26 @@ fn frequency_controls_save_bayesian_options_without_enabling_recording() {
     if !state.config.dictionary.enable_user_dict {
         click_setting(&ctx, &mut state, "启用用户词库功能");
     }
+    click_setting(&ctx, &mut state, "按使用习惯调整候选顺序");
+    let visible = |state: &mut AppState, text: &str| {
+        settings_frame(&ctx, state, vec![]).shapes.iter().any(|shape|
+            matches!(&shape.shape, eframe::egui::Shape::Text(t) if t.galley.job.text.contains(text)))
+    };
+    assert!(visible(&mut state, "按同码候选的分差加分"));
+    assert!(!visible(&mut state, "贝叶斯调频"));
+    assert!(!visible(&mut state, "适应速度"));
     for label in [
-        "按使用习惯调整候选顺序",
+        "按分差加权",
         "贝叶斯调频",
+        "标准",
         "慢",
+        "调整码表初始顺序",
         "计入个人使用偏好",
     ] {
         click_setting(&ctx, &mut state, label);
     }
+    assert!(visible(&mut state, "起初参考码表顺序"));
+    assert!(!visible(&mut state, "按同码候选的分差加分"));
     assert!(settings::save::save(&mut state));
     let frequency = AppState::load_isolated(path).config.frequency;
     assert_eq!(frequency.algorithm, Algorithm::Bayesian);

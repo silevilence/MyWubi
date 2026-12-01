@@ -5,6 +5,28 @@ use core_engine::{Entry, UserDictionary};
 use eframe::egui::{self, Ui};
 use std::path::{Path, PathBuf};
 
+fn frequency_choice<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    current: &mut T,
+    choices: &[(T, &str)],
+) {
+    ui.horizontal_wrapped(|ui| {
+        let caption = ui.label(label);
+        let selected = choices.iter().find(|(value, _)| value == current);
+        egui::ComboBox::from_id_source(label)
+            .selected_text(selected.map_or("", |(_, name)| *name))
+            .height(224.0)
+            .show_ui(ui, |ui| {
+                for &(value, name) in choices {
+                    ui.selectable_value(current, value, name);
+                }
+            })
+            .response
+            .labelled_by(caption.id);
+    });
+}
+
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     crate::ui_style::heading(ui, "码表与词库", "选择输入码表，维护词条与自造词。");
 
@@ -183,37 +205,43 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             use core_engine::frequency::{Algorithm, DictionaryMode, Speed};
             let freq = &mut state.config.frequency;
             let previous = freq.clone();
-            ui.label("词频算法");
-            ui.radio_value(&mut freq.algorithm, Algorithm::GapWeighted, "按分差加权");
-            ui.small("按同码候选的分差加分，每选一次加分相同。");
-            ui.radio_value(&mut freq.algorithm, Algorithm::Bayesian, "贝叶斯调频");
-            ui.small("起初参考码表顺序，选词记录越多，越贴近你的习惯。");
+            frequency_choice(
+                ui,
+                "词频算法",
+                &mut freq.algorithm,
+                &[
+                    (Algorithm::GapWeighted, "按分差加权"),
+                    (Algorithm::Bayesian, "贝叶斯调频"),
+                ],
+            );
+            ui.small(match freq.algorithm {
+                Algorithm::GapWeighted => "按同码候选的分差加分，每选一次加分相同。",
+                Algorithm::Bayesian => "起初参考码表顺序，选词记录越多，越贴近你的习惯。",
+            });
             if !freq.record {
                 ui.small("正在使用已有选词记录。");
             }
             if freq.algorithm == Algorithm::Bayesian {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("适应速度");
-                    for (value, label) in [
+                frequency_choice(
+                    ui,
+                    "适应速度",
+                    &mut freq.speed,
+                    &[
                         (Speed::Fast, "快"),
                         (Speed::Standard, "标准"),
                         (Speed::Slow, "慢"),
-                    ] {
-                        ui.radio_value(&mut freq.speed, value, label);
-                    }
-                });
+                    ],
+                );
                 ui.small("速度越快，常选的词越容易靠前。");
-                ui.label("用户词典如何参与");
                 ui.add_enabled_ui(state.config.dictionary.enable_user_dict, |ui| {
-                    ui.radio_value(
+                    frequency_choice(
+                        ui,
+                        "用户词典如何参与",
                         &mut freq.dictionary_mode,
-                        DictionaryMode::Prior,
-                        "调整码表初始顺序",
-                    );
-                    ui.radio_value(
-                        &mut freq.dictionary_mode,
-                        DictionaryMode::Preference,
-                        "计入个人使用偏好",
+                        &[
+                            (DictionaryMode::Prior, "调整码表初始顺序"),
+                            (DictionaryMode::Preference, "计入个人使用偏好"),
+                        ],
                     );
                 });
                 ui.small(if state.config.dictionary.enable_user_dict {
