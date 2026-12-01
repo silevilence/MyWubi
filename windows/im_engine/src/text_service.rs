@@ -689,6 +689,14 @@ impl TextService {
         let Some(owner) = self.candidate_dispatch.lock().as_ref().map(|d| d.hwnd()) else {
             return;
         };
+        let Some(bounds) = self
+            .candidate_window
+            .lock()
+            .as_ref()
+            .and_then(|w| w.screen_rect())
+        else {
+            return;
+        };
         let focus = || {
             self.lifecycle
                 .manager()
@@ -716,14 +724,19 @@ impl TextService {
             }
             let mut point = windows::Win32::Foundation::POINT::default();
             let _ = GetCursorPos(&mut point);
-            let rank = TrackPopupMenu(
+            // The renderer keeps its layered window topmost while the TSF thread
+            // tracks the menu. Let Windows place the popup clear of that window.
+            let placement = TPMPARAMS {
+                cbSize: std::mem::size_of::<TPMPARAMS>() as u32,
+                rcExclude: bounds,
+            };
+            let rank = TrackPopupMenuEx(
                 menu,
-                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_VERTICAL).0,
                 point.x,
-                point.y,
-                Some(0),
+                bounds.bottom,
                 owner,
-                None,
+                Some(&placement),
             )
             .0;
             let _ = DestroyMenu(menu);

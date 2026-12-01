@@ -44,7 +44,7 @@ Windows 已实现统一轻量安装包及按需推理组件，模型权重另行
 
 从 [Releases](https://github.com/silevilence/MyWubi/releases) 下载最新版本：
 
-- **MyWubi-win-Setup.exe** — 标准安装程序，双击运行即可完成输入法注册
+- **MyWubi-win-Setup.exe** — 首次安装后，打开「MyWubi 设置 → 输入法管理」，以管理员身份重启设置，再点「安装输入法」。以后升级时，直接双击新版安装包即可保留已有注册和配置。已经打开的应用可能要重新打开，才会用上新版输入法。
 - **MyWubi-win-Portable.zip** — 便携版，解压后以管理员身份运行 `settings.exe`，在「输入法管理」面板中安装
 
 安装后按 `Win+Space` 切换到 MyWubi 即可使用。

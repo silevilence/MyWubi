@@ -14,6 +14,7 @@ public class FrequencyProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
     [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr hwnd,IntPtr menu,uint item,out Rect rect);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr menu,uint item,StringBuilder text,int max,uint flags);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
@@ -25,13 +26,17 @@ public class FrequencyProbe {
         SetCursorPos(x,y);
         mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero);
     }
-    public static bool RankMenu(bool click) {
+    public static bool RankMenu(bool click, IntPtr candidate) {
         var window=FindWindow("#32768",null);
         if(window==IntPtr.Zero) return false;
         var menu=SendMessage(window,0x1e1,IntPtr.Zero,IntPtr.Zero);
         var text=new StringBuilder(100);
         Rect r;
         if(GetMenuString(menu,0,text,100,0x400)==0 || text.ToString()!="移到第 1 位" || !GetMenuItemRect(IntPtr.Zero,menu,0,out r)) return false;
+        Rect palette, popup;
+        if(!GetWindowRect(candidate,out palette) || !GetWindowRect(window,out popup)) return false;
+        if(popup.Left < palette.Right && palette.Left < popup.Right && popup.Top < palette.Bottom && palette.Top < popup.Bottom)
+            throw new InvalidOperationException("The rank menu overlaps the candidate window");
         if(click) {
             SetCursorPos((r.Left+r.Right)/2,(r.Top+r.Bottom)/2);
             mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero);
@@ -134,6 +139,7 @@ try {
         } catch { Report @{case=$case;passed=$false;reason=$_.Exception.Message;text=(EditorText)}; Key 27 }
     }
     try {
+        UseTable right-click
         FocusHost $first
         ([Windows.Automation.ValuePattern]$editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)).SetValue('')
         Start-Sleep -Milliseconds 200
@@ -142,11 +148,11 @@ try {
         $snap=[BrowserAutomation]::Snapshot()
         $name=[BrowserAutomation]::Names($snap)|Where-Object { $_.Contains('已经') }|Select-Object -First 1
         [BrowserAutomation]::RightClick($snap,[BrowserAutomation]::Find($snap,$name))
-        Until { [FrequencyProbe]::RankMenu($false) } "right click did not show ranks"
+        Until { [FrequencyProbe]::RankMenu($false,[BrowserAutomation]::Palette()) } "right click did not show ranks"
         Key 27
         if (!(EditorText).Contains('ab') -or !$editor.Current.HasKeyboardFocus) {throw 'cancel lost preedit or focus'}
         [BrowserAutomation]::RightClick($snap,[BrowserAutomation]::Find($snap,$name))
-        Until { [FrequencyProbe]::RankMenu($true) } "rank 1 menu action missing"
+        Until { [FrequencyProbe]::RankMenu($true,[BrowserAutomation]::Palette()) } "rank 1 menu action missing"
         Until { try { ([BrowserAutomation]::Names([BrowserAutomation]::Snapshot()))[0].Contains('已经') } catch { $false } } "confirm did not refresh first candidate"
         Key 49
         Until { (EditorText) -ceq '已经' } 'reordered first candidate did not commit'
@@ -156,11 +162,11 @@ try {
         $snap=[BrowserAutomation]::Snapshot()
         $name=[BrowserAutomation]::Names($snap)|Where-Object { $_.Contains('以及') }|Select-Object -First 1
         [BrowserAutomation]::RightClick($snap,[BrowserAutomation]::Find($snap,$name))
-        Until { [FrequencyProbe]::RankMenu($false) } 'menu missing before focus switch'
+        Until { [FrequencyProbe]::RankMenu($false,[BrowserAutomation]::Palette()) } 'menu missing before focus switch'
         $nextEditor=$hostWindow.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'Other'))
         $rect=$nextEditor.Current.BoundingRectangle
         [FrequencyProbe]::ClickPoint([int]($rect.X+$rect.Width/2),[int]($rect.Y+$rect.Height/2))
-        Until { ![FrequencyProbe]::RankMenu($false) } 'switching fields left old menu open'
+        Until { ![FrequencyProbe]::RankMenu($false,[BrowserAutomation]::Palette()) } 'switching fields left old menu open'
         $nextEditor.SetFocus()
         Until { $nextEditor.Current.HasKeyboardFocus } 'second field did not receive focus'
         $nextValue=([Windows.Automation.ValuePattern]$nextEditor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)).Current.Value

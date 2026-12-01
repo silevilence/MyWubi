@@ -154,9 +154,7 @@ $conclusionFile = Join-Path $env:TEMP "mywubi-inst-conclusion.txt"
 @"
 安装已完成！
 
-请手动运行「MyWubi 设置」程序（开始菜单或桌面快捷方式），在「输入法管理」面板点击「安装输入法」完成输入法注册。
-
-注意：「MyWubi 设置」需要以管理员身份运行才能安装输入法。程序会在你点击安装时自动请求管理员权限。
+首次安装请打开「MyWubi 设置」→「输入法管理」，以管理员身份重启设置，点击「安装输入法」。以后升级只需双击新版安装包。
 "@ | Out-File -FilePath $conclusionFile -Encoding utf8
 
 $vpkArgs = @(
@@ -175,6 +173,9 @@ if ($notesWritten) { $vpkArgs += @("--releaseNotes", $releaseNotesFile) }
 
 & vpk @vpkArgs
 if ($LASTEXITCODE -ne 0) { throw "vpk pack 失败 ($LASTEXITCODE)" }
+& (Join-Path $repoRoot 'scripts/build-windows-setup.ps1') `
+    -Setup (Join-Path $releasesDir 'MyWubi-win-Setup.exe') `
+    -Package (Join-Path $releasesDir "MyWubi-$Version-full.nupkg") -Version $Version
 
 # ── 7. 输出结果 ────────────────────────────────────────────
 Write-Host ""
