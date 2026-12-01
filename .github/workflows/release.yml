@@ -199,6 +199,7 @@ jobs:
           PY
       - name: Core and native checks
         run: |
+          mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}"
           cargo fmt --all -- --check
           cargo test -p core_engine -p mywubi_android --locked
           cargo clippy -p core_engine -p mywubi_android --all-targets --locked -- -D warnings
