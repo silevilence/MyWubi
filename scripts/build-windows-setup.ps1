@@ -34,7 +34,8 @@ internal static class Payload {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$output" `
         "/resource:$Setup,VelopackSetup" "/win32icon:$PSScriptRoot\..\assets\branding\mywubi.ico" `
-        "$PSScriptRoot\WindowsSetup.cs" $metadata
+        /reference:System.IO.Compression.dll /reference:System.ServiceProcess.dll `
+        "$PSScriptRoot\WindowsSetup.cs" "$PSScriptRoot\WindowsRuntime.cs" $metadata
     if ($LASTEXITCODE -ne 0) { throw 'Unable to build the Windows setup launcher.' }
     Copy-Item -LiteralPath $output -Destination $Setup -ErrorAction Stop
 } finally {

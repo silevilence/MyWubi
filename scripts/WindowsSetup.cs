@@ -13,7 +13,7 @@ using System.Windows.Forms;
 using System.Xml.Linq;
 using Microsoft.Win32;
 
-internal static class WindowsSetup
+internal static partial class WindowsSetup
 {
     const string UninstallKey = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\MyWubi";
 
@@ -44,6 +44,10 @@ internal static class WindowsSetup
     {
         var options = new Options(new string[0]);
         try {
+            if (args.Length == 2 && args[0] == "--provision-runtime") {
+                options.Silent = true;
+                return ProvisionRuntime(Path.GetFullPath(args[1]));
+            }
             options = new Options(args);
             using (var gate = new Mutex(false, @"Local\MyWubi.WindowsSetup")) {
                 try {
@@ -80,27 +84,44 @@ internal static class WindowsSetup
                 string updater = Path.Combine(root, "Update.exe");
                 if (!File.Exists(updater)) throw new FileNotFoundException("已安装的 MyWubi 缺少 Update.exe。", updater);
                 string package = StagePackage(root, payload);
-                // Early versions kept a share-delete log open inside current.
-                // Moving just that file preserves the old host's live handle.
-                string oldLog = Path.Combine(root, "current", "log", "im_engine.log");
-                if (File.Exists(oldLog)) {
-                    string logs = Directory.CreateDirectory(Path.Combine(root, "log")).FullName;
-                    File.Move(oldLog, Path.Combine(logs, "im_engine-" + Guid.NewGuid().ToString("N") + ".log"));
+                bool legacy = Views.Any(view => LegacyOwner(root, view));
+                if (NeedsProvision(root) && RequestProvision(root) != 0) throw new IOException("首次配置更新组件未完成，可重新运行安装包。");
+                if (Run(Publisher, new[] {"--apply", package, Payload.Version}) != 0)
+                    throw new InvalidDataException("引擎更新失败，请检查安装包版本和发布签名后重试。");
+                var apply = new[] {"apply","--root",root,"--package",package,"--silent","--norestart"};
+                using (var once = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\RunOnce")) {
+                    const string resume = "!MyWubiFinishMigration";
+                    if (legacy || once.GetValue(resume) != null) {
+                        once.SetValue(resume, Arguments(new[]{updater}.Concat(apply)));
+                        if (!options.Silent) MessageBox.Show("输入法已迁入固定入口。请在方便时重启一次电脑，登录后自动完成安装。", "MyWubi 升级");
+                        return options.Silent ? 3010 : 0;
+                    }
                 }
-                flags.Insert(0, "apply");
-                flags.AddRange(new[] { "--root", root, "--package", package });
-                if (options.Silent) flags.Add("--norestart");
-                else {
-                    flags.Add("--");
-                    flags.AddRange(options.AppArgs.Length > 0 ? options.AppArgs : new[] { "--page", "about", "--updated-to", Payload.Version });
+                // Settings and the skin editor finish the shell update on natural exit.
+                if (!ShellAvailable(root)) {
+                    if (!options.Silent) MessageBox.Show("新版输入引擎已启用。已打开的设置和皮肤编辑器可继续使用，退出后自动更新。","MyWubi 升级");
+                    return 0;
                 }
-                return Run(updater, flags);
+                if (new Version(Field(metadata, "version")) == new Version(Payload.Version)) return 0;
+                return Run(updater, apply);
             }
             // An unregistered debug copy or personal data can share the default
             // parent. Never send a populated non-install directory to stock Setup.
             if (Occupied(root) && options.Root == null && !File.Exists(Path.Combine(root, "Update.exe")))
                 root = Path.Combine(root, "installed");
             if (Occupied(root)) throw new IOException("目录中已有文件，无法识别为 MyWubi 安装目录：" + root);
+            if (NeedsProvision(root)) {
+                if (RequestProvision(root) != 0) throw new IOException("首次配置更新组件未完成。");
+            } else {
+                // A second Windows user installs the same machine-wide runtime.
+                string staging = Path.Combine(Path.GetTempPath(),"MyWubi-" + Guid.NewGuid().ToString("N"));
+                string staged = StagePackage(staging,payload);
+                try {
+                    if (Run(Publisher, new[] {"--apply", staged, Payload.Version}) != 0)
+                        throw new IOException("无法启用已验证的引擎。");
+                } finally { File.Delete(staged); Directory.Delete(Path.GetDirectoryName(staged)); Directory.Delete(staging); }
+            }
+            payload.Position = 0;
             flags.AddRange(new[] { "--installto", root, "--" });
             flags.AddRange(options.AppArgs);
             string temp = Path.Combine(Path.GetTempPath(), "MyWubi-" + Guid.NewGuid().ToString("N") + ".exe");
@@ -144,13 +165,27 @@ internal static class WindowsSetup
             return input.Length == Payload.Length && BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "") == Payload.Sha256;
     }
 
-    static int Run(string exe, IEnumerable<string> args)
+    static bool ShellAvailable(string root)
+    {
+        foreach (string name in new[] {"settings.exe","skin_editor.exe"}) {
+            var path = Path.Combine(root,"current",name);
+            if (!File.Exists(path)) continue;
+            try { using (File.Open(path, FileMode.Open,FileAccess.Write,FileShare.ReadWrite | FileShare.Delete)) {} }
+            catch (IOException) { return false; }
+        }
+        return true;
+    }
+    static string Arguments(IEnumerable<string> args)
     {
         // Windows doubles backslashes before a literal quote or the closing quote.
         var quoted = args.Select(arg => "\"" + Regex.Replace(arg, @"(\\*)(""|$)",
             m => m.Groups[1].Value + m.Groups[1].Value + (m.Groups[2].Length == 0 ? "" : "\\\"")) + "\"");
-        using (var child = Process.Start(new ProcessStartInfo(exe, string.Join(" ", quoted)) {
-            UseShellExecute = false, WorkingDirectory = Path.GetTempPath()
+        return string.Join(" ", quoted);
+    }
+    static int Run(string exe, IEnumerable<string> args)
+    {
+        using (var child = Process.Start(new ProcessStartInfo(exe, Arguments(args)) {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath()
         })) {
             child.WaitForExit();
             return child.ExitCode;
