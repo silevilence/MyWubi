@@ -135,8 +135,11 @@ impl InputSession {
     pub fn temporary_trigger(&self) -> Option<char> {
         self.core.lock().state_machine().temporary_trigger()
     }
+    pub fn would_handle_key(&self, event: &InputEvent, system_modifier: bool) -> bool {
+        self.core.lock().would_handle_legacy(event, system_modifier)
+    }
     pub fn test_key(&self, event: &InputEvent, system_modifier: bool) -> bool {
-        let handled = self.core.lock().would_handle_legacy(event, system_modifier);
+        let handled = self.would_handle_key(event, system_modifier);
         if !handled {
             self.clear_prediction_context();
         }
@@ -457,20 +460,154 @@ impl InputSession {
         }
     }
 
-    pub fn rank_options(&self, token: u64, id: usize) -> Option<(usize, bool)> {
+    pub fn open_rank_menu(&self, token: u64, id: usize) {
+        use crate::candidate_data::RankMenu;
         let view = self.candidates.load_full();
-        if view.selection_token != Some(token) || !view.selection_ids.contains(&id) {
-            return None;
-        }
+        let Some(query) = view
+            .selection_query
+            .filter(|_| view.selection_token == Some(token) && view.selection_ids.contains(&id))
+        else {
+            return;
+        };
         let core = self.core.lock();
-        let count = core.rank_count(
-            view.selection_query?,
-            core_engine::candidates::CandidateId(id),
-        );
-        (count > 0).then_some((count, core.config().dictionary.enable_user_dict))
+        let count = core.rank_count(query, core_engine::candidates::CandidateId(id));
+        if count == 0 {
+            return;
+        }
+        let mut data = candidate_view(core.snapshot(), core.config(), view.anchor);
+        bind_selection(&core, &mut data, &view);
+        if core.config().dictionary.enable_user_dict {
+            // A native popup enters menu mode and EmEditor finalizes the preedit.
+            // Keep rank choices inside the existing, non-activating candidate window.
+            Self::render_ranks(
+                &mut data,
+                RankMenu {
+                    candidate: id,
+                    count,
+                    rank: 1,
+                },
+            );
+        } else {
+            data.notices.push("请在设置中启用用户词库".into());
+        }
+        self.candidates.store(Arc::new(data));
     }
 
-    pub fn move_candidate(&self, token: u64, id: usize, rank: usize) {
+    fn render_ranks(data: &mut CandidateData, menu: crate::candidate_data::RankMenu) {
+        use crate::candidate_data::*;
+        let start = menu.page_start();
+        let end = (start + RANK_PAGE_SIZE - 1).min(menu.count);
+        data.controls.clear();
+        data.notices.clear();
+        if let Some(word) = data
+            .selection_ids
+            .iter()
+            .position(|&id| id == menu.candidate)
+            .and_then(|i| data.items.get(i))
+        {
+            data.notices.push(format!("调整「{}」的词序", word.text));
+        }
+        let mut add = |id, label| data.controls.push(CandidateControl { id, label });
+        for rank in start..=end {
+            add(RANK_SLOT + (rank - start), format!("移到第 {rank} 位"));
+        }
+        if start > 1 {
+            add(PREVIOUS_PAGE, "上一组".into());
+        }
+        if end < menu.count {
+            add(NEXT_PAGE, "下一组".into());
+        }
+        add(CANCEL_RANK, "取消".into());
+        data.selection_token = Some(next_selection_token());
+        data.rank_menu = Some(menu);
+    }
+
+    fn rank_control(
+        &self,
+        view: &CandidateData,
+        mut menu: crate::candidate_data::RankMenu,
+        id: usize,
+    ) -> bool {
+        use crate::candidate_data::*;
+        if !view.controls.iter().any(|c| c.id == id) {
+            return false;
+        }
+        if let Some(slot) = id.checked_sub(RANK_SLOT).filter(|&i| i < RANK_PAGE_SIZE) {
+            if let Some(token) = view.selection_token {
+                self.move_candidate(token, menu.candidate, menu.page_start() + slot);
+            }
+        } else if id == CANCEL_RANK {
+            let core = self.core.lock();
+            let mut data = candidate_view(core.snapshot(), core.config(), view.anchor);
+            bind_selection(&core, &mut data, view);
+            self.candidates.store(Arc::new(data));
+        } else {
+            menu.rank = if id == PREVIOUS_PAGE {
+                menu.page_start() - RANK_PAGE_SIZE
+            } else {
+                menu.page_start() + RANK_PAGE_SIZE
+            };
+            self.select_rank(view, menu);
+        }
+        true
+    }
+
+    fn select_rank(&self, view: &CandidateData, menu: crate::candidate_data::RankMenu) {
+        let mut data = view.clone();
+        Self::render_ranks(&mut data, menu);
+        self.candidates.store(Arc::new(data));
+    }
+
+    fn rank_key(
+        &self,
+        view: &CandidateData,
+        mut menu: crate::candidate_data::RankMenu,
+        vk: u16,
+        apply: bool,
+    ) -> bool {
+        use crate::candidate_data::*;
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let control = match VIRTUAL_KEY(vk) {
+            VK_ESCAPE => Some(CANCEL_RANK),
+            VK_RETURN | VK_SPACE => Some(RANK_SLOT + (menu.rank - menu.page_start())),
+            _ if (VK_1.0..=VK_9.0).contains(&vk) => Some(RANK_SLOT + usize::from(vk - VK_1.0)),
+            VK_LEFT | VK_UP => {
+                menu.rank = menu.rank.saturating_sub(1).max(1);
+                None
+            }
+            VK_RIGHT | VK_DOWN => {
+                menu.rank = (menu.rank + 1).min(menu.count);
+                None
+            }
+            VK_PRIOR => {
+                menu.rank = menu.rank.saturating_sub(RANK_PAGE_SIZE).max(1);
+                None
+            }
+            VK_NEXT => {
+                menu.rank = (menu.rank + RANK_PAGE_SIZE).min(menu.count);
+                None
+            }
+            VK_HOME => {
+                menu.rank = 1;
+                None
+            }
+            VK_END => {
+                menu.rank = menu.count;
+                None
+            }
+            _ => return false,
+        };
+        if apply {
+            if let Some(id) = control {
+                self.rank_control(view, menu, id);
+            } else {
+                self.select_rank(view, menu);
+            }
+        }
+        true
+    }
+
+    fn move_candidate(&self, token: u64, id: usize, rank: usize) {
         let view = self.candidates.load_full();
         let Some(query) = view
             .selection_query
@@ -501,6 +638,11 @@ impl InputSession {
         let Some(query) = view.selection_query else {
             return;
         };
+        if let Some(menu) = view.rank_menu {
+            if self.rank_control(&view, menu, id) {
+                return;
+            }
+        }
         if view.browser.is_some() {
             use crate::candidate_data::*;
             if id == CHOOSE_CATEGORY {
@@ -613,6 +755,9 @@ impl InputSession {
         mut edit: impl FnMut(&EditSessionOp) -> Result<Option<ScreenPoint>, E>,
     ) -> bool {
         let data = self.candidates.load_full();
+        if let Some(menu) = data.rank_menu {
+            return self.rank_key(&data, menu, vk, apply);
+        }
         let Some(query) = &data.expression else {
             return false;
         };
@@ -2175,6 +2320,41 @@ mod tests {
         assert_eq!(editor.committed, "b"); // preserves host spelling; never retries uncertain commit.
         type_text(&session, &mut editor, "a");
         assert_eq!(editor.spelling, "a");
+    }
+
+    #[test]
+    fn rank_menu_keeps_preedit_and_rejects_clicks_from_previous_pages() {
+        let text = (1..=12)
+            .map(|rank| format!("ab\t词{rank}\n"))
+            .collect::<String>();
+        let mut config = Config::default();
+        config.dictionary.enable_user_dict = true;
+        let candidates = Arc::new(ArcSwap::from_pointee(CandidateData::default()));
+        let session = InputSession::new(
+            Dictionary::from_text(&text).unwrap(),
+            config,
+            0,
+            candidates.clone(),
+        );
+        let mut editor = Editor::default();
+        type_text(&session, &mut editor, "ab");
+        let view = candidates.load_full();
+        session.open_rank_menu(view.selection_token.unwrap(), view.selection_ids[0]);
+        let first_page = candidates.load().selection_token.unwrap();
+        assert!(session.palette_key(0x23, true, |op| editor.apply(op))); // End
+        assert!(candidates
+            .load()
+            .controls
+            .iter()
+            .any(|c| c.label == "移到第 12 位"));
+        session.choose_candidate(first_page, crate::candidate_data::RANK_SLOT, |op| {
+            editor.apply(op)
+        });
+        assert_eq!(candidates.load().rank_menu.unwrap().rank, 12);
+        assert!(session.palette_key(0x1b, true, |op| editor.apply(op)));
+        assert!(candidates.load().rank_menu.is_none());
+        assert_eq!(editor.spelling, "ab");
+        assert!(editor.committed.is_empty());
     }
 
     #[test]

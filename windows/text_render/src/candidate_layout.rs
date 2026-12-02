@@ -447,7 +447,13 @@ impl Scene {
                 x,
                 y: scene.height,
                 color,
-                background: None,
+                background: data
+                    .rank_menu
+                    .filter(|menu| {
+                        control.id
+                            == crate::candidate_data::RANK_SLOT + (menu.rank - menu.page_start())
+                    })
+                    .map(|_| data.theme.highlight_color),
                 id: Some(control.id),
             });
             scene.width = scene.width.max(x + width + right);

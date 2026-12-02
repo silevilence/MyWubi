@@ -83,6 +83,28 @@ use crate::RuntimeSnapshot;
 const GUID_DISPLAY_ATTR_INPUT: GUID = GUID::from_u128(0x8a2e3b4c_1d5f_4a7b_9e6c_3f8d2b1a5e7d);
 /// 有候选态 display attribute 的 GUID.
 const GUID_DISPLAY_ATTR_CONVERTED: GUID = GUID::from_u128(0x6b1c8d9e_2f3a_4c5b_8d7e_1a2b3c4d5e6f);
+
+#[derive(Default)]
+struct DigitPunctuation {
+    last_was_digit: bool,
+    // Repeated TSF queries for the same Windows key message must agree.
+    ascii_press: Option<(u16, i32)>,
+}
+
+impl DigitPunctuation {
+    fn key_down(&mut self, press: (u16, i32), typed_digit: bool, is_punctuation: bool) -> bool {
+        let ascii = is_punctuation && (self.last_was_digit || self.ascii_press == Some(press));
+        self.last_was_digit = typed_digit;
+        self.ascii_press = ascii.then_some(press);
+        ascii
+    }
+
+    fn key_up(&mut self, key: u16) {
+        if self.ascii_press.is_some_and(|(vk, _)| vk == key) {
+            self.ascii_press = None;
+        }
+    }
+}
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct ShiftKeyToggleTracker {
     used_with_other_key: bool,
@@ -515,6 +537,7 @@ impl ITfEditSession_Impl for EditSession_Impl {
     ITfSource
 )]
 pub struct TextService {
+    digit_punctuation: Mutex<DigitPunctuation>,
     writing_host: AtomicBool,
     prediction_check_queued: AtomicBool,
     candidate_dispatch: Mutex<Option<crate::candidate_dispatch::CandidateDispatch>>,
@@ -594,6 +617,7 @@ impl TextService {
 
         Self {
             input,
+            digit_punctuation: Mutex::default(),
             writing_host: AtomicBool::new(false),
             prediction_check_queued: AtomicBool::new(false),
             candidate_dispatch: Mutex::new(None),
@@ -631,6 +655,7 @@ impl TextService {
             return;
         };
         if let Some((old, cookie)) = previous {
+            *self.digit_punctuation.lock() = DigitPunctuation::default();
             if let Ok(source) = old.cast::<ITfSource>() {
                 let _ = unsafe { source.UnadviseSink(cookie) };
             }
@@ -681,72 +706,10 @@ impl TextService {
         }
     }
 
-    fn candidate_rank_menu(&self, token: u64, id: usize) {
-        use windows::Win32::UI::WindowsAndMessaging::*;
-        let Some((count, enabled)) = self.input.rank_options(token, id) else {
-            return;
-        };
-        let Some(owner) = self.candidate_dispatch.lock().as_ref().map(|d| d.hwnd()) else {
-            return;
-        };
-        let Some(bounds) = self
-            .candidate_window
-            .lock()
-            .as_ref()
-            .and_then(|w| w.screen_rect())
-        else {
-            return;
-        };
-        let focus = || {
-            self.lifecycle
-                .manager()
-                .and_then(|tm| unsafe { tm.GetFocus().ok()?.GetTop().ok() })
-        };
-        let Some(original) = focus() else {
-            return;
-        };
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            if enabled {
-                for rank in 1..=count {
-                    let label = windows::core::HSTRING::from(format!("移到第 {rank} 位"));
-                    let _ = AppendMenuW(menu, MF_STRING, rank, &label);
-                }
-            } else {
-                let _ = AppendMenuW(
-                    menu,
-                    MF_GRAYED,
-                    0,
-                    windows::core::w!("请在设置中启用用户词库"),
-                );
-            }
-            let mut point = windows::Win32::Foundation::POINT::default();
-            let _ = GetCursorPos(&mut point);
-            // The renderer keeps its layered window topmost while the TSF thread
-            // tracks the menu. Let Windows place the popup clear of that window.
-            let placement = TPMPARAMS {
-                cbSize: std::mem::size_of::<TPMPARAMS>() as u32,
-                rcExclude: bounds,
-            };
-            let rank = TrackPopupMenuEx(
-                menu,
-                (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_VERTICAL).0,
-                point.x,
-                bounds.bottom,
-                owner,
-                Some(&placement),
-            )
-            .0;
-            let _ = DestroyMenu(menu);
-            if rank > 0 && focus().as_ref() == Some(&original) {
-                self.input.move_candidate(token, id, rank as usize);
-            }
-        }
-    }
-
     fn choose_prediction(&self, version: u64, id: usize) {
+        if version != 0 {
+            *self.digit_punctuation.lock() = DigitPunctuation::default();
+        }
         if version == 0 && id == 1 {
             self.pump_prediction();
             return;
@@ -905,7 +868,7 @@ impl TextService {
         if let (Some(comp), Some(context)) = (composition, context) {
             let previous = unsafe { comp.GetRange()?.GetContext()? };
             if previous.cast::<IUnknown>()? != context.cast::<IUnknown>()? {
-                self.input.lose_focus(|op| self.run_edit(op, None));
+                self.lose_focus();
             }
         }
         Ok(self.input.recover(|op| self.run_edit(op, None)))
@@ -1302,6 +1265,9 @@ impl TextService {
     }
 
     fn apply_ime_mode(&self, chinese: bool) {
+        if !chinese {
+            *self.digit_punctuation.lock() = DigitPunctuation::default();
+        }
         self.input
             .set_chinese(chinese, |op| self.run_edit(op, None));
         self.notify_lang_bar();
@@ -1322,46 +1288,55 @@ impl TextService {
             .on_key_down(wparam.0 as u16, key_filter::is_shift_pressed());
     }
 
+    fn lose_focus(&self) {
+        *self.digit_punctuation.lock() = DigitPunctuation::default();
+        self.input.lose_focus(|op| self.run_edit(op, None));
+    }
+
     /// 两个按键回调共用同一组模式、修饰键与编码规则。
-    fn translated_key(
-        &self,
-        context: Option<&ITfContext>,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> Option<InputEvent> {
+    fn translated_key(&self, wparam: WPARAM, lparam: LPARAM) -> Option<InputEvent> {
         self.sync_runtime_if_needed();
         self.track_shift_toggle_keydown(wparam);
         if !self.input.recover(|op| self.run_edit(op, None))
             || !self.input.chinese()
             || key_filter::is_system_modifier_pressed()
         {
+            *self.digit_punctuation.lock() = DigitPunctuation::default();
             return None;
         }
         let config = self.config_snapshot();
+        let mode = self.input.mode();
         let event = key_filter::translate_for_mode(
             wparam.0,
             lparam.0,
             self.input.selecting(),
             &config.hotkey,
-            self.input.mode(),
+            mode,
             self.input.temporary_trigger(),
-        )?;
-        if config.basic.ascii_punctuation_after_digit
-            && matches!(event, InputEvent::Symbol(_))
-            && self.input.mode() == core_engine::InputMode::Main
-            && self.composition.lock().is_none()
-            && context.is_some_and(|context| {
-                let prefix = crate::prediction_context::read(context, self.lifecycle.tid(), true);
-                prefix
-                    .text
-                    .as_deref()
-                    .and_then(|text| text.as_bytes().last())
-                    .is_some_and(u8::is_ascii_digit)
-            })
+        );
+        if !config.basic.ascii_punctuation_after_digit
+            || mode != core_engine::InputMode::Main
+            || self.composition.lock().is_some()
         {
-            return None;
+            *self.digit_punctuation.lock() = DigitPunctuation::default();
+        } else if !is_shift_vk(wparam.0 as u16) {
+            // A number consumed as a selection or a table code isn't a typed digit.
+            let digit = event.as_ref().is_some_and(|e| {
+                matches!(e, InputEvent::Char(c) if c.is_ascii_digit())
+                    && !self.input.would_handle_key(e, false)
+            });
+            let press = (wparam.0 as u16, unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetMessageTime()
+            });
+            if self.digit_punctuation.lock().key_down(
+                press,
+                digit,
+                matches!(event, Some(InputEvent::Symbol(_))),
+            ) {
+                return None;
+            }
         }
-        Some(event)
+        event
     }
 }
 
@@ -1501,7 +1476,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     }
 
     fn Deactivate(&self) -> Result<()> {
-        self.input.lose_focus(|op| self.run_edit(op, None));
+        self.lose_focus();
         let old = self.composition.lock().take();
         drop(old);
         self.input.terminated();
@@ -1554,7 +1529,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             match crate::candidate_dispatch::CandidateDispatch::new(
                 move |version, id, rank| {
                     if rank {
-                        owner.candidate_rank_menu(version, id);
+                        owner.input.open_rank_menu(version, id);
                     } else {
                         owner.choose_prediction(version, id);
                     }
@@ -1758,7 +1733,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
 
     fn OnKillThreadFocus(&self) -> Result<()> {
         log::debug!("[TSF] 线程焦点丢失");
-        self.input.lose_focus(|op| self.run_edit(op, None));
+        self.lose_focus();
         Ok(())
     }
 }
@@ -1871,7 +1846,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         _pdimprevfocus: Ref<'_, ITfDocumentMgr>,
     ) -> Result<()> {
         if pdimfocus.as_ref() != _pdimprevfocus.as_ref() {
-            self.input.lose_focus(|op| self.run_edit(op, None));
+            self.lose_focus();
         }
         let top = pdimfocus
             .as_ref()
@@ -1901,7 +1876,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             fforeground.0
         );
         if !fforeground.as_bool() {
-            self.input.lose_focus(|op| self.run_edit(op, None));
+            self.lose_focus();
         }
         Ok(())
     }
@@ -1915,7 +1890,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if !self.prepare_context(_pic.as_ref())? {
             return Ok(BOOL(0));
         }
-        let event = self.translated_key(_pic.as_ref(), wparam, lparam);
+        let event = self.translated_key(wparam, lparam);
         if !key_filter::is_system_modifier_pressed()
             && self
                 .input
@@ -1950,6 +1925,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         _wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Result<BOOL> {
+        self.digit_punctuation.lock().key_up(_wparam.0 as u16);
         Ok(BOOL(0))
     }
 
@@ -1957,7 +1933,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if !self.prepare_context(pic.as_ref())? {
             return Ok(BOOL(0));
         }
-        let event = self.translated_key(pic.as_ref(), wparam, lparam);
+        let event = self.translated_key(wparam, lparam);
         if !key_filter::is_system_modifier_pressed()
             && self
                 .input
@@ -2024,6 +2000,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnKeyUp(&self, _pic: Ref<'_, ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+        self.digit_punctuation.lock().key_up(_wparam.0 as u16);
         Ok(BOOL(0))
     }
 
@@ -2213,6 +2190,21 @@ mod tests {
         let value = fixed_utf16::<8>("MyWubi");
 
         assert_eq!(value, [77, 121, 87, 117, 98, 105, 0, 0]);
+    }
+
+    #[test]
+    fn ascii_punctuation_follows_a_typed_digit_only_once() {
+        let mut state = DigitPunctuation::default();
+        state.key_down((0x31, 1), true, false);
+        state.key_up(0x31);
+        let period = (0xbe, 2);
+        assert!(state.key_down(period, false, true));
+        assert!(state.key_down(period, false, true)); // TSF re-tests one message
+        state.key_up(0xbe);
+        assert!(!state.key_down(period, false, true)); // another press within the same tick
+        state.key_down((0x31, 3), true, false);
+        state.key_down((0x08, 4), false, false);
+        assert!(!state.key_down((0xbe, 5), false, true));
     }
 
     #[test]

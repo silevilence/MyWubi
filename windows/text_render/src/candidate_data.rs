@@ -87,6 +87,24 @@ pub const BROWSER_CATEGORY_BASE: usize = usize::MAX - 100;
 pub const BROWSER_PAGE_SIZE: usize = 24;
 pub const CHOOSE_CATEGORY: usize = usize::MAX - 12;
 
+pub const RANK_SLOT: usize = usize::MAX - 128;
+pub const RANK_PAGE_SIZE: usize = 9;
+pub const CANCEL_RANK: usize = usize::MAX - 13;
+
+#[derive(Debug, Clone, Copy)]
+pub struct RankMenu {
+    pub candidate: usize,
+    pub count: usize,
+    /// One-based destination selected by keyboard.
+    pub rank: usize,
+}
+
+impl RankMenu {
+    pub fn page_start(self) -> usize {
+        (self.rank - 1) / RANK_PAGE_SIZE * RANK_PAGE_SIZE + 1
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BrowserCategory {
     pub kind: core_engine::expressions::ExpressionKind,
@@ -111,6 +129,7 @@ pub struct CandidateControl {
 
 #[derive(Debug, Clone, Default)]
 pub struct CandidateData {
+    pub rank_menu: Option<RankMenu>,
     pub browser: Option<BrowserData>,
     pub controls: Vec<CandidateControl>,
     pub selection_query: Option<core_engine::candidates::QueryRevision>,
@@ -158,6 +177,7 @@ impl CandidateData {
         theme: ThemeSnapshot,
     ) -> Self {
         Self {
+            rank_menu: None,
             browser: None,
             controls: Vec::new(),
             selection_query: None,

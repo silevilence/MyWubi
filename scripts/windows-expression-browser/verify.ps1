@@ -64,6 +64,8 @@ try {
     Check ([BrowserAutomation]::Palette() -eq [IntPtr]::Zero) '无编码数字不弹候选'
     foreach ($vk in 0x31,0xBE,0x35) { [BrowserAutomation]::Key($vk) }
     Expect-Text '01.5' '无编码数字连续直输及英文小数点'
+    foreach ($vk in 0xBE,0x08,0xBE) { [BrowserAutomation]::Key($vk) }
+    Expect-Text '01.5。' '退格后再次按句点使用中文标点'
     [BrowserAutomation]::CtrlA()
     [BrowserAutomation]::Key(0x08)
     [BrowserAutomation]::Key(0x41)

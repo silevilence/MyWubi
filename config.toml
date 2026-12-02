@@ -15,7 +15,7 @@ commit_on_max_code_overflow = true
 show_code_hints = true
 # 标点输入: "buffered_commit" 加入缓冲后最后一起上屏, "direct_commit" 立即上屏
 punctuation_mode = "buffered_commit"
-# Windows：数字后使用英文标点
+# Windows：刚输入数字时，紧接着的标点使用英文形式
 ascii_punctuation_after_digit = false
 
 [appearance]

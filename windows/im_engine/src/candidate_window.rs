@@ -57,12 +57,6 @@ fn citrix_host() -> bool {
 }
 
 impl CandidateWindow {
-    pub(crate) fn screen_rect(&self) -> Option<RECT> {
-        let mut rect = RECT::default();
-        unsafe { GetWindowRect(self.hwnd, &mut rect) }.ok()?;
-        Some(rect)
-    }
-
     pub fn is_running(&self) -> bool {
         self.join_handle
             .as_ref()

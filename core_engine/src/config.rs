@@ -166,7 +166,7 @@ pub struct Basic {
     /// 标点输入处理策略。
     #[serde(default)]
     pub punctuation_mode: PunctuationMode,
-    /// Windows uses the host caret context to choose ASCII punctuation.
+    /// On Windows, type ASCII punctuation immediately after a digit key that inserted text.
     #[serde(default)]
     pub ascii_punctuation_after_digit: bool,
 }
