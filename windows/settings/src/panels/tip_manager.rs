@@ -5,8 +5,8 @@ use eframe::egui::{self, Ui};
 use tip_manager::TipStatus;
 
 fn uninstall() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    tip_manager::uninstall_bundle(&exe.with_file_name("im_engine.dll")).map_err(|e| e.to_string())
+    let dll = crate::vpk::registration_dll().map_err(|e| e.to_string())?;
+    tip_manager::uninstall_bundle(&dll).map_err(|e| e.to_string())
 }
 
 /// 渲染「输入法管理」面板。
@@ -87,9 +87,8 @@ fn show_not_installed(ui: &mut Ui, state: &mut AppState, is_admin: bool) {
 
     ui.add_enabled_ui(is_admin, |ui| {
         if ui.button("安装输入法").clicked() {
-            let dll_path = std::env::current_exe()
+            let dll_path = crate::vpk::registration_dll()
                 .ok()
-                .and_then(|p| p.parent().map(|d| d.join("im_engine.dll")))
                 .and_then(|p| p.to_str().map(String::from));
 
             match dll_path {
@@ -104,9 +103,8 @@ fn show_not_installed(ui: &mut Ui, state: &mut AppState, is_admin: bool) {
                     }
                 },
                 None => {
-                    state.status_msg = Some(
-                        "❌ 找不到 im_engine.dll，请确保它与 settings.exe 在同一目录。".into(),
-                    );
+                    state.status_msg =
+                        Some("❌ 无法定位输入法入口。请重新运行当前版本的安装包。".into());
                 }
             }
         }
@@ -122,11 +120,8 @@ fn show_installed_enabled(ui: &mut Ui, state: &mut AppState, is_admin: bool) {
     ui.label("输入法运行正常。使用 Win+Space 切换至此输入法即可开始打字。");
     ui.add_space(8.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let dll = dir.join("im_engine.dll");
-                ui.label(format!("DLL: {}", dll.display()));
-            }
+        if let Ok(dll) = crate::vpk::registration_dll() {
+            ui.label(format!("输入法入口  {}", dll.display()));
         }
         ui.label("CLSID: {C9F2EAA4-0AB7-49C6-9F2C-8B8FA8D5FFD8}");
     });
@@ -227,9 +222,8 @@ fn show_unknown(ui: &mut Ui, state: &mut AppState, is_admin: bool) {
     ui.add_enabled_ui(is_admin, |ui| {
         ui.horizontal_wrapped(|ui| {
             if ui.button("修复安装").clicked() {
-                let dll_path = std::env::current_exe()
+                let dll_path = crate::vpk::registration_dll()
                     .ok()
-                    .and_then(|p| p.parent().map(|d| d.join("im_engine.dll")))
                     .and_then(|p| p.to_str().map(String::from));
 
                 if let Some(path) = dll_path {

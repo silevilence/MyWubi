@@ -41,7 +41,10 @@ pub enum UpdateEvent {
     /// 下载进度（0–100）。
     DownloadProgress(i16),
     /// 下载完成，可应用并重启。
-    DownloadDone { asset: VelopackAsset },
+    DownloadDone {
+        asset: VelopackAsset,
+    },
+    Activated(String),
     /// 当前并非 Velopack 安装（如开发期直接运行 target/ 下的 exe）。
     NotInstalled,
     /// 出错。
@@ -72,6 +75,8 @@ pub enum UpdateState {
     Ready {
         asset: VelopackAsset,
     },
+    Applying,
+    Activated(String),
     Error(String),
 }
 
@@ -228,15 +233,93 @@ pub fn pending_update() -> Option<VelopackAsset> {
     manager.get_update_pending_restart()
 }
 
-/// Velopack also passes the restart arguments to the old exe when the swap fails.
-pub fn apply_and_restart(asset: &VelopackAsset) -> Result<(), String> {
-    let manager = UpdateManager::new(NoneSource {}, None, None).map_err(|e| e.to_string())?;
-    manager
-        .apply_updates_and_restart_with_args(
-            asset,
-            ["--page", "about", "--updated-to", &asset.Version],
-        )
-        .map_err(|e| e.to_string())
+fn installed_locator() -> Option<velopack::locator::VelopackLocator> {
+    use velopack::locator::{auto_locate_app_manifest, LocationContext};
+    auto_locate_app_manifest(LocationContext::FromCurrentExe)
+        .ok()
+        .filter(|l| !l.get_is_portable())
+}
+
+pub fn registration_dll() -> std::io::Result<std::path::PathBuf> {
+    if installed_locator().is_some() {
+        return Ok(tip_manager::runtime_package::machine_root()?
+            .join("entry")
+            .join(tip_manager::ENTRY_DLL));
+    }
+    Ok(std::env::current_exe()?.with_file_name("im_engine.dll"))
+}
+
+pub fn engine_active(version: &str) -> bool {
+    tip_manager::runtime_package::machine_root()
+        .and_then(|r| tip_manager::runtime_package::active(&r))
+        .is_ok_and(|v| v.to_string() == version)
+}
+
+pub fn start_apply(asset: VelopackAsset) -> UpdateWorker {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        use std::{os::windows::process::CommandExt, path::Path, process::Command};
+        let apply = || -> Result<(), String> {
+            let locator = installed_locator().ok_or("无法定位安装目录")?;
+            let name = Path::new(&asset.FileName);
+            if name.file_name() != Some(name.as_os_str()) {
+                return Err("无效的更新包名称".into());
+            }
+            let publisher = tip_manager::runtime_package::machine_root()
+                .map_err(|e| e.to_string())?
+                .join("entry/tip_publish.exe");
+            let output = Command::new(publisher)
+                .creation_flags(0x08000000)
+                .arg("--apply")
+                .arg(locator.get_packages_dir().join(name))
+                .arg(&asset.Version)
+                .output()
+                .map_err(|e| format!("无法启动签名校验，请用新版安装包完成首次迁移。{e}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "未能启用更新。{}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            Ok(())
+        };
+        let event = match apply() {
+            Ok(()) => UpdateEvent::Activated(asset.Version),
+            Err(error) => UpdateEvent::Error(error),
+        };
+        let _ = tx.send(event);
+    });
+    UpdateWorker { rx }
+}
+
+/// Both editors may have unsaved work. Only the last closing editor requests
+/// replacement, and only after the signed engine for this exact package is active.
+pub fn finish_shell_update() {
+    let Some(locator) = installed_locator() else {
+        return;
+    };
+    let Some(asset) = pending_update() else {
+        return;
+    };
+    if !engine_active(&asset.Version) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    for name in ["settings.exe", "skin_editor.exe"] {
+        let peer = locator.get_current_bin_dir().join(name);
+        if peer != exe && peer.exists() && std::fs::File::options().write(true).open(peer).is_err()
+        {
+            return;
+        }
+    }
+    let result = UpdateManager::new(NoneSource {}, None, None).and_then(|manager| {
+        manager.wait_exit_then_apply_updates(&asset, true, false, Vec::<String>::new())
+    });
+    if let Err(error) = result {
+        log::warn!("设置程序更新将在下次退出时重试：{error}");
+    }
 }
 
 #[cfg(test)]

@@ -350,6 +350,7 @@ impl SettingsApp {
                 },
                 UpdateEvent::DownloadProgress(p) => UpdateState::Downloading { progress: p },
                 UpdateEvent::DownloadDone { asset } => UpdateState::Ready { asset },
+                UpdateEvent::Activated(version) => UpdateState::Activated(version),
                 UpdateEvent::NotInstalled => UpdateState::NotInstalled,
                 UpdateEvent::Error(msg) => UpdateState::Error(msg),
             };

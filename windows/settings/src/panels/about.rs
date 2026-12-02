@@ -118,22 +118,20 @@ fn show_update_ui(ui: &mut Ui, state: &mut AppState) {
                 asset.Version,
                 env!("CARGO_PKG_VERSION")
             ));
-            if ui
-                .add_enabled(
-                    !state.has_unsaved_changes(),
-                    egui::Button::new("立即重启以应用更新"),
-                )
-                .on_disabled_hover_text("请先保存当前修改")
-                .clicked()
-            {
-                if let Err(error) = crate::vpk::apply_and_restart(asset) {
-                    state.status_msg = Some(format!("[ERR] 无法启动更新：{error}"));
-                }
+            if ui.button("启用新版输入引擎").clicked() {
+                state.update_worker = Some(crate::vpk::start_apply(asset.clone()));
+                state.update_state = UpdateState::Applying;
             }
-            ui.collapsing("上次更新没有完成？", |ui| {
-                ui.label("请保存工作，关闭使用过输入法的应用后重试。若安装目录仍被占用，可注销 Windows，再登录后继续安装。");
-                ui.label(r"更新日志：%LOCALAPPDATA%\velopack\velopack_MyWubi.log");
-            });
+        }
+        UpdateState::Applying => {
+            ui.spinner();
+            ui.label("正在验证发布签名并启用输入引擎…");
+        }
+        UpdateState::Activated(version) => {
+            ui.label(format!(
+                "输入引擎 {version} 已启用。正在选的词可以照常选完，下一词使用新版。"
+            ));
+            ui.label("设置草稿可继续编辑。设置和皮肤编辑器都退出后，将自动更新这两个程序。");
         }
         UpdateState::Error(msg) => {
             ui.colored_label(crate::ui_style::ERROR, format!("❌ {msg}"));

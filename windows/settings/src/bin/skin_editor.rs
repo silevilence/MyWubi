@@ -70,4 +70,7 @@ fn main() {
         log::error!("皮肤编辑器启动失败：{e}");
         std::process::exit(2);
     }
+    if !args.iter().any(|a| a == "--config") {
+        settings::vpk::finish_shell_update();
+    }
 }

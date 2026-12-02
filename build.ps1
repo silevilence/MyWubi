@@ -16,11 +16,18 @@ param(
     [switch]$WithModels, # Deprecated: retained only to explain the unified workflow
     [string]$ComponentCatalog,
     [string]$ReleaseTag,
+    [string]$EngineSigningKey = $env:MYWUBI_ENGINE_SIGNING_KEY,
     [string]$OutputDirectory,
     [string]$OnnxRuntime = $env:MYWUBI_ORT_DYLIB
 )
 
 $ErrorActionPreference = "Stop"
+if (!$EngineSigningKey) {
+    $EngineSigningKey = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MyWubi-Release/engine-ed25519.dpapi'
+}
+if (!$EngineSigningKey -or !(Test-Path -LiteralPath $EngineSigningKey -PathType Leaf)) {
+    throw '请通过 -EngineSigningKey 或 MYWUBI_ENGINE_SIGNING_KEY 指定项目 Ed25519 发布私钥文件。'
+}
 
 $repoRoot = $PSScriptRoot
 $targetDir = Join-Path $repoRoot "target\release"
@@ -62,9 +69,9 @@ if (-not $SkipBuild) {
         $env:MYWUBI_COMPONENT_CATALOG = (Resolve-Path -LiteralPath $ComponentCatalog).Path
         Push-Location $repoRoot
         try {
-            cargo build --release --locked -p settings -p im_engine
+            cargo build --release --locked -p settings -p im_engine -p tip_entry -p tip_manager
             if ($LASTEXITCODE -ne 0) { throw 'Application build failed' }
-            cargo build --release --locked --target i686-pc-windows-msvc -p im_engine
+            cargo build --release --locked --target i686-pc-windows-msvc -p im_engine -p tip_entry
             if ($LASTEXITCODE -ne 0) { throw '32-bit input service build failed' }
         } finally { Pop-Location }
     } finally { $env:MYWUBI_COMPONENT_CATALOG = $previousCatalog }
@@ -92,6 +99,14 @@ Copy-Item $settingsExe $stagingDir -Force
 Copy-Item $skinEditorExe $stagingDir -Force
 Copy-Item $imEngineDll $stagingDir -Force
 Copy-Item -LiteralPath $imEngineX86 -Destination (Join-Path $stagingDir 'im_engine_x86.dll')
+Copy-Item -LiteralPath (Join-Path $targetDir 'tip_entry.dll') -Destination $stagingDir
+Copy-Item -LiteralPath (Join-Path $targetDir 'tip_publish.exe') -Destination $stagingDir
+Copy-Item -LiteralPath (Join-Path (Split-Path $imEngineX86) 'tip_entry.dll') -Destination (Join-Path $stagingDir 'tip_entry_x86.dll')
+& (Join-Path $repoRoot 'scripts/write-tip-manifest.ps1') -Directory $stagingDir -Version $Version -SigningKey $EngineSigningKey
+$publicFingerprint = (Get-FileHash -LiteralPath (Join-Path $stagingDir 'tip-engine.pub') -Algorithm SHA256).Hash
+if ($publicFingerprint -ne '7601B497235947663A52A45C91D7D6FE0889B8060B5BD9E9BC5958D5E4F656FC') {
+    throw '发布公钥与首次迁移使用的项目身份不一致。'
+}
 # Native inference libraries and model weights never enter the base application.
 $embeddedCatalogFile = Join-Path $stagingDir 'components.json'
 $probe = Start-Process -FilePath (Join-Path $stagingDir 'settings.exe') -ArgumentList '--component-catalog' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $embeddedCatalogFile

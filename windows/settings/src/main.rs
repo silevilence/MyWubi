@@ -110,7 +110,12 @@ fn main() {
                 "{} 已下载，可在「关于与更新」中继续安装。",
                 asset.Version
             ));
-            state.update_state = settings::vpk::UpdateState::Ready { asset };
+            if settings::vpk::engine_active(&asset.Version) {
+                state.status_msg = None;
+                state.update_state = settings::vpk::UpdateState::Activated(asset.Version);
+            } else {
+                state.update_state = settings::vpk::UpdateState::Ready { asset };
+            }
         }
         if let Some(expected) = args.windows(2).find(|a| a[0] == "--updated-to") {
             let expected = expected[1].to_string_lossy();
@@ -119,7 +124,7 @@ fn main() {
                 state.status_msg = Some(format!("已更新到 {current}。"));
             } else {
                 state.update_state = settings::vpk::UpdateState::Error(format!(
-                    r"更新到 {expected} 未完成，当前运行 {current}。请保存工作，关闭使用过输入法的应用后重试。更新日志位于 %LOCALAPPDATA%\velopack\velopack_MyWubi.log。"
+                    r"设置程序仍为 {current}，目标版本是 {expected}。请在「关于与更新」中查看状态。更新日志位于 %LOCALAPPDATA%\velopack\velopack_MyWubi.log。"
                 ));
             }
         }
@@ -174,5 +179,8 @@ fn main() {
     ) {
         eprintln!("[ERR] 启动失败: {e}");
         std::process::exit(2);
+    }
+    if !isolated {
+        settings::vpk::finish_shell_update();
     }
 }
