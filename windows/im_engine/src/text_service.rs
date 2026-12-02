@@ -2081,7 +2081,6 @@ mod tests {
                     CoCreateInstance(&thread_mgr_clsid, None, CLSCTX_INPROC_SERVER).unwrap();
                 let tid = manager.Activate().unwrap();
                 let service = com_text_service();
-                service.set_self_unknown(service.to_interface());
                 let processor: ITfTextInputProcessorEx = service.to_interface();
                 for _ in 0..2 {
                     processor.ActivateEx(&manager, tid, 0).unwrap();
