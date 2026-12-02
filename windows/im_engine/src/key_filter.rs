@@ -113,7 +113,11 @@ fn to_char(vk: u16, lparam: isize) -> Option<char> {
     }
 }
 
-fn classify_printable_char(c: char, _shift_pressed: bool) -> InputEvent {
+fn classify_printable_char(c: char, vk: u16) -> InputEvent {
+    // Keep the layout's decimal separator and arithmetic operators literal.
+    if (VK_MULTIPLY.0..=VK_DIVIDE.0).contains(&vk) {
+        return InputEvent::Char(c);
+    }
     ascii_to_chinese_punctuation(c).map_or(InputEvent::Char(c), InputEvent::Symbol)
 }
 
@@ -242,7 +246,7 @@ pub fn translate_for_mode(
     }
 
     // 可打印字符：由系统根据键盘布局 + 修饰键状态自动映射。
-    printable.map(|c| classify_printable_char(c, shift_pressed))
+    printable.map(|c| classify_printable_char(c, vk))
 }
 
 fn mode_character(
@@ -463,21 +467,42 @@ mod tests {
 
     #[test]
     fn classify_shifted_punctuation_as_symbol() {
-        assert_eq!(classify_printable_char('!', true), InputEvent::Symbol('！'));
+        assert_eq!(
+            classify_printable_char('!', VK_1.0),
+            InputEvent::Symbol('！')
+        );
     }
 
     #[test]
     fn classify_shifted_uppercase_as_code_char() {
-        assert_eq!(classify_printable_char('A', true), InputEvent::Char('A'));
+        assert_eq!(classify_printable_char('A', VK_A.0), InputEvent::Char('A'));
     }
 
     #[test]
     fn ascii_punctuation_maps_to_chinese_symbol() {
         assert_eq!(
-            classify_printable_char(',', false),
+            classify_printable_char(',', VK_OEM_COMMA.0),
             InputEvent::Symbol('，')
         );
-        assert_eq!(classify_printable_char('!', true), InputEvent::Symbol('！'));
+        assert_eq!(
+            classify_printable_char('.', VK_OEM_PERIOD.0),
+            InputEvent::Symbol('。')
+        );
+    }
+
+    #[test]
+    fn keypad_operators_and_decimal_separators_preserve_layout_character() {
+        for (vk, c) in [
+            (VK_MULTIPLY, '*'),
+            (VK_ADD, '+'),
+            (VK_SEPARATOR, ','),
+            (VK_SUBTRACT, '-'),
+            (VK_DECIMAL, '.'),
+            (VK_DECIMAL, ','),
+            (VK_DIVIDE, '/'),
+        ] {
+            assert_eq!(classify_printable_char(c, vk.0), InputEvent::Char(c));
+        }
     }
 
     #[test]

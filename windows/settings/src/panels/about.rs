@@ -110,7 +110,7 @@ fn show_update_ui(ui: &mut Ui, state: &mut AppState) {
         }
         UpdateState::Downloading { progress } => {
             ui.label(format!("正在下载更新… {progress}%"));
-            ui.add(egui::ProgressBar::new(*progress as f32 / 100.0).animate(true));
+            ui.add(egui::ProgressBar::new(*progress as f32 / 100.0));
         }
         UpdateState::Ready { asset } => {
             ui.label(format!(

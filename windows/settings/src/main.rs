@@ -144,6 +144,12 @@ fn main() {
     if let Some(error) = tip_access_error {
         state.status_msg = Some(format!("[!] {error}"));
     }
+    if !isolated && !portable && settings::elevation::is_admin() && state.status_msg.is_none() {
+        state.status_msg = Some(format!(
+            "正在编辑当前管理员账户的配置文件：{}",
+            state.config_path.display()
+        ));
+    }
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("MyWubi 设置")

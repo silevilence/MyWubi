@@ -357,12 +357,11 @@ impl SettingsApp {
             // 事件处理完毕，释放 worker 句柄（线程已结束或进入空闲）。
             if terminal {
                 self.state.update_worker = None;
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-        } else {
-            // 仍在进行中，请求重绘以持续轮询。
+            // 面板在轮询前绘制，收到事件后需要下一帧显示新状态。
             ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -517,5 +516,29 @@ mod tests {
         tx.send(crate::vpk::UpdateEvent::NoUpdate).unwrap();
         app.poll_update_worker(&egui::Context::default());
         assert!(app.state.update_worker.is_none());
+    }
+
+    #[test]
+    fn download_display_changes_only_when_progress_changes() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let mut render = |progress, time| {
+            app.state.update_state = crate::vpk::UpdateState::Downloading { progress };
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::panels::about::show(ui, &mut app.state);
+                });
+            })
+            .shapes
+        };
+        let starting = render(0, 0.0);
+        let halfway = render(50, 1.0);
+        assert_ne!(starting, halfway);
+        assert_eq!(halfway, render(50, 1.5));
+        assert_ne!(halfway, render(100, 2.0));
     }
 }

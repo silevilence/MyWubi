@@ -27,6 +27,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             );
             ui.add_space(4.0);
             ui.label("输入法的注册需要写入系统注册表，请以管理员身份重新运行设置程序。");
+            if !state.portable {
+                ui.label("如果使用另一个管理员账户，重启后会打开该账户自己的设置。日常输入设置请用平时打字的账户修改。");
+            }
             ui.add_space(8.0);
             if ui
                 .add_enabled(
