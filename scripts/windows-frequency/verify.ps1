@@ -109,6 +109,27 @@ try {
     $first=if ($env:FQ_TEST_HOST) {[int]$env:FQ_TEST_HOST} else {[int](Get-Content C:\Browser-Results\host-pid.txt)}
     $run=[Guid]::NewGuid().ToString('N')
     $template=[IO.File]::ReadAllText('C:\Browser-Source\app\config.toml').Replace('user.dict',"$run-user.dict")
+    try {
+        UseTable mid-code
+        FocusHost $first
+        ([Windows.Automation.ValuePattern]$editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)).SetValue('')
+        $table = "C:\Browser-App\tables\$run-mid-code.dict"
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText($table,"aaaa`t原词`n",$utf8)
+        Start-Sleep -Milliseconds 1000
+        Key 65; Key 65
+        Until { try { ([BrowserAutomation]::Names([BrowserAutomation]::Snapshot()))[0].Contains('原词') } catch { $false } } 'initial dictionary was not visible'
+        [IO.File]::WriteAllText($table,"aaaa`t新词`n",$utf8)
+        Start-Sleep -Milliseconds 1000
+        Key 65; Key 65; Key 32
+        Until { (EditorText) -ceq '原词' } "dictionary refresh split the code: '$(EditorText)'"
+        Key 65; Key 65; Key 65; Key 65; Key 32
+        Until { (EditorText) -ceq '原词新词' } "next word used the wrong dictionary: '$(EditorText)'"
+        $pattern = [Windows.Automation.TextPattern]$editor.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
+        $range = $pattern.GetSelection()[0]
+        if (!$editor.Current.HasKeyboardFocus -or $range.GetText(-1) -ne '' -or $range.CompareEndpoints('Start',$pattern.DocumentRange,'End') -ne 0) {throw 'mid-code refresh changed focus or selection'}
+        Report @{case='mid-code';passed=$true;text=(EditorText);focus=$true;selection=@(4,4)}
+    } catch { Report @{case='mid-code';passed=$false;reason=$_.Exception.Message;text=(EditorText)}; Key 27 }
     foreach ($case in 'control','backspace','undo','replace') {
         try {
             UseTable $case

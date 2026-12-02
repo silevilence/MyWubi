@@ -812,6 +812,24 @@ impl InputSession {
         snapshot: &RuntimeSnapshot,
         edit: impl FnMut(&EditSessionOp) -> Result<Option<ScreenPoint>, E>,
     ) {
+        {
+            let core = self.core.lock();
+            if core.revision() == snapshot.revision {
+                return;
+            }
+            // The watcher can publish several snapshots for one dictionary save.
+            // TSF polls the latest again before each key, including the next word.
+            let typing = core.state_machine().mode() == InputMode::Main
+                && !core.state_machine().spelling().is_empty();
+            if (typing || core.status() == SessionStatus::AwaitingAck)
+                && core_engine::skin::runtime::same_input_configuration(
+                    core.config(),
+                    &snapshot.config,
+                )
+            {
+                return;
+            }
+        }
         self.start_personal_learning(snapshot);
         {
             let mut personal = self.personal.lock();
@@ -2160,10 +2178,39 @@ mod tests {
     }
 
     #[test]
-    fn reload_and_focus_loss_end_old_composition_and_hide_candidates() {
+    fn dictionary_refresh_during_typing_keeps_the_whole_code_until_selection() {
+        let (session, candidates, mut editor, _) = setup();
+        let updated = RuntimeSnapshot {
+            expressions: Arc::default(),
+            temporary: Arc::default(),
+            revision: 1,
+            dict: Dictionary::from_text("aaaa\t新\n").unwrap(),
+            config: session.config(),
+            config_path: "c".into(),
+            system_table_path: "s".into(),
+            user_table_path: "u".into(),
+        };
+        type_text(&session, &mut editor, "aa");
+        session.reload(&updated, |op| editor.apply(op));
+        type_text(&session, &mut editor, "aa");
+        assert_eq!(editor.committed, "");
+        assert_eq!(candidates.load().spelling, "aaaa");
+        session.reload(&updated, |op| editor.apply(op));
+        assert!(session.handle(InputEvent::Space, false, None, |op| editor.apply(op)));
+        assert_eq!(editor.committed, "王");
+
+        session.reload(&updated, |op| editor.apply(op));
+        type_text(&session, &mut editor, "aaaa");
+        assert!(session.handle(InputEvent::Space, false, None, |op| editor.apply(op)));
+        assert_eq!(editor.committed, "王新");
+    }
+
+    #[test]
+    fn input_setting_change_and_focus_loss_end_old_composition_and_hide_candidates() {
         let (session, candidates, mut editor, dict) = setup();
         type_text(&session, &mut editor, "b");
         let mut config = session.config();
+        config.basic.candidate_count = 8;
         config.appearance.font_size = 25;
         let snapshot = RuntimeSnapshot {
             expressions: Arc::default(),
