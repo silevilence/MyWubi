@@ -48,6 +48,11 @@ impl log::Log for FileLogger {
 }
 
 fn log_file_path(dll_dir: &Path) -> PathBuf {
+    if tip_manager::runtime_package::is_installed_engine(dll_dir) {
+        if let Some(local) = dirs::data_local_dir() {
+            return local.join("MyWubi/log/im_engine.log");
+        }
+    }
     // Velopack moves current into packages/VelopackTemp across parent directories.
     // Even a share-delete log handle in a TSF host can prevent that move.
     let install_root = dll_dir.parent().filter(|_| {

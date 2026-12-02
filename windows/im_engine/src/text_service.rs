@@ -537,6 +537,8 @@ impl ITfEditSession_Impl for EditSession_Impl {
     ITfSource
 )]
 pub struct TextService {
+    entry_keys: Mutex<Option<bool>>,
+    trace_next_key: AtomicBool,
     digit_punctuation: Mutex<DigitPunctuation>,
     writing_host: AtomicBool,
     prediction_check_queued: AtomicBool,
@@ -575,6 +577,19 @@ pub struct TextService {
 }
 
 impl TextService {
+    pub(crate) fn set_entry_keys(&self, keystroke_manager: bool) {
+        *self.entry_keys.lock() = Some(keystroke_manager);
+    }
+    pub(crate) fn ready_for_upgrade(&self) -> bool {
+        !self.writing_host.load(Ordering::Acquire)
+            && !self.ending_composition.load(Ordering::Acquire)
+            && !self.prediction_check_queued.load(Ordering::Acquire)
+            && self
+                .composition
+                .try_lock()
+                .is_some_and(|composition| composition.is_none())
+            && self.input.ready_for_upgrade()
+    }
     /// 创建一个绑定码表与状态机的文本服务实例（不带 back-pointer）。
     pub fn new(
         dict: Arc<Dictionary>,
@@ -618,6 +633,8 @@ impl TextService {
         Self {
             input,
             digit_punctuation: Mutex::default(),
+            entry_keys: Mutex::new(None),
+            trace_next_key: AtomicBool::new(false),
             writing_host: AtomicBool::new(false),
             prediction_check_queued: AtomicBool::new(false),
             candidate_dispatch: Mutex::new(None),
@@ -635,11 +652,6 @@ impl TextService {
             lang_bar_sink: Mutex::new(None),
             lang_bar_visible: AtomicBool::new(true),
         }
-    }
-
-    /// 仅供 IClassFactory 内部注入 self 弱强引用（见 [`crate::factory::TextServiceFactory`])。
-    pub(crate) fn set_self_unknown(&self, unk: windows::core::IUnknown) {
-        self.lifecycle.set_owner(unk);
     }
 
     /// 内部：取一份 IUnknown 副本（已 AddRef），用于 AdviseSink 注册。
@@ -852,11 +864,6 @@ impl TextService {
     fn sync_runtime_if_needed(&self) {
         let snapshot = self.runtime.load_full();
         self.input.reload(&snapshot, |op| self.run_edit(op, None));
-    }
-
-    /// 工厂 QueryInterface 失败时，解除尚未激活对象的自身强引用。
-    pub(crate) fn release_self_unknown(&self) {
-        self.lifecycle.release_unactivated_owner();
     }
 
     /// 按键来自新 context 时，先结束旧文档的会话，失败则阻止本次输入。
@@ -1498,6 +1505,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         *self.ga_converted.lock() = 0;
 
         result?;
+        self.entry_keys.lock().take();
         log::info!("[TSF] TIP deactivated");
         Ok(())
     }
@@ -1513,11 +1521,11 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             }
         };
         if self.lifecycle.owner().is_none() {
-            // TSF 可在 Deactivate 后复用同一个 COM 对象；工厂不会再次注入 owner。
-            // 当前 COM 调用保证 self 仍存活，重新取得引用供本轮订阅使用。
+            // The subscriptions retain the service for this activation only.
             use windows::core::IUnknownImpl;
             self.lifecycle.set_owner(self.to_interface());
         }
+        self.trace_next_key.store(true, Ordering::Relaxed);
         if !self.lifecycle.begin(tm.clone(), tid) {
             log::warn!("[TSF] ActivateEx: TIP 已激活，忽略重复激活");
             return Ok(());
@@ -1545,51 +1553,56 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
         *self.activate_flags.lock() = dwflags;
 
         if let Some(punk_self) = self.clone_self_unknown() {
-            // ── 主路径：通过 ITfKeystrokeMgr 注册按键事件 sink ──
-            // 这是 Microsoft 官方 TSF 示例推荐的方式，比 ITfSource::AdviseSink
-            // 更可靠，确保 OnKeyDown/OnTestKeyDown 被正确调用。
-            let kmgr_ok = match tm.cast::<ITfKeystrokeMgr>() {
-                Ok(kmgr) => match punk_self.cast::<ITfKeyEventSink>() {
-                    Ok(key_sink) => {
-                        match unsafe { kmgr.AdviseKeyEventSink(tid, &key_sink, true) } {
-                            Ok(()) => {
-                                self.lifecycle.record(Registration::KeyEvent(tid));
-                                log::info!("[TSF] ITfKeystrokeMgr::AdviseKeyEventSink 成功");
-                                true
+            if self.entry_keys.lock().is_none() {
+                // ── 主路径：通过 ITfKeystrokeMgr 注册按键事件 sink ──
+                // 这是 Microsoft 官方 TSF 示例推荐的方式，比 ITfSource::AdviseSink
+                // 更可靠，确保 OnKeyDown/OnTestKeyDown 被正确调用。
+                let kmgr_ok = match tm.cast::<ITfKeystrokeMgr>() {
+                    Ok(kmgr) => match punk_self.cast::<ITfKeyEventSink>() {
+                        Ok(key_sink) => {
+                            match unsafe { kmgr.AdviseKeyEventSink(tid, &key_sink, true) } {
+                                Ok(()) => {
+                                    self.lifecycle.record(Registration::KeyEvent(tid));
+                                    log::info!("[TSF] ITfKeystrokeMgr::AdviseKeyEventSink 成功");
+                                    true
+                                }
+                                Err(e) => {
+                                    log::error!("[TSF] AdviseKeyEventSink 失败: {e}");
+                                    false
+                                }
                             }
-                            Err(e) => {
-                                log::error!("[TSF] AdviseKeyEventSink 失败: {e}");
-                                false
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        log::error!("[TSF] QI for ITfKeyEventSink 失败: {e}");
-                        false
-                    }
-                },
-                Err(e) => {
-                    log::warn!("[TSF] ITfKeystrokeMgr 不可用 ({e})，回退到 ITfSource::AdviseSink");
-                    false
-                }
-            };
-
-            if !kmgr_ok {
-                // ── 回退路径：通过 ITfSource::AdviseSink 注册 ──
-                if let Ok(source) = tm.cast::<ITfSource>() {
-                    let iid_key = <ITfKeyEventSink as windows::core::Interface>::IID;
-                    match unsafe { source.AdviseSink(&iid_key, &punk_self) } {
-                        Ok(c) => {
-                            self.lifecycle.record(Registration::SourceKey(c));
-                            log::info!("[TSF] 回退: ITfSource::AdviseSink ITfKeyEventSink 成功");
                         }
                         Err(e) => {
-                            log::error!("[TSF] 回退: AdviseSink ITfKeyEventSink 仍然失败: {e}")
+                            log::error!("[TSF] QI for ITfKeyEventSink 失败: {e}");
+                            false
+                        }
+                    },
+                    Err(e) => {
+                        log::warn!(
+                            "[TSF] ITfKeystrokeMgr 不可用 ({e})，回退到 ITfSource::AdviseSink"
+                        );
+                        false
+                    }
+                };
+
+                if !kmgr_ok {
+                    // ── 回退路径：通过 ITfSource::AdviseSink 注册 ──
+                    if let Ok(source) = tm.cast::<ITfSource>() {
+                        let iid_key = <ITfKeyEventSink as windows::core::Interface>::IID;
+                        match unsafe { source.AdviseSink(&iid_key, &punk_self) } {
+                            Ok(c) => {
+                                self.lifecycle.record(Registration::SourceKey(c));
+                                log::info!(
+                                    "[TSF] 回退: ITfSource::AdviseSink ITfKeyEventSink 成功"
+                                );
+                            }
+                            Err(e) => {
+                                log::error!("[TSF] 回退: AdviseSink ITfKeyEventSink 仍然失败: {e}")
+                            }
                         }
                     }
                 }
             }
-
             // ── ITfThreadMgrEventSink：始终通过 ITfSource ──
             if let Ok(source) = tm.cast::<ITfSource>() {
                 let iid_thread = <ITfThreadMgrEventSink as windows::core::Interface>::IID;
@@ -1601,7 +1614,10 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
         } else {
             log::warn!("[TSF] Activate: self_unknown 未注入，跳过所有 AdviseSink");
         }
-        let saved_using_kmgr = self.lifecycle.using_keystroke_mgr();
+        let saved_using_kmgr = self
+            .entry_keys
+            .lock()
+            .unwrap_or_else(|| self.lifecycle.using_keystroke_mgr());
         let saved_tid = tid;
 
         // 获取 self_unknown 引用于后续注册（clone 保持引用计数）
@@ -1665,7 +1681,12 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             return Ok(());
         }
 
-        log::info!("[TSF] TIP activated (tid={tid})");
+        log::info!(
+            "[TSF] TIP activated tid={tid} pid={} engine={} dll={:?}",
+            std::process::id(),
+            env!("CARGO_PKG_VERSION"),
+            crate::get_this_dll_path().ok()
+        );
         Ok(())
     }
 }
@@ -1807,12 +1828,9 @@ impl ITfFunctionProvider_Impl for TextService_Impl {
         if *guid == GUID::zeroed()
             && *iid == <ITfFnGetPreferredTouchKeyboardLayout as Interface>::IID
         {
-            if let Some(unk) = self.clone_self_unknown() {
-                let result: Result<ITfFnGetPreferredTouchKeyboardLayout> = unk.cast();
-                if let Ok(layout) = result {
-                    return Ok(layout.into());
-                }
-            }
+            use windows::core::IUnknownImpl;
+            let layout: ITfFnGetPreferredTouchKeyboardLayout = self.to_interface();
+            return Ok(layout.into());
         }
         Err(HRESULT(-1).into())
     }
@@ -1932,6 +1950,14 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyDown(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         if !self.prepare_context(pic.as_ref())? {
             return Ok(BOOL(0));
+        }
+        if self.trace_next_key.swap(false, Ordering::Relaxed) {
+            log::info!(
+                "[TSF] first key dispatched pid={} engine={} dll={:?}",
+                std::process::id(),
+                env!("CARGO_PKG_VERSION"),
+                crate::get_this_dll_path()
+            );
         }
         let event = self.translated_key(wparam, lparam);
         if !key_filter::is_system_modifier_pressed()

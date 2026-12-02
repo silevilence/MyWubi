@@ -3732,14 +3732,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "tip_entry"
+version = "0.16.0"
+dependencies = [
+ "semver",
+ "tip_manager",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "winres",
+]
+
+[[package]]
 name = "tip_manager"
 version = "0.16.0"
 dependencies = [
  "log",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 1.0.69",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "winreg",
+ "zip 2.6.1",
 ]
 
 [[package]]

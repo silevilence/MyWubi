@@ -9,8 +9,9 @@ pub mod error;
 pub mod guids;
 pub mod profile;
 pub mod registrar;
+pub mod runtime_package;
 
-pub use bundle::{install_bundle, uninstall_bundle, X86_DLL};
+pub use bundle::{install_bundle, uninstall_bundle, ENTRY_DLL, ENTRY_X86_DLL, X86_DLL};
 pub use error::TipManagerError;
 pub use profile::TipProfileManager;
 

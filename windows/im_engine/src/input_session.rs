@@ -124,6 +124,19 @@ impl InputSession {
     pub fn chinese(&self) -> bool {
         self.core.lock().input_gate()
     }
+    fn ready_between_words(core: &Session) -> bool {
+        core.status() == SessionStatus::Ready
+            && core.state_machine().state() == core_engine::state_machine::InputState::Idle
+            && core.temporary_mode().is_none()
+            && !core.snapshot().visible
+            && !core.waiting_for_prediction()
+    }
+    pub(crate) fn ready_for_upgrade(&self) -> bool {
+        self.core
+            .try_lock()
+            .is_some_and(|core| Self::ready_between_words(&core))
+            && !self.candidates.load().visible
+    }
     pub fn selecting(&self) -> bool {
         let core = self.core.lock();
         core.has_prediction()
@@ -2292,6 +2305,24 @@ mod tests {
         assert!(!candidates.load().visible);
         assert!(!session.test_key(&InputEvent::Char('b'), false));
         assert!(!session.handle(InputEvent::Char('b'), false, None, |op| editor.apply(op)));
+    }
+
+    #[test]
+    fn upgrade_waits_for_commit_ack_or_cancellation() {
+        let (session, _, mut editor, _) = setup();
+        assert!(session.ready_for_upgrade());
+        type_text(&session, &mut editor, "b");
+        assert!(!session.ready_for_upgrade());
+        session.handle(InputEvent::Space, false, None, |op| {
+            assert!(!session.ready_for_upgrade());
+            editor.apply(op)
+        });
+        assert_eq!(editor.committed, "工");
+        assert!(session.ready_for_upgrade());
+        type_text(&session, &mut editor, "b");
+        session.handle(InputEvent::Esc, false, None, |op| editor.apply(op));
+        assert!(session.ready_for_upgrade());
+        assert_eq!(editor.committed, "工");
     }
 
     #[test]

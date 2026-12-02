@@ -5,8 +5,6 @@
 //! `DllGetClassObject`，由其中返回本工厂；随后系统调用
 //! `IClassFactory::CreateInstance` 申请 `ITfTextInputProcessor` 实例。
 //!
-//! 本工厂在创建实例时同步把一个对自身的 `IUnknown` 强引用回灌进 [`TextService`]
-//! 的 `self_unknown` 字段，作为后续 `Activate` 中 `AdviseSink` 的 self 指针。
 
 use std::sync::Arc;
 
@@ -80,18 +78,6 @@ impl IClassFactory_Impl for TextServiceFactory_Impl {
 
         let obj = ComObject::new(TextService::from_runtime(runtime, candidate_data));
 
-        // 在交还外部接口之前，把 box 自己的 IUnknown 副本写回 TextService，
-        // 供 AdviseSink 使用 `IID_ITfKeyEventSink` 进行自注册。
-        // 避免循环引用：TextService::Deactivate 中会 release_self_unknown()。
-        let unk_outer: windows::core::IUnknown = obj.to_interface();
-        {
-            // Deref to &TextService and stash the IUnknown back-pointer clone.
-            let srv: &TextService = &obj;
-            srv.set_self_unknown(unk_outer.clone());
-        }
-        // 此处 refcount：1（obj 自身）+ 1（self_unknown 字段）= 2。
-        drop(unk_outer);
-
         // 调用 `Interface::cast` 对请求的 riid 进行 QueryInterface；
         // 这种“按 IID 动态查询”契合 DllGetClassObject 流程。
         let iid = unsafe { &*riid };
@@ -109,7 +95,7 @@ impl IClassFactory_Impl for TextServiceFactory_Impl {
             unsafe {
                 *ppvobject = std::ptr::null_mut();
             }
-            obj.release_self_unknown();
+
             Err(HRESULT(-1).into())
         }
     }

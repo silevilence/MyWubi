@@ -92,7 +92,9 @@ pub(crate) fn load_runtime_snapshot() -> Result<RuntimeSnapshot, String> {
     let exe_dir = dll_directory()
         .map(PathBuf::from)
         .ok_or_else(|| "无法定位 DLL 目录".to_string())?;
-    let path = config_path::resolve(&exe_dir)?;
+    let path = config_path::resolve(&tip_manager::runtime_package::application_directory(
+        &exe_dir,
+    ))?;
     let config =
         Config::load(&path).map_err(|e| format!("加载配置失败 ({}): {e}", path.display()))?;
     RuntimeSnapshot::initial_from_config(path, config)
@@ -106,7 +108,12 @@ fn load_initial_runtime_snapshot() -> RuntimeSnapshot {
             let exe_dir = dll_directory().map(PathBuf::from);
             let resolved_path = exe_dir
                 .as_ref()
-                .and_then(|exe_dir| config_path::resolve(exe_dir).ok())
+                .and_then(|exe_dir| {
+                    config_path::resolve(&tip_manager::runtime_package::application_directory(
+                        exe_dir,
+                    ))
+                    .ok()
+                })
                 .unwrap_or_else(|| PathBuf::from("config.toml"));
 
             let config = Config::load(&resolved_path).unwrap_or_default();
@@ -178,6 +185,46 @@ pub extern "C" fn im_engine_on_key(_code: i32) -> i32 {
 /// 释放引擎资源（由 OS 回收，OnceLock 不可显式 take）。
 #[no_mangle]
 pub extern "C" fn im_engine_destroy() {}
+
+/// Query one service on its owning TSF apartment, before dispatching a key.
+/// A false result leaves the entire current input transaction with this engine.
+///
+/// # Safety
+/// `service` must be null or a live COM interface created by this engine.
+#[no_mangle]
+pub unsafe extern "system" fn MyWubiCanSwitchEngineV1(service: *mut core::ffi::c_void) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        windows::core::IUnknown::from_raw_borrowed(&service)
+            .and_then(|unknown| unknown.cast_object_ref::<text_service::TextService>().ok())
+            .is_some_and(|service| service.ready_for_upgrade()) as i32
+    }))
+    .unwrap_or(0)
+}
+
+/// Route key callbacks through the stable entry while other TSF callbacks and
+/// registrations stay with their owning generation.
+///
+/// # Safety
+/// The service must be a live COM interface on this apartment and
+/// must have been created by this engine.
+#[no_mangle]
+pub unsafe extern "system" fn MyWubiSetKeyRoutingV1(
+    service: *mut core::ffi::c_void,
+    keystroke_manager: i32,
+) -> HRESULT {
+    use windows::core::IUnknown;
+    let set = || -> windows::core::Result<()> {
+        let object =
+            IUnknown::from_raw_borrowed(&service).ok_or(windows::Win32::Foundation::E_POINTER)?;
+        object
+            .cast_object_ref::<text_service::TextService>()?
+            .set_entry_keys(keystroke_manager != 0);
+        Ok(())
+    };
+    catch_unwind(AssertUnwindSafe(set))
+        .map(HRESULT::from)
+        .unwrap_or(windows::Win32::Foundation::E_FAIL)
+}
 
 // ── COM 服务器导出 ────────────────────────────────────────────────
 
@@ -315,12 +362,11 @@ pub(crate) fn module_handle() -> usize {
     *MODULE_HANDLE.lock()
 }
 
-/// 获取 DLL 所在目录（含尾部分隔符）。
-#[allow(dead_code)]
+/// Directory containing this engine's verified executable helpers.
 pub(crate) fn dll_directory() -> Option<String> {
     let dll_path = get_this_dll_path().ok()?;
     let parent = std::path::Path::new(&dll_path).parent()?;
-    Some(parent.to_str()?.to_string() + "\\")
+    Some(parent.to_str()?.to_owned())
 }
 
 /// 获取当前 DLL 文件绝对路径。

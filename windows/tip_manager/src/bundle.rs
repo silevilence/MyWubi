@@ -3,10 +3,24 @@ use crate::TipManagerError;
 use std::path::Path;
 
 pub const X86_DLL: &str = "im_engine_x86.dll";
+pub const ENTRY_DLL: &str = "tip_entry.dll";
+pub const ENTRY_X86_DLL: &str = "tip_entry_x86.dll";
+
+#[cfg(target_arch = "x86_64")]
+fn companion(dll: &Path) -> std::path::PathBuf {
+    if dll
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(ENTRY_DLL))
+    {
+        dll.with_file_name(ENTRY_X86_DLL)
+    } else {
+        dll.with_file_name(X86_DLL)
+    }
+}
 
 pub fn install_bundle(dll: &str) -> Result<(), TipManagerError> {
     #[cfg(target_arch = "x86_64")]
-    register_x86(&Path::new(dll).with_file_name(X86_DLL), false)?;
+    register_x86(&companion(Path::new(dll)), false)?;
     crate::install(dll)
 }
 
@@ -15,7 +29,7 @@ pub fn uninstall_bundle(_dll: &Path) -> Result<(), TipManagerError> {
     {
         use windows::Win32::System::Registry::{KEY_READ, KEY_WOW64_32KEY};
         if crate::detect::is_registry_present(KEY_READ | KEY_WOW64_32KEY) {
-            register_x86(&_dll.with_file_name(X86_DLL), true)?;
+            register_x86(&companion(_dll), true)?;
         }
     }
     crate::uninstall()

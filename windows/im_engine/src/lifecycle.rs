@@ -241,18 +241,6 @@ impl<M: Clone, O: Clone, C: Clone> Lifecycle<M, O, C> {
         drop(released);
         first_error.map_or(Ok(()), Err)
     }
-
-    /// 工厂 QueryInterface 失败且尚未激活时解除自身强引用。
-    pub fn release_unactivated_owner(&self) {
-        let owner = {
-            let mut state = self.state.lock();
-            if state.phase != Phase::Idle {
-                return;
-            }
-            state.owner.take()
-        };
-        drop(owner);
-    }
 }
 
 pub(crate) type TsfLifecycle = Lifecycle<ITfThreadMgr, IUnknown, ITfContext>;
@@ -416,18 +404,15 @@ mod tests {
     }
 
     #[test]
-    fn unactivated_owner_can_be_released_but_pending_owner_cannot() {
+    fn activation_takes_an_owner_and_failed_cleanup_keeps_it() {
         let lifecycle: Lifecycle<u32, Arc<()>, ()> = Lifecycle::default();
         assert!(!lifecycle.begin(7, 9));
-        lifecycle.set_owner(Arc::new(()));
-        lifecycle.release_unactivated_owner();
         assert!(lifecycle.is_released());
         lifecycle.set_owner(Arc::new(()));
         assert!(lifecycle.begin(7, 9));
         assert!(lifecycle.finish_activation::<()>(|_, _, _| Ok(())).unwrap());
         lifecycle.record(Registration::LanguageBar);
         assert!(lifecycle.deactivate(|_, _, _| Err(())).is_err());
-        lifecycle.release_unactivated_owner();
         assert!(lifecycle.owner().is_some());
         lifecycle.deactivate::<()>(|_, _, _| Ok(())).unwrap();
         assert!(lifecycle.is_released());

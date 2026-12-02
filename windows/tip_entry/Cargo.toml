@@ -1,0 +1,18 @@
+[package]
+name = "tip_entry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../im_engine/build.rs"
+
+[build-dependencies]
+winres = "0.1"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
+windows-core.workspace = true
+semver = "1"
+tip_manager = { path = "../tip_manager" }
