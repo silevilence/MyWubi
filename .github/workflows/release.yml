@@ -16,6 +16,9 @@ on:
       request_id:
         description: Optional correlation ID returned in the workflow run name
         type: string
+      windows_candidate_sha256:
+        description: Fingerprint of the locally signed and tested Windows asset set
+        type: string
 
 run-name: Release ${{ inputs.tag }} (${{ inputs.scope }}) ${{ inputs.request_id }}
 
@@ -40,16 +43,19 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      draft_id: ${{ steps.meta.outputs.draft_id }}
       tag: ${{ steps.meta.outputs.tag }}
       commit: ${{ steps.meta.outputs.commit }}
     steps:
       - name: Check dispatch and tag
         env:
+          EXPECTED_WINDOWS: ${{ inputs.windows_candidate_sha256 }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
           [[ "$RELEASE_TAG" =~ ^[vV][0-9]+[.][0-9]+[.][0-9]+$ ]]
           [[ "$RELEASE_SCOPE" =~ ^(windows|android|both)$ ]]
+          [[ "$RELEASE_SCOPE" == android || "$EXPECTED_WINDOWS" =~ ^[a-f0-9]{64}$ ]]
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ inputs.tag }}
@@ -70,8 +76,10 @@ jobs:
 
   windows:
     if: inputs.scope == 'both' || inputs.scope == 'windows'
-    name: Windows packages
+    name: Verify and reuse accepted Windows packages
     needs: metadata
+    permissions:
+      contents: write
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -82,61 +90,21 @@ jobs:
           toolchain: '1.99.1'
           targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-      - name: Install Velopack
-        run: dotnet tool install -g vpk --version 1.2.0
       - name: Test workspace
         run: cargo test --workspace --locked
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Prepare pinned ONNX runtime
-        run: python -m pip install onnxruntime==1.31.1
-      - name: Cache Vulkan SDK installer
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/vulkansdk-windows-X64-1.4.363.1.exe
-          key: vulkan-sdk-windows-x64-1.4.363.1
-      - name: Install and verify Vulkan SDK
-        shell: pwsh
-        run: |
-          $version = '1.4.363.1'
-          $file = "vulkansdk-windows-X64-$version.exe"
-          $installer = Join-Path $env:RUNNER_TEMP $file
-          if (!(Test-Path -LiteralPath $installer)) {
-            Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$version/windows/$file" -OutFile $installer
-          }
-          if ((Get-FileHash -LiteralPath $installer).Hash -ne 'c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a') {
-            throw 'Unexpected Vulkan SDK installer SHA-256'
-          }
-          $sdk = Join-Path $env:RUNNER_TEMP "VulkanSDK\$version"
-          $install = Start-Process -FilePath $installer -ArgumentList "--root `"$sdk`" --accept-licenses --default-answer --confirm-command install" -WindowStyle Hidden -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "Vulkan SDK installer exited with $($install.ExitCode)" }
-          foreach ($file in 'Include/vulkan/vulkan.h', 'Include/vulkan/vulkan.hpp', 'Lib/vulkan-1.lib', 'Bin/glslc.exe') {
-            if (!(Test-Path -LiteralPath (Join-Path $sdk $file) -PathType Leaf)) { throw "Missing Vulkan SDK file: $file" }
-          }
-          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
-          "$sdk\Bin" >> $env:GITHUB_PATH
-      - name: Build Windows application and CPU and Vulkan components
-        shell: pwsh
+      - name: Receive exact Windows assets in this run's draft
         env:
-          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
-          RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
-        run: |
-          $ort = python -c "import pathlib,onnxruntime; print(pathlib.Path(onnxruntime.__file__).parent/'capi'/'onnxruntime.dll')"
-          ./build.ps1 -Version $env:RELEASE_VERSION -ReleaseTag $env:RELEASE_TAG -OnnxRuntime $ort -WithVulkan
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ inputs.windows_candidate_sha256 }}
+          DRAFT_ID: ${{ needs.metadata.outputs.draft_id }}
+        run: python scripts/windows_candidate.py receive Releases "$env:RELEASE_TAG" "$env:EXPECTED"
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: |
-            Releases/*-Setup.exe
-            Releases/*-Portable.zip
-            Releases/*.nupkg
-            Releases/releases.*.json
-            Releases/MyWubi-components-*.zip
-            Releases/components.json
+          path: Releases/*
           if-no-files-found: error
 
   android:

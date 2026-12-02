@@ -5,6 +5,8 @@ description: 为 MyWubi 准备 Windows、Android 或双端正式版本，按平�
 
 # MyWubi 正式发布
 
+Windows 使用本机 DPAPI 发布密钥时，从已验收的产物目录运行 `python scripts/windows_candidate.py fingerprint <目录> <标签>`。在下述获批的 dispatch 中传入 `windows_candidate_sha256`。元数据任务建好本次运行的草稿后，将该目录的 Setup、Portable、nupkg、组件压缩包、`components.json` 和 `releases.win.json` 原样上传到同一草稿。Windows 任务核对整组摘要并沿用这些文件。私钥保存在签名机器上。
+
 1. 读取默认分支和所有正式 Release 元数据。用 `gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100'` 或等效连接器获取全部页。用 `scripts/release_contract.py` 的 baselines 找出两端最近交付标签，解析为实际 Git 提交。旧格式按已有资产识别。列出本地领先的提交，分别检查两条基线到目标源码的 diff、依赖、资源和构建产物。共享代码变更要追踪两端实际调用，历史单端积压的改动应计入对应平台。
 2. 复用 generate-changelog 的写法，先在对话中给用户可读的草稿。推荐 windows、android 或 both，解释涉及的平台行为和累计变化。首次切换须双端发布过渡版。列出拟用全局标签、各端基线、目标源码提交、拟进行的版本和说明修改。请用户最终确认版本、范围、说明和发布授权。用户改选时先裁剪说明，未选平台的改动留到下次。用户要求演练时使用本地样例。
 3. 确认后定稿 CHANGELOG，同步 workspace、crate 和本地依赖版本。包含 Android 时同步 versionName，并使 versionCode 高于上次正式 Android 清单。用项目 Git 规范提交发布准备，核对该提交相比已确认源码只包含约定的版本和说明修改。版本、源码或平台实质变化时重新确认。给核验过的提交打唯一标签。先推送已确认的默认分支并核对远端手动工作流已生效，再推送指定标签；旧版工作流推标签即发布。

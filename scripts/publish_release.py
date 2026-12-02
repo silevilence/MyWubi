@@ -167,10 +167,10 @@ def main():
     identity = record(tag, scope, commit, os.environ["GITHUB_RUN_ID"], metadata["version_code"])
     path = root / marker(scope)
     if args.step == "prepare":
-        matching_draft(identity, (root / "release-notes.md").read_text(encoding="utf-8"))
+        draft = matching_draft(identity, (root / "release-notes.md").read_text(encoding="utf-8"))
         path.write_text(json.dumps(identity, indent=2) + "\n")
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            for key, value in dict(tag=tag, scope=scope, commit=commit, version=tag[1:]).items():
+            for key, value in dict(tag=tag, scope=scope, commit=commit, version=tag[1:], draft_id=draft["id"]).items():
                 print(f"{key}={value}", file=out)
     else:
         prepared = json.loads(path.read_text(encoding="utf-8"))
