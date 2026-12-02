@@ -49,7 +49,11 @@ class NpuHardwareTest {
             val gguf = File(app.filesDir, "mi-generation-package")
             val generation = NpuValidation.run(app, gguf, budget.put("max_candidates", 1), found)
             report.put("generation", generation)
-            assertEquals("GGUF_CPU_ONLY", generation.getString("reason"))
+            if (Hexagon.supported()) {
+                assertNotEquals("GGUF_CPU_ONLY", generation.optString("reason"))
+            } else {
+                assertEquals("GGUF_CPU_ONLY", generation.getString("reason"))
+            }
             assertEquals("generation", generation.getString("task"))
         } finally { output.writeText(report.toString(2)) }
     }
@@ -69,12 +73,12 @@ class NpuHardwareTest {
             NativeHandle(baseline.getLong("version")).use { NativeHandle(store.saveConfig(config,it.value).getLong("version")).close() }
             device.executeShellCommand("am start -W -f 0x10008000 -n ${app.packageName}/org.mywubi.MainActivity")
             selectSettingsTab(device,"预测")
-            expandSettingsControl(device,"预测模型与资源（实验性）", modelRoot = true)
-            expandSettingsControl(device,"运行状态与性能")
             clickSetting(device,"预测设备",description = true)
             clickSetting(device,"自动")
             clickSetting(device,"预测设备",description = true)
             clickSetting(device,"仅 CPU")
+            expandSettingsControl(device,"预测模型与资源（实验性）", modelRoot = true)
+            expandSettingsControl(device,"运行状态与性能")
             clickSetting(device,"重新检测加速器")
             clickSetting(device,"用固定样例验证模型")
             val placement = findSettingsControl(device,By.textStartsWith("固定样例执行设备：")).text

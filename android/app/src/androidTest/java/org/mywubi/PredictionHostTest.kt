@@ -12,12 +12,14 @@ import java.util.regex.Pattern
 
 class PredictionHostTest {
     @Test fun generatedDictionaryExternalWordsAppendInTheRealHost() = runHost(true, generated=true)
+    @Test fun coldQwenDeadlineIsReportedInRealHost() = runHost(true, generated=true, coldDeadline=true)
+    @Test fun qwenPublishesASelectableWordAndReportsTheDevice() = runHost(true, generated=true, verifyDevice=true)
     @Test fun preloadedModelRecoversAfterImeHideAndMemoryTrim() = runHost(true, lifecycle=true)
     @Test fun confirmedWordsPredictAndNewCodesOrExternalEditsDiscardSuggestions() = runHost(false)
     @Test fun modelScoredPredictionsUseTheConfirmedHostCommitPath() = runHost(true)
     @Test fun lowConfidenceModelPredictionsStayHiddenAndSpaceRemainsLiteral() = runHost(true,true)
     @Test fun automaticDeviceFallbackCommitsAndDiscardsStalePredictions() = runHost(true, deviceFallback=true)
-    private fun runHost(withModel:Boolean,rejectModel:Boolean=false,generated:Boolean=false,lifecycle:Boolean=false,deviceFallback:Boolean=false) {
+    private fun runHost(withModel:Boolean,rejectModel:Boolean=false,generated:Boolean=false,lifecycle:Boolean=false,deviceFallback:Boolean=false,coldDeadline:Boolean=false,verifyDevice:Boolean=false) {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val context=instrumentation.targetContext
         if (deviceFallback) org.junit.Assume.assumeTrue(context.packageName == "org.mywubi.npuaccept")
@@ -33,17 +35,28 @@ class PredictionHostTest {
         config.getJSONObject("dictionary").put("system_table",fixture.absolutePath).put("enable_user_dict",false)
         config.getJSONObject("basic").put("auto_commit_unique",false)
         config.put("prediction",JSONObject().put("enabled",true))
+        var selection: JSONObject? = null
+        var imported = false
         if(withModel) {
             val features=JSONObject(NativeBridge.inference("{\"op\":\"Features\"}".toByteArray()).toString(Charsets.UTF_8)).getJSONObject("value")
             org.junit.Assume.assumeTrue(features.getBoolean(if(generated) "llama" else "onnx"))
             if (!generated) org.junit.Assume.assumeTrue("install the pinned ONNX component first", OnnxComponent.location(context).isFile)
             val source=if(generated) File(context.filesDir,"mi-generation-package") else ModelBackendTest().fixture(if(rejectModel) 0.0 else -100.0)
             org.junit.Assume.assumeTrue("provision licensed generation package",File(source,"manifest.json").isFile)
-            ModelCatalog(context).call("Import","source" to source.absolutePath)
-            config.getJSONObject("prediction").put("wait_ms",1000).put("max_candidates",if(generated) 1 else 8)
+            val manifest = JSONObject(File(source,"manifest.json").readText())
+            selection = JSONObject().put("id", manifest.getString("id")).put("version", manifest.getString("version"))
+            val installed = File(store.configFile.parentFile, "models/${manifest.getString("id")}--${manifest.getString("version")}/manifest.json")
+            if (installed.isFile) {
+                assertEquals("fixture manifest must match the existing package", manifest.getJSONArray("files").toString(),
+                    JSONObject(installed.readText()).getJSONArray("files").toString())
+            } else {
+                ModelCatalog(context).call("Import","source" to source.absolutePath)
+                imported = true
+            }
+            config.getJSONObject("prediction").put("wait_ms",if(coldDeadline) 200 else 1000).put("max_candidates",if(generated) 1 else 8)
                 .put("threads",if(generated) InstrumentationRegistry.getArguments().getString("model_threads","2").toInt().also {require(it in 1..4)} else 2)
-                .put("loading",if(generated || lifecycle) "preload_keep" else "on_demand")
-                .put("model",JSONObject().put("id",if(generated) "qwen25-words" else "instrumented-counts").put("version","v1"))
+                .put("loading",if((generated && !coldDeadline) || lifecycle) "preload_keep" else "on_demand")
+                .put("model",selection)
         }
         var fallbackReason: String? = null
         if (deviceFallback) {
@@ -98,7 +111,7 @@ class PredictionHostTest {
             device.takeScreenshot(File(context.filesDir,"prediction-failed-${if(withModel) "model" else "lexicon"}.png"))
             device.dumpWindowHierarchy(File(context.filesDir,"prediction-failed-${if(withModel) "model" else "lexicon"}.xml"))
             val status=if(withModel) NativeBridge.inference("{\"op\":\"Status\"}".toByteArray()).toString(Charsets.UTF_8) else "lexicon"
-            assertEquals("prediction visibility; worker=$status",visible,actual)
+            assertEquals("prediction visibility; worker=$status; last=${LastPredictionDevice.entry}",visible,actual)
         }
         try {
             save(config,loaded.getLong("version"))
@@ -119,6 +132,16 @@ class PredictionHostTest {
             resetEditor()
             assertNotNull(findFresh(device,By.desc("b").pkg(context.packageName).enabled(true),15000))
             if(device.hasObject(By.desc("英 → 中"))) key("英 → 中")
+            if(coldDeadline) {
+                key("v");candidate("北京");expect("北京")
+                val end = android.os.SystemClock.uptimeMillis() + 3000
+                while (LastPredictionDevice.entry == null && android.os.SystemClock.uptimeMillis() < end)
+                    android.os.SystemClock.sleep(25)
+                assertTrue(LastPredictionDevice.entry.toString(),
+                    LastPredictionDevice.entry?.optString("outcome")?.contains("超过 200 毫秒") == true)
+                expectPrediction(false)
+                return
+            }
             if(generated) {
                 val readyDeadline=android.os.SystemClock.uptimeMillis()+30000
                 var ready=false
@@ -136,6 +159,13 @@ class PredictionHostTest {
                     else break
                 }
                 expectPrediction(true)
+                if (verifyDevice) {
+                    val last = requireNotNull(LastPredictionDevice.entry)
+                    assertEquals("CPU", last.getString("actual"))
+                    assertEquals("已显示预测候选", last.getString("outcome"))
+                    candidate("市");expect("北京市")
+                    return
+                }
                 candidate("市");expect("北京市")
                 key("b");expect("北京市b")
                 expectPrediction(false)
@@ -233,7 +263,7 @@ class PredictionHostTest {
         } finally {
             device.setOrientationNatural();device.unfreezeRotation()
             val current=store.readConfig();save(original,current.getLong("version"))
-            if(withModel) ModelCatalog(context).call("Remove","selection" to JSONObject().put("id",if(generated) "qwen25-words" else "instrumented-counts").put("version","v1"))
+            if (imported) selection?.let { ModelCatalog(context).call("Remove","selection" to it) }
             device.pressBack();device.pressBack()
         }
     }

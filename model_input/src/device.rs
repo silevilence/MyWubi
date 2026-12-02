@@ -58,6 +58,7 @@ fn choose<'a>(
     let backend = match config.device {
         ModelDevice::Cpu => return Ok(None),
         ModelDevice::Auto => return Err("自动模式尚无该模型与设备的净收益证据，保留 CPU".into()),
+        ModelDevice::Hexagon => return Err("当前平台无法使用骁龙 Hexagon，使用 CPU".into()),
         ModelDevice::Vulkan => "Vulkan",
         ModelDevice::Cuda => "CUDA",
     };
@@ -83,7 +84,7 @@ pub fn load(
     state: ExecutionState,
 ) -> Result<Box<dyn ModelBackend>, Unavailable> {
     #[cfg(all(target_os = "android", feature = "android-nnapi"))]
-    if config.device == ModelDevice::Auto {
+    if matches!(config.device, ModelDevice::Auto | ModelDevice::Hexagon) {
         return load_android(package, config, state);
     }
     if config.device == ModelDevice::Auto {
@@ -175,12 +176,10 @@ fn load_android(
     state: ExecutionState,
 ) -> Result<Box<dyn ModelBackend>, Unavailable> {
     let selected = crate::android_npu::approved(&package, config).and_then(|mut lease| {
-        let result = crate::android_npu::scorer(&package, config.threads, None)
-            .and_then(|model| package::gate(&package, Box::new(model)));
+        let result = crate::android_npu::accelerated_model(&package, config.threads);
         match result {
             Ok(backend) => Ok((backend, lease)),
-            Err(error) => {
-                let reason = format!("NNAPI_LOAD: {error}");
+            Err(reason) => {
                 lease.suspend(&reason);
                 Err(reason)
             }
@@ -197,7 +196,14 @@ fn load_android(
     *state.lock().map_err(|_| Unavailable::Inference)? = Execution {
         requested: config.device,
         requested_name: config.device_name.clone(),
-        actual: Some(if lease.is_some() { "NPU" } else { "CPU" }.into()),
+        actual: Some(
+            match (lease.is_some(), package.manifest.backend) {
+                (false, _) => "CPU",
+                (true, package::Backend::LlamaCpp) => crate::android_npu::HEXAGON_EXECUTION,
+                (true, _) => "NPU",
+            }
+            .into(),
+        ),
         reason,
     };
     Ok(Box::new(Recovering {
@@ -273,10 +279,18 @@ impl Recovering {
                     if lease.timeouts < 2 {
                         return result;
                     }
-                    "NNAPI_TIMEOUT"
+                    if self.package.manifest.backend == package::Backend::LlamaCpp {
+                        "HEXAGON_TIMEOUT"
+                    } else {
+                        "NNAPI_TIMEOUT"
+                    }
                 }
                 Err(Unavailable::Inference | Unavailable::Load | Unavailable::NonFinite) => {
-                    "NNAPI_EXECUTION"
+                    if self.package.manifest.backend == package::Backend::LlamaCpp {
+                        "HEXAGON_EXECUTION"
+                    } else {
+                        "NNAPI_EXECUTION"
+                    }
                 }
                 _ => {
                     if result.is_ok() {
@@ -441,7 +455,8 @@ mod tests {
     fn repeated_nnapi_deadlines_suspend_across_unload_and_defer_cpu_until_next_request() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("decision");
-        let manifest = crate::download::available_models().remove(0).manifest;
+        let mut manifest = crate::download::available_models().remove(0).manifest;
+        manifest.backend = package::Backend::OnnxRuntime;
         let mut model = Recovering {
             backend: Some(Box::new(Fault {
                 caps: manifest.capabilities.clone(),

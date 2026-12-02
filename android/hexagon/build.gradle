@@ -1,0 +1,59 @@
+// b11429 is the llama.cpp submodule of llama-cpp-sys-2 0.1.161.
+def archiveName = 'llama-b11429-bin-android-arm64-snapdragon.tar.gz'
+def archiveHash = '2d8561bd8bb1c013e470859a0270b0d2579151194b5db2a7f5c2b952f79e9fa5'
+def output = layout.buildDirectory.dir('generated/hexagon')
+def cache = new File(gradle.gradleUserHomeDir, "caches/mywubi/${archiveName}")
+def packaged = tasks.register('prepareHexagon') {
+    inputs.file(rootProject.file('hexagon/worker.c'))
+    def lockfile = rootProject.file('../Cargo.lock')
+    inputs.file(lockfile)
+    inputs.property('archiveHash', archiveHash)
+    outputs.dir(output)
+    doLast {
+        // The worker passes a ggml registry across this native ABI boundary.
+        if (!(lockfile.text =~ /(?m)^name = "llama-cpp-sys-2"\r?\nversion = "0\.1\.161"$/).find())
+            throw new GradleException('更新 llama.cpp 绑定时必须同步校验匹配的 Hexagon 组件')
+        cache.parentFile.mkdirs()
+        def verify = { file ->
+            file.isFile() && file.withInputStream { input ->
+                def digest = java.security.MessageDigest.getInstance('SHA-256')
+                new java.security.DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream())
+                digest.digest().encodeHex().toString()
+            } == archiveHash
+        }
+        if (!verify(cache)) {
+            if (gradle.startParameter.offline) throw new GradleException("缺少已校验的骁龙组件 ${cache}")
+            def temp = File.createTempFile('snapdragon-', '.part', cache.parentFile)
+            try {
+                def connection = new URL("https://github.com/ggml-org/llama.cpp/releases/download/b11429/${archiveName}").openConnection()
+                connection.connectTimeout = 15000
+                connection.readTimeout = 60000
+                connection.inputStream.withCloseable { input ->
+                    temp.withOutputStream { it << input }
+                }
+                if (!verify(temp)) throw new GradleException('骁龙组件 SHA-256 不匹配')
+                java.nio.file.Files.move(temp.toPath(), cache.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally { temp.delete() }
+        }
+        def dir = output.get().asFile
+        def host = new File(dir, 'jni/arm64-v8a')
+        project.sync { spec ->
+            spec.from(tarTree(resources.gzip(cache)))
+            spec.include('llama-b11429/lib/libggml-base.so', 'llama-b11429/lib/libggml-hexagon.so', 'llama-b11429/lib/libggml-htp-v81.so')
+            spec.eachFile { f -> f.path = f.name.startsWith('libggml-htp') ? "assets/hexagon/b11429/htp-v81.bin" : "jni/arm64-v8a/${f.name}" }
+            spec.includeEmptyDirs = false
+            spec.into(dir)
+        }
+        def toolchain = new File(android.ndkDirectory, 'toolchains/llvm/prebuilt').listFiles().find { it.isDirectory() }
+        def windows = System.getProperty('os.name').startsWith('Windows')
+        def clang = new File(toolchain, "bin/clang${windows ? '.exe' : ''}")
+        project.exec {
+            commandLine clang, '--target=aarch64-linux-android26', '-O2', '-fPIE', '-pie', '-Wl,-z,max-page-size=16384',
+                rootProject.file('hexagon/worker.c'), '-ldl', '-o', new File(host, 'libmywubi_hexagon_worker.so')
+        }
+    }
+}
+android.sourceSets.main.jniLibs.srcDir(output.map { it.dir('jni') })
+android.sourceSets.main.assets.srcDir(output.map { it.dir('assets') })
+tasks.named('preBuild') { dependsOn packaged }
+tasks.configureEach { if (name.startsWith('merge') && (name.endsWith('Assets') || name.endsWith('JniLibFolders'))) dependsOn packaged }

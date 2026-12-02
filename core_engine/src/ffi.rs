@@ -96,6 +96,8 @@ enum Request {
         session: u64,
         key: crate::assistance::RequestKey,
         response: Option<crate::assistance::PredictionResponse>,
+        #[serde(default)]
+        report: bool,
     },
     Context {
         session: u64,
@@ -404,19 +406,39 @@ impl Registry {
             }
             Request::PredictionWork { session } => {
                 let s = self.session(session)?;
-                s.expire_prediction();
-                json!({"request":s.prediction_request(),"config":s.config().prediction,"root":s.model_store_path(),"personal":s.config().personal,"personal_root":s.personal_store_path(),"right":s.personal_right()})
+                let expired = s.expire_prediction();
+                json!({"expired":expired,"request":s.prediction_request(),"config":s.config().prediction,"root":s.model_store_path(),"personal":s.config().personal,"personal_root":s.personal_store_path(),"right":s.personal_right()})
             }
             Request::PredictionResult {
                 session,
                 key,
                 response,
+                report,
             } => {
                 let s = self.session(session)?;
-                json!(s.complete_model_prediction(
-                    key,
-                    response.ok_or(crate::assistance::Unavailable::Inference)
-                ))
+                if report
+                    && s.prediction_request()
+                        .is_some_and(|request| request.key == key)
+                    && s.expire_prediction()
+                {
+                    json!("Timeout")
+                } else {
+                    let completed = s.complete_model_prediction(
+                        key,
+                        response.ok_or(crate::assistance::Unavailable::Inference),
+                    );
+                    if report {
+                        json!(if !completed {
+                            "Stale"
+                        } else if s.has_prediction() {
+                            "Published"
+                        } else {
+                            "Empty"
+                        })
+                    } else {
+                        json!(completed)
+                    }
+                }
             }
             Request::Candidates {
                 session,

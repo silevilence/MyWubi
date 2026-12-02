@@ -17,6 +17,11 @@ def check(apk=None, windows_dir=None, gpu_dir=None, bundled_onnx=True):
     if apk:
         with zipfile.ZipFile(apk) as archive:
             names = set(archive.namelist())
+            for library in ('libmywubi_hexagon_worker.so', 'libggml-hexagon.so', 'libggml-base.so'):
+                assert f'lib/arm64-v8a/{library}' in names, library
+                assert f'lib/x86_64/{library}' not in names, library
+            dsp = archive.read('assets/hexagon/b11429/htp-v81.bin')
+            assert hashlib.sha256(dsp).hexdigest() == 'e2c2b11bc7694f44b0eefbdabdf556e72cfc8975fcee8228e2553772bae40844'
             for abi in ('arm64-v8a', 'x86_64'):
                 native = archive.read(f'lib/{abi}/libmywubi_android.so')
                 assert b'llama_model_loader' in native and b'OrtGetApiBase' in native, abi

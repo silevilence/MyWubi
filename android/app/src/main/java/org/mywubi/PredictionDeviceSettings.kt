@@ -3,17 +3,32 @@ package org.mywubi
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
 
 internal fun npuReason(reason: String): String = when (reason.substringBefore(':')) {
+    "HEXAGON_REQUIRES_GGUF" -> "骁龙 Hexagon 需要兼容的 GGUF 模型，已使用 CPU"
     "GGUF_CPU_ONLY" -> "当前 GGUF 适配器使用 CPU"
+    "HEXAGON_LOAD" -> "Hexagon 驱动或模型加载失败，使用 CPU"
+    "HEXAGON_ACCESS" -> "系统拒绝了应用的 Hexagon 驱动访问请求，使用 CPU"
+    "HEXAGON_UNCONFIRMED" -> "未取得 Hexagon 运算记录，使用 CPU"
+    "HEXAGON_EXECUTION" -> "Hexagon 预测失败，使用 CPU"
+    "HEXAGON_TIMEOUT" -> "Hexagon 预测连续超时，使用 CPU"
     "PACKAGE_CPU_ONLY" -> "模型包仅声明 CPU，或沿用旧版清单"
     "NNAPI_UNAVAILABLE" -> "当前运行组件或系统加速设备不可用"
     "NO_CURRENT_VALIDATION" -> "尚无适用于当前模型和预算的验证结果"
@@ -30,11 +45,77 @@ internal object LastPredictionDevice {
         private set
 
     // Capture only the identity and the backend's execution report, never the request.
-    fun record(model: JSONObject, execution: JSONObject) {
+    fun record(model: JSONObject, outcome: String, execution: JSONObject? = null) {
         val current = JSONObject().put("id", model.getString("id")).put("version", model.getString("version"))
-            .put("actual", execution.opt("actual")).put("reason", execution.opt("reason"))
+            .put("outcome", outcome).put("actual", execution?.opt("actual")).put("reason", execution?.opt("reason"))
         if (entry?.toString() != current.toString()) entry = current
     }
+
+    fun summary(selection: JSONObject?): String {
+        val last = entry?.takeIf { it.optString("id") == selection?.optString("id") &&
+            it.optString("version") == selection?.optString("version") }
+            ?: return "本次打开应用后尚无该模型的键盘预测记录"
+        return listOfNotNull(last.opt("actual") as? String, last.opt("outcome") as? String,
+            (last.opt("reason") as? String)?.let(::npuReason)).joinToString(" · ")
+    }
+}
+
+private fun canSelectHexagon(context: android.content.Context, manifest: JSONObject?) =
+    manifest?.optString("backend") == "LlamaCpp" && manifest.isNull("android_execution") &&
+        Hexagon.supported() && File(context.applicationInfo.nativeLibraryDir, "libmywubi_hexagon_worker.so").isFile
+
+@Composable
+internal fun PredictionDeviceChoice(model: SettingsModel, prediction: JSONObject) {
+    val selection = prediction.getJSONObject("model")
+    LaunchedEffect(selection.optString("id"), selection.optString("version")) {
+        snapshotFlow { model.busy }.first { !it }
+        model.ensureModelsLoaded()
+    }
+    val manifest = model.models.firstOrNull { it.optString("id") == selection.optString("id") &&
+        it.optString("version") == selection.optString("version") }
+    val hexagon = canSelectHexagon(LocalContext.current, manifest)
+    PredictionDeviceOptions(model, prediction.optString("device", "cpu"), hexagon)
+    Text("最近一次键盘预测：${LastPredictionDevice.summary(selection)}")
+    if (hexagon) Text("选择骁龙 NPU 并保存后，键盘会尝试用 CPU 和 NPU 一起预测。")
+    if (prediction.optBoolean("enabled"))
+        Text("模型最多等待 ${prediction.optInt("wait_ms", 200)} 毫秒。超时会跳过本次预测，可在「运行状态与性能」调整。")
+    if (manifest?.optString("id") == "qwen25-words" &&
+        (!prediction.optBoolean("enabled") || prediction.optString("loading") != "preload_keep" ||
+            prediction.optInt("wait_ms") != 1000 || prediction.optInt("max_candidates") != 1)) {
+        Text("试用 Qwen 会开启预测、提前加载模型，每次最多等 1 秒出 1 个词。保存设置后生效。")
+        OutlinedButton(enabled = !model.busy, onClick = {
+            model.changeSettings("prediction", "enabled" to true, "loading" to "preload_keep",
+                "wait_ms" to 1000, "max_candidates" to 1)
+        }) { Text("使用 Qwen 试用设置") }
+    }
+}
+
+@Composable
+internal fun PredictionDeviceOptions(model: SettingsModel, selected: String, hexagon: Boolean) {
+    val options = buildList {
+        add("自动" to "auto")
+        add("仅 CPU" to "cpu")
+        if (hexagon) add("骁龙 NPU（Hexagon）" to "hexagon")
+    }
+    fun choose(device: String) {
+        model.changeSettings("prediction", "device" to device, "device_name" to "")
+    }
+    if (hexagon) {
+        Text("预测设备")
+        Column(Modifier.selectableGroup()) {
+            for ((title, device) in options) {
+                Row(Modifier.heightIn(min = 48.dp).selectable(selected == device, enabled = !model.busy,
+                    role = Role.RadioButton, onClick = { choose(device) }), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = selected == device, onClick = null, enabled = !model.busy)
+                    Text(title)
+                }
+            }
+        }
+        return
+    }
+    val label = options.firstOrNull { it.second == selected }?.first ?:
+        if (selected == "hexagon") "骁龙 NPU（当前未就绪）" else "桌面设备（使用 CPU）"
+    TableChoice("预测设备", label, options, !model.busy, ::choose)
 }
 
 @Composable
@@ -60,6 +141,7 @@ internal fun PredictionDeviceSettings(model: SettingsModel, prediction: JSONObje
     }
     val compatibility = when {
         manifest == null -> task
+        canSelectHexagon(context, manifest) -> "$task · 支持手动选择骁龙 Hexagon NPU"
         manifest.optString("backend") == "LlamaCpp" -> "$task · GGUF 使用 CPU"
         manifest.optJSONObject("android_execution")?.optString("provider") == "nnapi" -> "$task · 可验证 ONNX 图的 NNAPI 分配"
         else -> "$task · 使用 ONNX CPU"
@@ -67,24 +149,31 @@ internal fun PredictionDeviceSettings(model: SettingsModel, prediction: JSONObje
     val key = listOf(name, manifest?.opt("files"), prediction.optInt("threads"), prediction.optInt("wait_ms"),
         prediction.optInt("max_candidates"), runtime.name).joinToString("|")
     var sample by remember(key) { mutableStateOf<JSONObject?>(null) }
-    val state = detection?.let { NpuDetection.State.valueOf(it.getString("state")).label } ?: "尚未检测"
+    val state = detection?.let {
+        val devices = it.optJSONArray("devices")
+        if (Hexagon.supported() && devices != null && (0 until devices.length()).none { i -> devices.getJSONObject(i).getInt("type") == 4 })
+            "芯片内置 Hexagon NPU，NNAPI 未列出专用加速器"
+        else NpuDetection.State.valueOf(it.getString("state")).label
+    } ?: "尚未检测"
     val devices = detection?.optJSONArray("devices")
     val drivers = (0 until (devices?.length() ?: 0)).joinToString("\n") { i ->
         val d = devices!!.getJSONObject(i)
         "${d.getString("name")} · ${d.getString("driver")}"
     }
-    val last = LastPredictionDevice.entry?.takeIf { it.optString("id") == selection?.optString("id") &&
-        it.optString("version") == selection?.optString("version") }
-    val actual = last?.optString("actual") ?: "尚无预测记录"
-    val fallback = last?.opt("reason") as? String
+    val actual = LastPredictionDevice.summary(selection)
     val report = sample
     val reason = report?.opt("reason") as? String
+    val hexagonResult = report?.optJSONObject("hexagon")?.let {
+        val batches = report.optJSONObject("node_events")?.optLong("Hexagon DSP batches") ?: 0L
+        val automatic = if (report.optBoolean("approved")) "自动模式可使用 NPU" else "自动模式使用 CPU"
+        "Hexagon 完成 $batches 批运算，$automatic"
+    }
     val error = detection?.optString("error").orEmpty()
     val chip = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE
     val diagnostics = listOf("${Build.MANUFACTURER} ${Build.MODEL} · $chip · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
         "${NativeBridge.runtimeAbi()} · ONNX Runtime ${OnnxComponent.version} · ${runtime.label}", state, drivers, error,
-        "模型 ${name ?: "词典"} · $compatibility", "最近一次键盘预测：$actual", fallback,
-        report?.let { "固定样例：${it.optString("actual")} · ${it.optJSONObject("node_events") ?: ""}" }, reason)
+        "模型 ${name ?: "词典"} · $compatibility", "预测开关 ${prediction.optBoolean("enabled")} · 设备设置 ${prediction.optString("device", "cpu")} · 最长等待 ${prediction.optInt("wait_ms", 200)} 毫秒", "最近一次键盘预测：$actual",
+        report?.let { "固定样例：${it.optString("actual")} · ${it.optJSONObject("node_events") ?: ""}" }, hexagonResult, reason)
         .filterNot { it.isNullOrBlank() }.joinToString("\n")
     Column {
         Text("加速器检测：$state")
@@ -97,8 +186,6 @@ internal fun PredictionDeviceSettings(model: SettingsModel, prediction: JSONObje
             }
         }) { Text(if (detection == null) "检测加速器" else "重新检测加速器") }
         Text("${name ?: "仅词典"} · $compatibility")
-        Text("最近一次键盘预测：$actual")
-        fallback?.let { Text(npuReason(it)) }
         OutlinedButton(enabled = !model.busy && manifest != null && runtime != OnnxRuntime.State.Checking, onClick = {
             model.work {
                 val found = NpuDetection.detect(context, runtime)
@@ -111,8 +198,9 @@ internal fun PredictionDeviceSettings(model: SettingsModel, prediction: JSONObje
         }) { Text("用固定样例验证模型") }
         report?.let {
             Text("固定样例执行设备：${it.optString("actual")}")
+            hexagonResult?.let { summary -> Text(summary) }
             reason?.let { code -> Text(npuReason(code)) }
-            val words = (it.optJSONObject("nnapi") ?: it.optJSONObject("cpu"))?.optJSONArray("words")
+            val words = (it.optJSONObject("hexagon") ?: it.optJSONObject("nnapi") ?: it.optJSONObject("cpu"))?.optJSONArray("words")
             words?.optJSONArray(0)?.let { first -> Text("「北京」的预测：" + (0 until first.length()).joinToString("、") { n -> first.getString(n) }.ifEmpty { "无候选" }) }
         }
         var copied by remember(diagnostics) { mutableStateOf(false) }

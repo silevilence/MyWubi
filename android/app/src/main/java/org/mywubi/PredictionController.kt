@@ -120,11 +120,18 @@ class PredictionController(private val context:Context,private val changed:()->U
             awaiting=false;cancel();if(configured) {command("Close");configured=false;configuredFor=""};return
         }
         val request=work.optJSONObject("request")
+        val model=config.getJSONObject("model")
+        val timeout="超过 ${config.optInt("wait_ms", 200)} 毫秒，已跳过本次预测"
+        if (work.optBoolean("expired")) LastPredictionDevice.record(model, timeout)
         if(resourcePressure()) {
             pause()
-            if(request!=null) NativeBridge.call("PredictionResult","session" to session,"key" to request.getJSONObject("key"),"response" to null)
+            if(request!=null) {
+                NativeBridge.call("PredictionResult","session" to session,"key" to request.getJSONObject("key"),"response" to null)
+                LastPredictionDevice.record(model, "因省电、温度或内存限制暂停预测")
+            }
+            val notify = request != null || awaiting
             awaiting=false; lifecycleAllowed=true
-            main.postDelayed(poll,1000);changed();return
+            main.postDelayed(poll,1000);if(notify)changed();return
         }
         val preload=config.optString("loading","on_demand")=="preload_keep"
         if(request==null && !preload) {val notify=awaiting;awaiting=false;cancel();if(notify)changed();return}
@@ -160,16 +167,29 @@ class PredictionController(private val context:Context,private val changed:()->U
             check(result.getBoolean("ok"))
             val value=result.optJSONObject("value")
             if(value!=null) {
-                NativeBridge.call("PredictionResult","session" to session,"key" to key,"response" to value.optJSONObject("Ok"))
+                val applied = NativeBridge.call("PredictionResult","session" to session,"key" to key,
+                    "response" to value.optJSONObject("Ok"),"report" to true)
                 activeKey=null;awaiting=false
-                if (value.has("Ok")) {
-                    // A status query must never discard a valid model response.
-                    runCatching { command("Execution").optJSONObject("value") }.getOrNull()
-                        ?.takeUnless { it.isNull("actual") }?.let { LastPredictionDevice.record(config.getJSONObject("model"), it) }
+                val error = value.opt("Err") as? String
+                val outcome = when {
+                    applied == "Stale" -> "输入位置已改变，本次预测已取消"
+                    applied == "Timeout" || error == "Timeout" -> timeout
+                    applied == "Published" -> "已显示预测候选"
+                    error == "LowConfidence" -> "置信度不足，已跳过本次预测"
+                    error == null || error == "Empty" -> "模型未给出可显示的词"
+                    else -> "预测未完成（$error）"
                 }
+                val execution = runCatching { command("Execution").optJSONObject("value") }.getOrNull()
+                // Loading a backend does not prove that the DSP ran this request.
+                val evidence = if (value.has("Ok")) execution else execution?.let { JSONObject().put("reason", it.opt("reason")) }
+                LastPredictionDevice.record(model, outcome, evidence)
                 changed()
             } else {main.removeCallbacks(poll);main.postDelayed(poll,16)}
-        } catch (_:RuntimeException) {fallback();changed()}
+        } catch (_:RuntimeException) {
+            fallback()
+            LastPredictionDevice.record(model, "模型请求失败，已跳过本次预测")
+            changed()
+        }
     }
     fun close() {pause();if(configured)runCatching { command("Close") };configured=false;currentSession=null}
 }

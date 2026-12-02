@@ -329,9 +329,13 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun change(section: String, key: String, value: Any) {
+        changeSettings(section, key to value)
+    }
+
+    fun changeSettings(section: String, vararg fields: Pair<String, Any>) {
         val copy = JSONObject(config?.toString() ?: return)
         val target = copy.optJSONObject(section) ?: JSONObject().also { copy.put(section, it) }
-        target.put(key, value)
+        fields.forEach { (key, value) -> target.put(key, value) }
         config = copy; dirty = true
         shortcutError = null
         persistDraft()

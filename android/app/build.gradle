@@ -50,7 +50,7 @@ cargo {
     module = '../native'
     targetDirectory = '../../target'
     libname = 'mywubi_android'
-    targets = ['arm64', 'x86_64']
+    targets = providers.gradleProperty('arm64Only').getOrElse('false').toBoolean() ? ['arm64'] : ['arm64', 'x86_64']
     apiLevel = 26
     profile = 'release'
     extraCargoBuildArguments = ['--locked']
@@ -120,3 +120,4 @@ dependencies {
     androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
     testImplementation 'junit:junit:4.13.2'
 }
+if (modelBackends) apply from: rootProject.file('hexagon/build.gradle')

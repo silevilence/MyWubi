@@ -178,6 +178,37 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_probeOnnx(
 #[cfg(target_os = "android")]
 mod nnapi;
 
+#[no_mangle]
+pub extern "system" fn Java_org_mywubi_NativeBridge_configureHexagon(
+    mut env: JNIEnv,
+    _: JClass,
+    lib: JString,
+    dsp: JString,
+    identity: JString,
+) {
+    #[cfg(all(target_os = "android", target_arch = "aarch64", feature = "llama"))]
+    if let (Ok(lib), Ok(dsp), Ok(identity)) = (
+        env.get_string(&lib),
+        env.get_string(&dsp),
+        env.get_string(&identity),
+    ) {
+        model_input::hexagon::configure(lib.into(), dsp.into(), identity.into());
+    }
+    #[cfg(not(all(target_os = "android", target_arch = "aarch64", feature = "llama")))]
+    let _ = (&mut env, lib, dsp, identity);
+}
+
+#[cfg(all(target_os = "android", target_arch = "aarch64", feature = "llama"))]
+#[no_mangle]
+/// # Safety
+/// Called only by the pinned APK helper with a live ggml registry and profiling counter.
+pub unsafe extern "C" fn mywubi_hexagon_worker(
+    reg: *mut std::ffi::c_void,
+    count: extern "C" fn() -> u64,
+) -> i32 {
+    i32::from(unsafe { model_input::hexagon::serve(reg, count) }.is_err())
+}
+
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_org_mywubi_NativeBridge_nnapiDevices(

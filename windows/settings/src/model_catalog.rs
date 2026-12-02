@@ -321,7 +321,9 @@ impl ModelCatalog {
                 ui.add_enabled(config.prediction.loading == core_engine::config::ModelLoading::OnDemand, eframe::egui::Slider::new(&mut config.prediction.idle_seconds,10..=600).text("空闲卸载（秒）"));
                 use core_engine::config::ModelDevice;
                 eframe::egui::ComboBox::from_id_source("model-device")
-                    .selected_text(format!("{:?}", config.prediction.device))
+                    .selected_text(if config.prediction.device == ModelDevice::Hexagon {
+                        "骁龙 Hexagon（Windows 使用 CPU）".into()
+                    } else { format!("{:?}", config.prediction.device) })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut config.prediction.device, ModelDevice::Cpu, "CPU");
                         ui.selectable_value(&mut config.prediction.device, ModelDevice::Auto, "自动（无收益证据时使用 CPU）");

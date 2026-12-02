@@ -65,6 +65,7 @@ pub enum ModelDevice {
     #[default]
     Cpu,
     Auto,
+    Hexagon,
     Vulkan,
     Cuda,
 }

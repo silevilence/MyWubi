@@ -43,6 +43,7 @@ internal object OnnxRuntime {
     fun refresh(context: Context) {
         val app = context.applicationContext
         worker.execute {
+            runCatching { Hexagon.configure(app) }
             current.value = runCatching { activate(app) }.getOrDefault(State.Failed)
         }
     }

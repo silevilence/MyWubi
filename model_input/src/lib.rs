@@ -10,6 +10,12 @@ pub mod download;
 pub mod download_manager;
 pub mod evaluation;
 pub mod generation;
+#[cfg(all(
+    target_os = "android",
+    target_arch = "aarch64",
+    feature = "llama-cpp-2"
+))]
+pub mod hexagon;
 #[cfg(feature = "llama-cpp-2")]
 pub mod llama;
 #[cfg(feature = "ort")]

@@ -158,19 +158,25 @@ pub(crate) struct Decision {
 }
 
 pub(crate) struct Lease {
-    file: PathBuf,
-    decision: Decision,
+    automatic: Option<(PathBuf, Decision)>,
     pub timeouts: u8,
 }
 
 impl Lease {
     pub fn cpu_time(&self) -> Duration {
-        Duration::from_micros(self.decision.cpu_budget_us.unwrap_or_default())
+        Duration::from_micros(
+            self.automatic
+                .as_ref()
+                .and_then(|(_, d)| d.cpu_budget_us)
+                .unwrap_or_default(),
+        )
     }
     pub fn suspend(&mut self, reason: &str) {
-        self.decision.cpu_budget_us = None;
-        self.decision.reason = reason.into();
-        let _ = write_decision(&self.file, &self.decision);
+        if let Some((file, decision)) = &mut self.automatic {
+            decision.cpu_budget_us = None;
+            decision.reason = reason.into();
+            let _ = write_decision(file, decision);
+        }
     }
 }
 
@@ -183,8 +189,18 @@ fn decision_file(p: &ValidatedPackage) -> PathBuf {
 
 fn signature(p: &ValidatedPackage, threads: u8, wait_ms: u16, limit: u8) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let input =
-        serde_json::to_vec(&(PLATFORM.get()?, &p.manifest, threads, wait_ms, limit)).ok()?;
+    let platform = PLATFORM.get().map(String::as_str);
+    #[cfg(all(
+        target_os = "android",
+        target_arch = "aarch64",
+        feature = "llama-cpp-2"
+    ))]
+    let platform = if p.manifest.backend == package::Backend::LlamaCpp {
+        crate::hexagon::identity()
+    } else {
+        platform
+    };
+    let input = serde_json::to_vec(&(platform?, &p.manifest, threads, wait_ms, limit)).ok()?;
     Some(format!("{:x}", Sha256::digest(input)))
 }
 
@@ -202,10 +218,25 @@ pub(crate) fn approved(
     p: &ValidatedPackage,
     c: &core_engine::config::PredictionConfig,
 ) -> Result<Lease, String> {
-    if p.manifest.backend == package::Backend::LlamaCpp {
-        return Err("GGUF_CPU_ONLY".into());
+    let manual = c.device == core_engine::config::ModelDevice::Hexagon;
+    if manual && p.manifest.backend != package::Backend::LlamaCpp {
+        return Err("HEXAGON_REQUIRES_GGUF".into());
     }
-    if p.manifest
+    if p.manifest.backend == package::Backend::LlamaCpp {
+        if p.manifest.android_execution.is_some() {
+            return Err("PACKAGE_CPU_ONLY".into());
+        }
+        if !hexagon_ready() {
+            return Err("GGUF_CPU_ONLY".into());
+        }
+        if manual {
+            return Ok(Lease {
+                automatic: None,
+                timeouts: 0,
+            });
+        }
+    } else if p
+        .manifest
         .android_execution
         .as_ref()
         .is_none_or(|e| e.provider != "nnapi")
@@ -224,14 +255,13 @@ pub(crate) fn approved(
         return Err(decision.reason);
     }
     Ok(Lease {
-        file: path,
-        decision,
+        automatic: Some((path, decision)),
         timeouts: 0,
     })
 }
 
 fn qualifies(cpu: &Samples, accelerated: &Samples, actual: &Value) -> bool {
-    if actual != "NPU"
+    if !(actual == "NPU" || actual == HEXAGON_EXECUTION)
         || cpu.words != accelerated.words
         || cpu.words.iter().any(Vec::is_empty)
         || cpu
@@ -250,6 +280,63 @@ fn qualifies(cpu: &Samples, accelerated: &Samples, actual: &Value) -> bool {
         && trial.len() == 6
         && (trial[2] + trial[3]) * 100 < (baseline[2] + baseline[3]) * 85
         && trial[5] * 100 < baseline[5] * 85
+}
+
+pub(crate) const HEXAGON_EXECUTION: &str = "CPU + Hexagon NPU";
+
+fn hexagon_ready() -> bool {
+    #[cfg(all(
+        target_os = "android",
+        target_arch = "aarch64",
+        feature = "llama-cpp-2"
+    ))]
+    return crate::hexagon::identity().is_some();
+    #[cfg(not(all(
+        target_os = "android",
+        target_arch = "aarch64",
+        feature = "llama-cpp-2"
+    )))]
+    false
+}
+
+pub(crate) fn accelerated_model(
+    package: &ValidatedPackage,
+    threads: u8,
+) -> Result<Box<dyn ModelBackend>, String> {
+    #[cfg(all(
+        target_os = "android",
+        target_arch = "aarch64",
+        feature = "llama-cpp-2"
+    ))]
+    if package.manifest.backend == package::Backend::LlamaCpp {
+        return Ok(Box::new(crate::hexagon::Worker::load(package, threads)?));
+    }
+    scorer(package, threads, None)
+        .and_then(|model| package::gate(package, Box::new(model)))
+        .map_err(|error| format!("NNAPI_LOAD: {error}"))
+}
+
+fn trial_samples(package: &ValidatedPackage, r: &Request) -> Result<(Value, Samples), String> {
+    #[cfg(all(
+        target_os = "android",
+        target_arch = "aarch64",
+        feature = "llama-cpp-2"
+    ))]
+    if package.manifest.backend == package::Backend::LlamaCpp {
+        let start = Instant::now();
+        let worker = crate::hexagon::Worker::load(package, r.threads)?;
+        let batches = worker.batches.clone();
+        let samples = measure(Box::new(worker), start.elapsed().as_micros(), r);
+        let count = batches.load(std::sync::atomic::Ordering::Relaxed);
+        if count == 0 {
+            return Err("HEXAGON_UNCONFIRMED".into());
+        }
+        return Ok((
+            json!({"actual":HEXAGON_EXECUTION,"node_events":{"Hexagon DSP batches":count}}),
+            samples,
+        ));
+    }
+    attributed(package, r)
 }
 
 fn run(r: &Request) -> Result<Value, String> {
@@ -272,7 +359,11 @@ fn run(r: &Request) -> Result<Value, String> {
         package::load_with_threads(&package, r.threads).map_err(|e| format!("CPU_LOAD: {e}"))?;
     let cpu = measure(cpu, start.elapsed().as_micros(), r);
     let reason = if package.manifest.backend == package::Backend::LlamaCpp {
-        Some("GGUF_CPU_ONLY")
+        if package.manifest.android_execution.is_some() {
+            Some("PACKAGE_CPU_ONLY")
+        } else {
+            (!hexagon_ready()).then_some("GGUF_CPU_ONLY")
+        }
     } else if package
         .manifest
         .android_execution
@@ -295,7 +386,7 @@ fn run(r: &Request) -> Result<Value, String> {
     let mut report = json!({"cpu":cpu,"task":if package.manifest.capabilities.proposes_words {"generation"} else {"scoring"},
         "backend":package.manifest.backend,"actual":actual,"reason":reason});
     if reason.is_none() {
-        match attributed(&package, r) {
+        match trial_samples(&package, r) {
             Ok((allocation, samples)) => {
                 report["actual"] = allocation["actual"].clone();
                 report["node_events"] = allocation["node_events"].clone();
@@ -304,13 +395,19 @@ fn run(r: &Request) -> Result<Value, String> {
                         cpu.times_us.iter().max().map(|t| (cpu.load_us + t) as u64);
                     decision.reason = "VALIDATED".into();
                 } else {
-                    report["reason"] = json!(if allocation["actual"] == "NPU" {
+                    report["reason"] = json!(if allocation["actual"] == "NPU"
+                        || allocation["actual"] == HEXAGON_EXECUTION
+                    {
                         "BENCHMARK_GATE"
                     } else {
                         "PLACEMENT_GATE"
                     });
                 }
-                report["nnapi"] = json!(samples);
+                report[if package.manifest.backend == package::Backend::LlamaCpp {
+                    "hexagon"
+                } else {
+                    "nnapi"
+                }] = json!(samples);
             }
             Err(error) => report["reason"] = json!(error),
         }
@@ -348,12 +445,14 @@ pub(crate) mod tests {
         let cpu = samples(100);
         let mut trial = samples(70);
         assert!(qualifies(&cpu, &trial, &json!("NPU")));
+        assert!(qualifies(&cpu, &trial, &json!(HEXAGON_EXECUTION)));
         assert!(!qualifies(&cpu, &trial, &json!("CPU + NPU")));
         trial.times_us[1] = 88;
         assert!(!qualifies(&cpu, &trial, &json!("NPU")));
         trial.times_us[1] = 70;
         trial.words[2].clear();
         assert!(!qualifies(&cpu, &trial, &json!("NPU")));
+        assert!(!qualifies(&cpu, &trial, &json!(HEXAGON_EXECUTION)));
     }
 
     #[cfg(windows)]
@@ -428,12 +527,14 @@ pub(crate) mod tests {
 
     pub(crate) fn test_lease(file: PathBuf, budget: u64) -> Lease {
         Lease {
-            file,
-            decision: Decision {
-                signature: "test".into(),
-                reason: "VALIDATED".into(),
-                cpu_budget_us: Some(budget),
-            },
+            automatic: Some((
+                file,
+                Decision {
+                    signature: "test".into(),
+                    reason: "VALIDATED".into(),
+                    cpu_budget_us: Some(budget),
+                },
+            )),
             timeouts: 0,
         }
     }

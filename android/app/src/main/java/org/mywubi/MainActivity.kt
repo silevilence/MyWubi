@@ -226,7 +226,12 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
                 if (config == null) Text("正在读取设置…") else {
                     val prediction = config.optJSONObject("prediction") ?: JSONObject().put("enabled", false)
                     SettingToggle("上屏后显示字词预测（实验性）", prediction.optBoolean("enabled"), !model.busy) { model.change("prediction", "enabled", it) }
-                    Text("本地词典续接与常用搭配；点击或数字选词，空格选第一项，继续输入编码即忽略。默认关闭，编码候选顺序不变。")
+                    Text("在普通文本框用中文主码表选词上屏，稍停一下，候选栏会显示可用的续接词。空格选第一项，继续打码会收起预测。")
+                    if (prediction.optJSONObject("model") != null) {
+                        PredictionDeviceChoice(model, prediction)
+                        if (config.optJSONObject("personal")?.optBoolean("predict") == true)
+                            Text("当前优先使用个人预测。关闭个人预测后，键盘才会使用所选模型。")
+                    }
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("先用词典预测", style = MaterialTheme.typography.titleMedium)
@@ -455,13 +460,6 @@ private fun PredictionModels(model:SettingsModel, prediction:JSONObject, import:
             Text("$label：$value")
             Slider(value=value.toFloat(),onValueChange={model.change("prediction",key,it.toInt())},
                 valueRange=range.first.toFloat()..range.last.toFloat(),enabled=!model.busy && (key!="idle_seconds" || prediction.optString("loading")!="preload_keep"))
-        }
-        val device = prediction.optString("device", "cpu")
-        val deviceChoices = listOf("自动" to "auto", "仅 CPU" to "cpu")
-        TableChoice("预测设备", deviceChoices.firstOrNull { it.second == device }?.first ?: "桌面设备（使用 CPU）",
-            deviceChoices, !model.busy) { selected ->
-            model.change("prediction", "device", selected)
-            model.change("prediction", "device_name", "")
         }
         PredictionDeviceSettings(model, prediction)
         Text("提前加载仅在输入法前台允许时生效，不能常驻后台。")
