@@ -2,6 +2,10 @@
 
 维护者可调用仓库技能 `$mywubi-release`。先从 Windows、Android 各自上次正式交付的提交起草变更说明，选定版本、源码和平台后由用户确认。标签和制品规则见[发布契约](release-contract.md)。
 
+确认源码前在仓库根运行 `python scripts/release_preflight.py --scope both`，单端发布将 `both` 换成 `windows` 或 `android`。检查依次执行，首个失败项返回非零退出码。修复后再确认发布提交。Windows 范围在 Windows 主机执行，复用本地 Cargo 缓存。
+
+确认后更新版本与 CHANGELOG。Windows 正式打包传 `-ReleaseTag <标签> -ReleaseScope windows`；双端改用 `-ReleaseScope both -PreviousAndroidCode <上次正式升级号>`。打包脚本会在编译组件前校验版本、说明并复查格式和 Clippy。仅发布 Android 时执行 `python scripts/release_preflight.py --scope android --tag <标签> --previous-android-code <上次正式升级号>`。上次升级号取自最近正式 Android 版本的 `android-update.json`。
+
 在默认分支部署手动工作流后，推送已确认提交和对应的全局标签。由代理通过 `gh workflow run release.yml --ref <默认分支> -f tag=<标签> -f scope=<windows|android|both> -f request_id=<UUID>` 发起构建。工作流将标签、范围和运行 ID 写入草稿，只构建选中的平台。全部选中任务成功且资产齐全时公开。通过该 UUID 定位准确运行，暂时失败时重跑原运行的失败任务。
 
 首个双端过渡版 [V0.13.0](https://github.com/silevilence/MyWubi/releases/tag/V0.13.0) 包含两端的新版更新检查器。旧 Android 客户端只检查仓库 Latest，旧 Windows 客户端只搜索最近十条。如果提示已是最新版或找不到更新，可按下面步骤手动升级。

@@ -18,7 +18,9 @@ param(
     [string]$ReleaseTag,
     [string]$EngineSigningKey = $env:MYWUBI_ENGINE_SIGNING_KEY,
     [string]$OutputDirectory,
-    [string]$OnnxRuntime = $env:MYWUBI_ORT_DYLIB
+    [string]$OnnxRuntime = $env:MYWUBI_ORT_DYLIB,
+    [ValidateSet('windows', 'both')][string]$ReleaseScope = 'windows',
+    [int]$PreviousAndroidCode
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,6 +48,16 @@ if (-not $Version) {
 Write-Host "=== MyWubi Velopack 打包 (v$Version) ===" -ForegroundColor Cyan
 if (Test-Path -LiteralPath (Join-Path $releasesDir "MyWubi-$Version-full.nupkg")) {
     throw 'This output directory already contains this release version. Use a new -OutputDirectory to keep the existing artifacts and avoid mixing builds.'
+}
+
+if ($ReleaseTag) {
+    if ($ReleaseTag -ine "V$Version") { throw "发布标签 $ReleaseTag 与打包版本 $Version 不匹配。" }
+    $preflightArgs = @('--scope', $ReleaseScope, '--tag', $ReleaseTag)
+    if ($PSBoundParameters.ContainsKey('PreviousAndroidCode')) {
+        $preflightArgs += @('--previous-android-code', $PreviousAndroidCode)
+    }
+    & python (Join-Path $repoRoot 'scripts/release_preflight.py') @preflightArgs
+    if ($LASTEXITCODE -ne 0) { throw '发布预检失败。修复并通过检查后再打包。' }
 }
 
 # ── 2. 校验 vpk 工具链 ─────────────────────────────────────

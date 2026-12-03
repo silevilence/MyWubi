@@ -5,6 +5,10 @@ description: 为 MyWubi 准备 Windows、Android 或双端正式版本，按平�
 
 # MyWubi 正式发布
 
+**确认源码前，由代理在本地完成发布预检。** 查明范围后运行 `python scripts/release_preflight.py --scope <windows|android|both>`。它先检查编译工具链、格式和严格 Clippy，再运行发布脚本测试与所选平台的 Rust 测试。遇到告警先修复、复测，把通过检查的源码提交写入确认消息。使用上次正式交付的元数据核对拟用标签和 Android 升级号。涉及 Kotlin、Gradle 或 Android 资源改动时，复用本地 SDK、Gradle 和原生库缓存验证对应的 `:app:testReleaseUnitTest` 与 `:app:lintRelease`。演练使用本地样例。
+
+**版本定稿后，先校验再打包。** Windows 通过 `build.ps1 -ReleaseTag <标签> -ReleaseScope <windows|both>` 进入正式构建，双端发布时传 `-PreviousAndroidCode <上次正式升级号>`。复用已有组件时传 `-ComponentCatalog`，新建正式组件时传 `-WithVulkan` 和本地 ONNX Runtime。仅发布 Android 时运行 `python scripts/release_preflight.py --scope android --tag <标签> --previous-android-code <上次正式升级号>`。检查失败即停止打包。如果修复涉及源码，结束旧候选的构建，核对新源码后再生成正式组件和安装包。共用 Cargo 构建目录的步骤顺序执行。
+
 Windows 使用本机 DPAPI 发布密钥时，从已验收的产物目录运行 `python scripts/windows_candidate.py fingerprint <目录> <标签>`。在下述获批的 dispatch 中传入 `windows_candidate_sha256`。元数据任务建好本次运行的草稿后，将该目录的 Setup、Portable、nupkg、组件压缩包、`components.json` 和 `releases.win.json` 原样上传到同一草稿。Windows 任务核对整组摘要并沿用这些文件。私钥保存在签名机器上。
 
 1. 读取默认分支和所有正式 Release 元数据。用 `gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100'` 或等效连接器获取全部页。用 `scripts/release_contract.py` 的 baselines 找出两端最近交付标签，解析为实际 Git 提交。旧格式按已有资产识别。列出本地领先的提交，分别检查两条基线到目标源码的 diff、依赖、资源和构建产物。共享代码变更要追踪两端实际调用，历史单端积压的改动应计入对应平台。
