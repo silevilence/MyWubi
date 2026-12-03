@@ -5,6 +5,11 @@ use std::{collections::BTreeMap, path::Path};
 pub fn run(path: &Path, word: String) -> eframe::Result<()> {
     let path = path.to_owned();
     let opts = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            supported_backends: wgpu::Backends::DX12,
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([490.0, 450.0])
             .with_active(true),
@@ -23,6 +28,7 @@ pub fn run(path: &Path, word: String) -> eframe::Result<()> {
                 choices: Default::default(),
                 recommendation: None,
                 error: String::new(),
+                pending: None,
             })
         }),
     )
@@ -36,6 +42,38 @@ struct Panel {
     choices: BTreeMap<usize, String>,
     recommendation: Option<String>,
     error: String,
+    pending: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+}
+
+#[cfg(windows)]
+fn wait_for_candidates(code: &str, word: &str) -> std::io::Result<()> {
+    use model_ipc::session_pipe::Endpoint;
+    use std::{
+        io,
+        time::{Duration, Instant},
+    };
+    let endpoint = Endpoint::new(&std::env::current_exe()?)?;
+    let channel = match endpoint.connect() {
+        Ok(channel) => channel,
+        // A newly launched engine reads the saved word during initialization.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let deadline = Instant::now() + Duration::from_secs(12);
+    channel.receive(deadline)?;
+    let request =
+        serde_json::to_vec(&serde_json::json!({"Command":{"WordAvailable":[code,word]}}))?;
+    loop {
+        channel.send(&request, deadline)?;
+        let reply: serde_json::Value = serde_json::from_slice(&channel.receive(deadline)?)?;
+        if reply["Done"]["handled"].as_bool() == Some(true) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
 }
 
 impl eframe::App for Panel {
@@ -46,6 +84,21 @@ impl eframe::App for Panel {
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("快速造词");
+            if let Some(pending) = &self.pending {
+                match pending.try_recv() {
+                    Ok(Ok(())) => {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        return;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        ui.label("已保存，正在更新候选…");
+                        return;
+                    }
+                    Ok(Err(error)) => self.error = format!("已保存，候选尚未更新，可重试。{error}"),
+                    Err(_) => self.error = "候选更新中断，可重试".into(),
+                }
+                self.pending = None;
+            }
             let book = match &self.book {
                 Ok(book) => book,
                 Err(error) => {
@@ -107,14 +160,35 @@ impl eframe::App for Panel {
             });
             if save {
                 match book.save(&self.code, &self.word, !book.enabled) {
-                    Ok(()) => ctx.send_viewport_cmd(ViewportCommand::Close),
-                    Err(error) => self.error = error,
+                    Ok(()) => {
+                        #[cfg(windows)]
+                        {
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            self.pending = Some(rx);
+                            let code = self.code.trim().to_owned();
+                            let word = self.word.trim().to_owned();
+                            let ctx = ctx.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(
+                                    wait_for_candidates(&code, &word).map_err(|e| e.to_string()),
+                                );
+                                ctx.request_repaint();
+                            });
+                        }
+                        #[cfg(not(windows))]
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    Err(error) => {
+                        self.error = error;
+                        code.request_focus();
+                    }
                 }
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 crate::phrase_ui::show_preview(ui, &preview, &mut self.choices)
             });
             // The composing panel owns literal code keystrokes while its code field has focus.
+            #[cfg(windows)]
             use windows::{
                 core::w,
                 Win32::{
@@ -125,6 +199,7 @@ impl eframe::App for Panel {
                     },
                 },
             };
+            #[cfg(windows)]
             unsafe {
                 let hwnd = GetActiveWindow();
                 if !hwnd.is_invalid() {
@@ -132,7 +207,7 @@ impl eframe::App for Panel {
                         let _ = SetPropW(
                             hwnd,
                             w!("MyWubi.LiteralPhraseCode"),
-                            Some(HANDLE(1usize as *mut _)),
+                            Some(HANDLE(std::ptr::dangling_mut())),
                         );
                     } else {
                         let _ = RemovePropW(hwnd, w!("MyWubi.LiteralPhraseCode"));

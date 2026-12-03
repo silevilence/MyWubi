@@ -775,6 +775,9 @@ impl TextService {
     fn quick_word_key(&self, vk: usize) -> bool {
         use core_engine::config::QuickWordKey;
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        if vk != 0x57 && vk != VK_F12.0 as usize {
+            return false;
+        }
         let expected = match self.config_snapshot().hotkey.quick_word {
             QuickWordKey::CtrlShiftW => 0x57,
             QuickWordKey::CtrlShiftF12 => VK_F12.0 as usize,
@@ -808,6 +811,9 @@ impl TextService {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| windows::core::Error::from(E_FAIL))?;
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
+        }
         if let Some(mut pipe) = child.stdin.take() {
             pipe.write_all(word.as_bytes())
                 .map_err(|_| windows::core::Error::from(E_FAIL))?;
@@ -1727,8 +1733,24 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 }
                 .is_ok()
                 {
-                    self.lifecycle
-                        .record(Registration::PreservedKey(preserved_key));
+                    self.lifecycle.record(Registration::PreservedKey(
+                        GUID_PRESERVED_SHIFT,
+                        preserved_key,
+                    ));
+                }
+                use windows::Win32::UI::TextServices::{TF_MOD_CONTROL, TF_MOD_SHIFT};
+                for (vkey, guid) in [
+                    (0x57, crate::guids::GUID_WORD_W),
+                    (0x7b, crate::guids::GUID_WORD_F12),
+                ] {
+                    let key = TF_PRESERVEDKEY {
+                        uVKey: vkey,
+                        uModifiers: TF_MOD_CONTROL | TF_MOD_SHIFT,
+                    };
+                    let name: Vec<u16> = "快速造词".encode_utf16().collect();
+                    if unsafe { kmgr.PreserveKey(saved_tid, &guid, &key, &name) }.is_ok() {
+                        self.lifecycle.record(Registration::PreservedKey(guid, key));
+                    }
                 }
             }
         }
@@ -2143,6 +2165,18 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
     fn OnPreservedKey(&self, _pic: Ref<'_, ITfContext>, rguid: *const GUID) -> Result<BOOL> {
         let guid = unsafe { &*rguid };
+        if *guid == crate::guids::GUID_WORD_W || *guid == crate::guids::GUID_WORD_F12 {
+            use core_engine::config::QuickWordKey;
+            let configured = self.config_snapshot().hotkey.quick_word;
+            let enabled = matches!(configured, QuickWordKey::CtrlShiftW)
+                && *guid == crate::guids::GUID_WORD_W
+                || matches!(configured, QuickWordKey::CtrlShiftF12)
+                    && *guid == crate::guids::GUID_WORD_F12;
+            if enabled {
+                self.open_quick_word(_pic.as_ref())?;
+            }
+            return Ok(BOOL::from(enabled));
+        }
         if *guid == GUID_PRESERVED_SHIFT {
             let cfg = self.config_snapshot();
             if cfg.basic.switch_key != SwitchKey::Shift

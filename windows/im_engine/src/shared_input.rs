@@ -36,6 +36,7 @@ pub(super) enum Command {
     LoseFocus,
     Terminate,
     Reload,
+    WordAvailable(String, String),
 }
 #[derive(Serialize, Deserialize)]
 enum Request {
@@ -114,6 +115,13 @@ impl Command {
             Self::LoseFocus => input.lose_focus(edit),
             Self::Terminate => input.terminated(),
             Self::Reload => input.reload(runtime, edit),
+            Self::WordAvailable(code, word) => {
+                return runtime
+                    .dict
+                    .exact(&code)
+                    .iter()
+                    .any(|entry| entry.word == word);
+            }
         }
         true
     }

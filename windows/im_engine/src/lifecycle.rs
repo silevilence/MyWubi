@@ -1,5 +1,5 @@
 //! 注册关系的所有权与失败重试；COM 调用始终在状态锁之外执行。
-use crate::guids::GUID_PRESERVED_SHIFT;
+
 use parking_lot::Mutex;
 use windows::core::{IUnknown, Interface, Result};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -14,7 +14,7 @@ pub(crate) enum Registration<C> {
     TextEdit(C, u32),
     Compartment(u32),
     LanguageBar,
-    PreservedKey(TF_PRESERVEDKEY),
+    PreservedKey(windows::core::GUID, TF_PRESERVEDKEY),
 }
 
 impl<C> Registration<C> {
@@ -275,9 +275,8 @@ pub(crate) fn remove_registration(
                 unsafe { CoCreateInstance(&CLSID_TF_LangBarItemMgr, None, CLSCTX_INPROC_SERVER) }?;
             unsafe { manager.RemoveItem(&owner.cast::<ITfLangBarItem>()?) }
         }
-        Registration::PreservedKey(key) => unsafe {
-            tm.cast::<ITfKeystrokeMgr>()?
-                .UnpreserveKey(&GUID_PRESERVED_SHIFT, key)
+        Registration::PreservedKey(guid, key) => unsafe {
+            tm.cast::<ITfKeystrokeMgr>()?.UnpreserveKey(guid, key)
         },
     };
     if let Err(error) = &result {

@@ -41,7 +41,10 @@ fn main() {
         if let Some(path) = std::env::args_os().nth(2) {
             let mut word = String::new();
             if std::io::stdin().read_to_string(&mut word).is_ok() {
-                let _ = settings::quick_word::run(std::path::Path::new(&path), word);
+                if let Err(error) = settings::quick_word::run(std::path::Path::new(&path), word) {
+                    let _ = log_mod::init();
+                    log::error!("快速造词窗口启动失败：{error}");
+                }
             }
         }
         return;
