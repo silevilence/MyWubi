@@ -261,10 +261,7 @@ impl Channel {
                 }
                 Err(e)
                     if e.raw_os_error() == Some(ERROR_NO_DATA.0 as i32)
-                        || e.kind() == io::ErrorKind::WouldBlock =>
-                {
-                    ()
-                }
+                        || e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e),
             }
             if spins < 64 {

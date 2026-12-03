@@ -31,6 +31,7 @@ struct Change {
 }
 #[derive(Default)]
 struct Plan {
+    table_paths: BTreeMap<String, PathBuf>,
     changes: Vec<Change>,
     lines: Vec<String>,
     conflicts: Vec<Value>,
@@ -174,39 +175,6 @@ fn safe_name(name: &str, ext: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn staging_disk_full_and_interrupted_publication_preserve_original_files() {
-        for (phase, kind) in [
-            ("stage", std::io::ErrorKind::StorageFull),
-            ("publish", std::io::ErrorKind::PermissionDenied),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let old = root.path().join("user.dict");
-            let new = root.path().join("new.dict");
-            let config = root.path().join("config.toml");
-            fs::write(&old, b"words").unwrap();
-            fs::write(&config, b"config").unwrap();
-            let mut plan = Plan::default();
-            plan.put(&old, b"updated words".to_vec()).unwrap();
-            plan.put(&new, b"new table".to_vec()).unwrap();
-            plan.put(&config, b"updated config".to_vec()).unwrap();
-            assert!(plan
-                .publish(|step, i| if step == phase && i == 2 {
-                    Err(kind.into())
-                } else {
-                    Ok(())
-                })
-                .is_err());
-            assert_eq!(fs::read(old).unwrap(), b"words");
-            assert_eq!(fs::read(config).unwrap(), b"config");
-            assert!(!new.exists());
-            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
-        }
-    }
-}
 type Data = BTreeMap<String, (Item, Vec<u8>)>;
 fn table(
     id: &str,
@@ -215,10 +183,9 @@ fn table(
     dir: &Path,
     user: &Path,
     plan: &mut Plan,
-    mapped: &mut BTreeMap<String, PathBuf>,
     visiting: &mut BTreeSet<String>,
 ) -> Result<PathBuf> {
-    if let Some(target) = mapped.get(id) {
+    if let Some(target) = plan.table_paths.get(id) {
         return Ok(target.clone());
     }
     ensure!(visiting.insert(id.into()), "码表依赖循环");
@@ -239,9 +206,7 @@ fn table(
         let previous = reference.clone();
         let dep = item.references.get(role);
         let next = if let Some(dep) = dep.filter(|d| data.contains_key(*d)) {
-            Some(table(
-                dep, data, options, dir, user, plan, mapped, visiting,
-            )?)
+            Some(table(dep, data, options, dir, user, plan, visiting)?)
         } else {
             let name = reference.rsplit(['/', '\\']).next().unwrap_or("");
             if safe_name(name, "dict").is_ok()
@@ -316,7 +281,7 @@ fn table(
         ));
     }
     plan.put(&target, bytes)?;
-    mapped.insert(id.into(), target.clone());
+    plan.table_paths.insert(id.into(), target.clone());
     visiting.remove(id);
     Ok(target)
 }
@@ -427,7 +392,6 @@ pub(super) fn execute(
     let main = resolve_resource_path(path, &old.dictionary.system_table);
     let mut config = serde_json::to_value(&old)?;
     let mut plan = Plan::default();
-    let mut mapped = BTreeMap::new();
     let dir = root.join("tables");
     for (id, (item, _)) in &data {
         if item.kind == "table" {
@@ -438,7 +402,6 @@ pub(super) fn execute(
                 &dir,
                 &user,
                 &mut plan,
-                &mut mapped,
                 &mut BTreeSet::new(),
             )?;
         }
@@ -514,7 +477,7 @@ pub(super) fn execute(
                     let target = item
                         .references
                         .get("main")
-                        .and_then(|id| mapped.get(id))
+                        .and_then(|id| plan.table_paths.get(id))
                         .cloned()
                         .or_else(|| {
                             local.filter(|p| {
@@ -588,7 +551,7 @@ pub(super) fn execute(
         }
     }
     if let Some(id) = &options.activate {
-        let target = mapped.get(id).context("请先选中要启用的码表")?;
+        let target = plan.table_paths.get(id).context("请先选中要启用的码表")?;
         config["dictionary"]["system_table"] = json!(target.strip_prefix(root)?);
         plan.lines.push(format!("启用码表 · {}", filename(target)?));
     }
@@ -645,4 +608,38 @@ pub(super) fn execute(
     Ok(
         json!({"lines":plan.lines,"revision":token,"conflicts":plan.conflicts,"warnings":plan.warnings,"confirmation":confirmation}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn staging_disk_full_and_interrupted_publication_preserve_original_files() {
+        for (phase, kind) in [
+            ("stage", std::io::ErrorKind::StorageFull),
+            ("publish", std::io::ErrorKind::PermissionDenied),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let old = root.path().join("user.dict");
+            let new = root.path().join("new.dict");
+            let config = root.path().join("config.toml");
+            fs::write(&old, b"words").unwrap();
+            fs::write(&config, b"config").unwrap();
+            let mut plan = Plan::default();
+            plan.put(&old, b"updated words".to_vec()).unwrap();
+            plan.put(&new, b"new table".to_vec()).unwrap();
+            plan.put(&config, b"updated config".to_vec()).unwrap();
+            assert!(plan
+                .publish(|step, i| if step == phase && i == 2 {
+                    Err(kind.into())
+                } else {
+                    Ok(())
+                })
+                .is_err());
+            assert_eq!(fs::read(old).unwrap(), b"words");
+            assert_eq!(fs::read(config).unwrap(), b"config");
+            assert!(!new.exists());
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+        }
+    }
 }
