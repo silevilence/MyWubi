@@ -25,6 +25,9 @@ class TableCatalog(private val context: Context) {
             Table("内置拼音", File(root, "tables/pinyin.dict"), false),
             Table("内置英文", File(root, "tables/english.dict"), false)
         )
+        File(root, "tables").listFiles().orEmpty().filter {
+            it.isFile && it.extension == "dict" && it.name != "user.dict" && result.none { t -> t.file == it }
+        }.sortedBy { it.name }.forEach { result.add(Table(it.name, it, true)) }
         val ui = context.getSharedPreferences("android-ui", 0)
         val legacyPath = ui.getString("active_table_path", null)?.let(::resolve)
         fun legacyLabel(file: File) = if (file.canonicalFile == legacyPath)

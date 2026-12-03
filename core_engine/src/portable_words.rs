@@ -28,6 +28,53 @@ pub struct Parts {
 }
 
 impl UserDictionary {
+    /// Encode the combined parts without publishing anything to the live dictionary.
+    pub fn encode_portable(&self, parts: &Parts) -> Result<Vec<u8>, String> {
+        let mut weights = BTreeMap::new();
+        let mut contributions = crate::frequency::Contributions::new();
+        for key in &parts.words {
+            weights.insert(key.clone(), 0_i64);
+        }
+        for (code, words) in &parts.manual {
+            for (word, value) in words {
+                weights.insert((code.clone(), word.clone()), value.adjustment);
+                let row = contributions
+                    .entry(code.clone())
+                    .or_default()
+                    .entry(word.clone())
+                    .or_default();
+                row.manual = value.preference;
+                row.move_points = value.move_points;
+                row.move_microvotes = value.move_microvotes;
+            }
+        }
+        for (code, words) in &parts.learned {
+            for (word, value) in words {
+                let weight = weights.entry((code.clone(), word.clone())).or_default();
+                *weight = weight.checked_add(value.points).ok_or("词频超出范围")?;
+                let row = contributions
+                    .entry(code.clone())
+                    .or_default()
+                    .entry(word.clone())
+                    .or_default();
+                row.learned_points = value.points;
+                row.learned_votes = value.votes;
+            }
+        }
+        let entries = weights
+            .into_iter()
+            .map(|((code, word), weight)| crate::Entry { code, word, weight })
+            .collect::<Vec<_>>();
+        crate::user_dictionary::encode_entries(
+            &entries,
+            true,
+            &self.order,
+            &parts.consumed,
+            &contributions,
+        )
+        .map_err(|e| e.to_string())
+    }
+
     pub fn portable_parts(&self, system: &Dictionary) -> Result<Parts, String> {
         let mut result = Parts {
             consumed: self.learned.clone(),

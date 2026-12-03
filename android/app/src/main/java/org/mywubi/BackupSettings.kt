@@ -20,7 +20,31 @@ class BackupSession(private val app: Application, private val model: SettingsMod
     var items by mutableStateOf(emptyList<JSONObject>()); private set
     var selected by mutableStateOf(emptySet<String>()); private set
     var source by mutableStateOf<File?>(null); private set
+    var activate by mutableStateOf<String?>(null); private set
+    var replace by mutableStateOf(emptySet<String>()); private set
+    var preview by mutableStateOf<JSONObject?>(null); private set
+    fun cancel() { preview = null }
+    fun activateTable(id: String) { activate = if (activate == id) null else id; cancel() }
+    fun replaceTable(id: String) { replace = if (id in replace) replace - id else replace + id; cancel() }
+    fun restore(apply: Boolean) = model.work {
+        val options = JSONObject().put("selected", JSONArray(selected.toList()))
+            .put("replace_tables", JSONArray(replace.toList())).put("activate", activate)
+        val request = JSONObject().put("action", "Restore").put("file", checkNotNull(source).path).put("options", options)
+        if (apply) request.put("revision", checkNotNull(preview).getString("revision"))
+        val result = call(request)
+        if (apply) EngineUpdates.request(app)
+        val publish: () -> Unit = {
+            if (apply) {
+                preview = null
+                model.afterRestore(result.lines())
+            } else preview = result
+        }
+        publish
+    }
     fun toggle(id: String) {
+        cancel()
+        if (id == activate) activate = null
+        replace = replace - id
         selected = if (id in selected) selected - id else selected + id
     }
 
@@ -49,6 +73,7 @@ class BackupSession(private val app: Application, private val model: SettingsMod
                 source = file
                 items = (0 until rows.length()).map(rows::getJSONObject)
                 selected = emptySet()
+                activate = null; replace = emptySet(); cancel()
                 model.backupMessage("")
             }
             publish
@@ -68,6 +93,8 @@ class BackupSession(private val app: Application, private val model: SettingsMod
     fun close() { source?.delete() }
 }
 
+private fun JSONObject.lines(): String = getJSONArray("lines").let { a -> (0 until a.length()).joinToString("\n") { a.getString(it) } }
+
 @Composable
 fun BackupSettings(model: SettingsModel) {
     val session = model.backup
@@ -83,6 +110,10 @@ fun BackupSettings(model: SettingsModel) {
             Checkbox(selected, onCheckedChange = null)
             Text("${item.getString("label")}（${item.getInt("count")} 项，${item.getLong("bytes")} 字节） · ${item.getString("platform")}")
         }
+        if (session.source != null && selected && item.getString("kind") == "table") {
+            SettingToggle("导入后启用这张码表", session.activate == id, !model.busy) { session.activateTable(id) }
+            SettingToggle("允许替换同名码表（默认另存）", id in session.replace, !model.busy) { session.replaceTable(id) }
+        }
     }
     if (session.items.isNotEmpty()) {
         val bytes = session.items.filter { it.getString("id") in session.selected }.sumOf { it.getLong("bytes") }
@@ -92,6 +123,14 @@ fun BackupSettings(model: SettingsModel) {
             Button(onClick = { save.launch("MyWubi.mwb") }, enabled = enabled) { Text("导出已保存版本") }
             if (model.dirty) OutlinedButton(onClick = { model.saveThen { save.launch("MyWubi.mwb") } },
                 enabled = enabled && model.pack == null) { Text("先保存再导出") }
+        } else {
+            Button(onClick = { session.restore(false) }, enabled = enabled) { Text("预览恢复") }
+            session.preview?.let { result ->
+                Text(result.lines())
+                if (model.dirty) Text("请先保存设置草稿，再应用恢复。")
+                Button(onClick = { session.restore(true) }, enabled = enabled && !model.dirty) { Text("确认恢复所选项目") }
+                OutlinedButton(onClick = session::cancel, enabled = !model.busy) { Text("取消") }
+            }
         }
     }
 }

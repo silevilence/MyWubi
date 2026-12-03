@@ -16,11 +16,19 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+mod restore;
+pub use restore::Options;
+
 const LIMIT: u64 = 512 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action")]
 pub enum Request {
     List,
+    Restore {
+        file: PathBuf,
+        options: Options,
+        revision: Option<String>,
+    },
     Export {
         file: PathBuf,
         selected: BTreeSet<String>,
@@ -276,6 +284,8 @@ fn catalog(path: &Path) -> Result<Catalog> {
         )?;
         if key == "dictionary" {
             item.references.insert("main".into(), table_id(&main));
+            item.references
+                .insert("main_hash".into(), digest(&fs::read(&main)?));
         }
     }
     for kind in ExpressionKind::ALL {
@@ -398,6 +408,11 @@ fn open(file: &Path) -> Result<(ZipArchive<fs::File>, Vec<Item>)> {
 }
 pub fn execute(path: &Path, request: Request) -> Result<Value> {
     let items = match request {
+        Request::Restore {
+            file,
+            options,
+            revision,
+        } => return restore::execute(path, &file, &options, revision.as_deref()),
         Request::List => catalog(path)?.0.into_iter().map(|(item, _)| item).collect(),
         Request::Export { file, selected } => export(path, &file, &selected)?,
         Request::Inspect { file } => open(&file)?.1,

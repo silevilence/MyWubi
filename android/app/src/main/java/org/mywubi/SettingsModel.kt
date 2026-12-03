@@ -295,7 +295,13 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun reload(discard: Boolean = false) = work {
+    internal fun afterRestore(summary: String) {
+        main.post { if (!closed) loadSettings(false, "恢复完成\n$summary") }
+    }
+
+    fun reload(discard: Boolean = false) = loadSettings(discard, null)
+
+    private fun loadSettings(discard: Boolean, resultMessage: String?) = work {
         val loaded = store.readConfig()
         val version = NativeHandle(loaded.getLong("version"))
         try {
@@ -325,6 +331,7 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
             // Large model checksums are only needed when the user opens model management.
             models = emptyList(); modelsLoaded = false
             message = if (saved != null && baseline != disk) "配置已被其他操作修改。草稿保留，请重新载入后合并。" else if (saved != null) "已恢复未保存草稿" else ""
+            if (resultMessage != null) message = resultMessage
             if (discard) draftFile.delete()
         }
         publish

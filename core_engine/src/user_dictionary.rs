@@ -562,6 +562,22 @@ fn write_entries(
         std::fs::create_dir_all(parent)
             .map_err(|error| UserDictionaryError::Io(parent.to_path_buf(), error.to_string()))?;
     }
+    let bytes = encode_entries(entries, additive, order, learned, parts)?;
+    crate::data::atomic_write(path, &bytes)
+        .map(|_| fingerprint(&bytes))
+        .map_err(|error| UserDictionaryError::Io(path.to_path_buf(), error.to_string()))
+}
+
+pub(crate) fn encode_entries(
+    entries: &[Entry],
+    additive: bool,
+    order: &BTreeMap<String, Vec<String>>,
+    learned: &BTreeMap<String, crate::frequency::Counts>,
+    parts: &crate::frequency::Contributions,
+) -> Result<Vec<u8>, UserDictionaryError> {
+    for entry in entries {
+        validate(entry)?;
+    }
     let header = if additive { HEADER } else { LEGACY_HEADER };
     let mut text = format!("{header}\n");
     if !parts.is_empty() {
@@ -585,9 +601,7 @@ fn write_entries(
             entry.code, entry.word, entry.weight
         ));
     }
-    crate::data::atomic_write(path, text.as_bytes())
-        .map(|_| fingerprint(text.as_bytes()))
-        .map_err(|error| UserDictionaryError::Io(path.to_path_buf(), error.to_string()))
+    Ok(text.into_bytes())
 }
 
 #[repr(C)]

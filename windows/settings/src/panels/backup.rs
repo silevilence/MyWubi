@@ -1,6 +1,7 @@
 use crate::state::AppState;
 use eframe::egui;
-use personal_input::backup::{self, Item, Request};
+use personal_input::backup::{self, Item, Options, Request};
+use serde_json::Value;
 use std::{collections::BTreeSet, path::PathBuf, sync::mpsc};
 
 #[derive(Default)]
@@ -10,10 +11,14 @@ pub struct BackupUi {
     source: Option<PathBuf>,
     worker: Option<mpsc::Receiver<Result<Event, String>>>,
     message: String,
+    options: Options,
+    preview: Option<Value>,
 }
 enum Event {
     List(Vec<Item>, Option<PathBuf>),
     Exported,
+    Preview(Value),
+    Applied(Value),
     Cancelled,
 }
 
@@ -47,6 +52,30 @@ impl BackupUi {
             ))
         });
     }
+    fn restore(&mut self, path: PathBuf, revision: Option<String>) {
+        let Some(file) = self.source.clone() else {
+            return;
+        };
+        self.options.selected = self.selected.clone();
+        let options = self.options.clone();
+        self.run(move || {
+            let apply = revision.is_some();
+            let result = backup::execute(
+                &path,
+                Request::Restore {
+                    file,
+                    options,
+                    revision,
+                },
+            )
+            .map_err(|e| format!("{e:#}"))?;
+            Ok(if apply {
+                Event::Applied(result)
+            } else {
+                Event::Preview(result)
+            })
+        });
+    }
     fn export(&mut self, path: PathBuf) {
         let selected = self.selected.clone();
         self.run(move || {
@@ -58,6 +87,15 @@ impl BackupUi {
             Ok(Event::Exported)
         });
     }
+}
+fn lines(value: &Value) -> String {
+    value["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 fn dialog() -> rfd::FileDialog {
     rfd::FileDialog::new().add_filter("MyWubi 备份", &["mwb"])
@@ -74,7 +112,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         panel.items = items;
                         panel.source = source;
                         panel.selected.clear();
+                        panel.options = Options::default();
+                        panel.preview = None;
                         panel.message.clear();
+                    }
+                    Ok(Event::Preview(value)) => panel.preview = Some(value),
+                    Ok(Event::Applied(value)) => {
+                        panel.preview = None;
+                        panel.message = format!("恢复完成\n{}", lines(&value));
+                        if let Err(e) = state.reload(false) {
+                            panel.message.push_str(&format!("\n{e}"));
+                        }
                     }
                     Ok(Event::Exported) => panel.message = "备份已导出".into(),
                     Ok(Event::Cancelled) => {}
@@ -114,11 +162,37 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 )
                 .changed()
             {
+                panel.preview = None;
                 if checked {
                     panel.selected.insert(item.id.clone());
                 } else {
                     panel.selected.remove(&item.id);
+                    panel.options.replace_tables.remove(&item.id);
+                    if panel.options.activate.as_ref() == Some(&item.id) {
+                        panel.options.activate = None;
+                    }
                 }
+            }
+            if checked && panel.source.is_some() && item.kind == "table" {
+                ui.indent(&item.id, |ui| {
+                    let mut enable = panel.options.activate.as_ref() == Some(&item.id);
+                    if ui.checkbox(&mut enable, "导入后启用这张码表").changed() {
+                        panel.options.activate = enable.then(|| item.id.clone());
+                        panel.preview = None;
+                    }
+                    let mut replace = panel.options.replace_tables.contains(&item.id);
+                    if ui
+                        .checkbox(&mut replace, "允许替换本机同名码表（默认另存）")
+                        .changed()
+                    {
+                        if replace {
+                            panel.options.replace_tables.insert(item.id.clone());
+                        } else {
+                            panel.options.replace_tables.remove(&item.id);
+                        }
+                        panel.preview = None;
+                    }
+                });
             }
         }
         if !panel.items.is_empty() {
@@ -145,6 +219,34 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         panel.export(state.config_path.clone());
                     }
                 });
+            } else {
+                if ui
+                    .add_enabled(!panel.selected.is_empty(), egui::Button::new("预览恢复"))
+                    .clicked()
+                {
+                    panel.restore(state.config_path.clone(), None);
+                }
+                if let Some(value) = panel.preview.clone() {
+                    ui.label(lines(&value));
+                    if state.has_unsaved_changes() {
+                        ui.label("请先保存设置草稿，再应用恢复。");
+                    }
+                    if ui
+                        .add_enabled(
+                            !state.has_unsaved_changes(),
+                            egui::Button::new("确认恢复所选项目"),
+                        )
+                        .clicked()
+                    {
+                        panel.restore(
+                            state.config_path.clone(),
+                            value["revision"].as_str().map(str::to_owned),
+                        );
+                    }
+                    if ui.button("取消").clicked() {
+                        panel.preview = None;
+                    }
+                }
             }
         }
     });
