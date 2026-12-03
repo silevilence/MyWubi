@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "core_engine"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "arc-swap",
  "base64",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "im_engine"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "arc-swap",
  "core_engine",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "model_input"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "core_engine",
  "fs2",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "model_ipc"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "sha2 0.10.9",
  "windows 0.62.2",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "mywubi_android"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "core_engine",
  "jni",
@@ -2708,7 +2708,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "personal_input"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "core_engine",
@@ -3135,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "runtime_components"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "fs2",
  "semver",
@@ -3342,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "base64",
  "core_engine",
@@ -3622,7 +3622,7 @@ dependencies = [
 
 [[package]]
 name = "text_render"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "core_engine",
  "png",
@@ -3739,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "tip_entry"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "semver",
  "tip_manager",
@@ -3750,7 +3750,7 @@ dependencies = [
 
 [[package]]
 name = "tip_manager"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "log",
  "ring",
