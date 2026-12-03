@@ -32,6 +32,14 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if crate::tray_activation::take_new_word() {
+            self.state.active_panel = Panel::Dictionary;
+            if !self.state.user_dictionary_editor.open {
+                crate::panels::dictionary::open_user_dictionary(&mut self.state);
+            }
+            self.state.user_dictionary_editor.focus_code = true;
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::S))
             && !self.close_confirm
             && !self.reload_confirm

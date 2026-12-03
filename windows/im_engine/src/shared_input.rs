@@ -15,6 +15,7 @@ pub(crate) mod client;
 pub(crate) mod server;
 #[cfg(test)]
 mod tests;
+mod tray;
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Command {

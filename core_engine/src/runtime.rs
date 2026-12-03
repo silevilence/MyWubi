@@ -48,8 +48,21 @@ impl RuntimeSnapshot {
         sm
     }
     /// Complete a staged Windows startup without reparsing the main or user table.
-    pub fn with_expression_resources(&self) -> Self {
+    pub fn with_background_resources(&self, system: &Dictionary, profile: BehaviorProfile) -> Self {
+        let temporary = TemporaryTables::load_for_profile(
+            system,
+            &self.system_table_path,
+            &self.config.hotkey,
+            profile,
+        );
+        for error in &temporary.load_errors {
+            log::warn!("[temporary] {error}");
+        }
+        if self.config.prediction.enabled || self.config.personal.predict {
+            self.dict.prediction_lexicon();
+        }
         Self {
+            temporary: Arc::new(temporary),
             expressions: Arc::new(crate::expressions::ExpressionResources::load(
                 &self.config_path,
                 &self.config.expressions,
@@ -78,7 +91,7 @@ impl RuntimeSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadPolicy {
     Startup,
-    /// Publish ordinary input while the Windows service prepares expression libraries.
+    /// Publish ordinary input before constructing temporary, expression and prediction resources.
     StartupMain,
     Reload,
 }
@@ -98,6 +111,16 @@ impl RuntimeBuilder {
         profile: BehaviorProfile,
         policy: LoadPolicy,
     ) -> Result<RuntimeSnapshot, BuildError> {
+        Self::build_with_system(config_path, config, profile, policy).map(|(snapshot, _)| snapshot)
+    }
+
+    /// Retain the original system table for building reverse lookup off the startup path.
+    pub fn build_with_system(
+        config_path: PathBuf,
+        config: Config,
+        profile: BehaviorProfile,
+        policy: LoadPolicy,
+    ) -> Result<(RuntimeSnapshot, Arc<Dictionary>), BuildError> {
         let system_table_path = crate::config_path::resolve_resource_path(
             &config_path,
             &config.dictionary.system_table,
@@ -119,12 +142,30 @@ impl RuntimeBuilder {
             message: e.to_string(),
             dependencies: dependencies.clone(),
         })?;
-        let temporary = Arc::new(TemporaryTables::load_for_profile(
-            &main,
-            &system_table_path,
-            &config.hotkey,
-            profile,
-        ));
+        let temporary = if policy == LoadPolicy::StartupMain {
+            // Watch references immediately, including files repaired during background loading.
+            let options = &main.table_config().temporary;
+            let paths = [&options.pinyin_table, &options.english_table]
+                .into_iter()
+                .filter_map(|reference| {
+                    crate::table_options::TemporaryConfig::resolve_path(
+                        &system_table_path,
+                        reference,
+                    )
+                })
+                .collect();
+            Arc::new(TemporaryTables {
+                paths,
+                ..Default::default()
+            })
+        } else {
+            Arc::new(TemporaryTables::load_for_profile(
+                &main,
+                &system_table_path,
+                &config.hotkey,
+                profile,
+            ))
+        };
         for error in &temporary.load_errors {
             log::warn!("[temporary] {error}");
         }
@@ -155,23 +196,32 @@ impl RuntimeBuilder {
             });
         }
         let dict =
-            merge_dictionary(main, &user_table_path, &config).map_err(|message| BuildError {
-                message,
-                dependencies,
+            merge_dictionary(main.clone(), &user_table_path, &config).map_err(|message| {
+                BuildError {
+                    message,
+                    dependencies,
+                }
             })?;
-        if config.prediction.enabled {
+        if policy == LoadPolicy::StartupMain
+            && (config.prediction.enabled || config.personal.predict)
+        {
+            dict.prepare_prediction_in_background();
+        } else if config.prediction.enabled {
             dict.prediction_lexicon();
         }
-        Ok(RuntimeSnapshot {
-            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
-            dict,
-            temporary,
-            expressions,
-            config,
-            config_path,
-            system_table_path,
-            user_table_path,
-        })
+        Ok((
+            RuntimeSnapshot {
+                revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
+                dict,
+                temporary,
+                expressions,
+                config,
+                config_path,
+                system_table_path,
+                user_table_path,
+            },
+            main,
+        ))
     }
 
     /// Windows startup fallback preserves the old retry-main-then-empty policy.

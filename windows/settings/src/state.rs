@@ -37,6 +37,7 @@ pub struct PickRequest {
 }
 
 pub struct UserDictionaryEditor {
+    pub focus_code: bool,
     pub remove_confirm: bool,
     pub open: bool,
     pub dictionary: Option<UserDictionary>,
@@ -49,6 +50,7 @@ pub struct UserDictionaryEditor {
 impl Default for UserDictionaryEditor {
     fn default() -> Self {
         Self {
+            focus_code: false,
             remove_confirm: false,
             open: false,
             dictionary: None,

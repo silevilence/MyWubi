@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Once, OnceLock};
 
 use arc_swap::ArcSwap;
-use core_engine::Config;
+use core_engine::{Config, Dictionary};
 
 use windows::core::Interface;
 use windows::core::{ComObject, GUID, HRESULT};
@@ -74,6 +74,12 @@ pub(crate) fn load_runtime_snapshot() -> Result<RuntimeSnapshot, String> {
 }
 
 fn load_with_policy(policy: core_engine::runtime::LoadPolicy) -> Result<RuntimeSnapshot, String> {
+    load_with_system(policy).map(|(snapshot, _)| snapshot)
+}
+
+fn load_with_system(
+    policy: core_engine::runtime::LoadPolicy,
+) -> Result<(RuntimeSnapshot, Arc<Dictionary>), String> {
     let exe_dir = dll_directory()
         .map(PathBuf::from)
         .ok_or_else(|| "无法定位 DLL 目录".to_string())?;
@@ -85,7 +91,7 @@ fn load_with_policy(policy: core_engine::runtime::LoadPolicy) -> Result<RuntimeS
     };
     let config =
         Config::load(&path).map_err(|e| format!("加载配置失败 ({}): {e}", path.display()))?;
-    core_engine::runtime::RuntimeBuilder::build(
+    core_engine::runtime::RuntimeBuilder::build_with_system(
         path,
         config,
         core_engine::BehaviorProfile::LegacyV1,

@@ -68,3 +68,13 @@
 | settings.exe (x64) | `271E07DACA8E57ACA24D7AEC77145EE10A914BB10D4323BD4C7BDD0ECBDDE770` |
 | tip_entry.dll (x64) | `A229527B06A56664AC1EAB190EED187B8F9D8A21C38242C57498B6E6E9E90B9B` |
 | tip_entry_x86.dll | `1B0BB834BE59D7E7473B37899210C7C07A081587903F219FF9CEE17043070AA7` |
+
+## 后续验收：分阶段加载、托盘与登录启动
+
+2026-12-03，在前后端拆分提交 `7ef9284` 上验证本次改动。复用本地 Cargo 缓存、码表和 Windows Sandbox。工作区执行 `cargo test --workspace --offline --locked -j 4`，690 项通过，11 项按项目设置跳过。
+
+- 冷启动时启用联想。在测试码表上，服务记录基础资源在 1.92 ms 后就绪，辅助资源在 4.41 s 后就绪。通过实际服务管道输入编码 `a` 并确认上屏“工”时，辅助资源仍在加载。这两个耗时从服务开始装载资源算起。
+- 通过通知区域开关核对当前用户的登录启动命令。重复启动后只有一个对应的引擎进程。保留半截编码时从菜单重启，仍可提交原候选。清除联想后，同一条连接收到了新引擎的配置。关闭设置和最后一个客户端 64 秒后，原进程和图标仍在。
+- 在同一个设置窗口切换到快速造词，用键盘将 `tray → TrayWord` 写入用户词库。可复用的入口为 `scripts/windows-engine-tray/verify.ps1`。本次原始记录位于 `target/tray-acceptance/results/proof/`，x86、x64 DLL 与设置程序的 SHA-256 保存在 `target/tray-acceptance/results/delivery-build.json`。
+- x86 WinForms 在真实编辑框提交“工工”和自造词 `TrayWord`。首次在辅助资源就绪前进入拼音菜单，没有提交“你”。待同一服务完成后台加载后重新进入，`ni` 提交“你”，光标在第 11 位，选区为空且焦点仍在编辑框。随后 100 次五笔上屏从按空格到正文变化的 P50 为 16.82 ms，P99 为 23.08 ms。复测入口为 `scripts/windows-winforms/verify.ps1 -WordCode tray -Word TrayWord -CheckPinyin -MeasureLatency`。该拼音检查使用反引号菜单和含 `ni → 你` 的测试表。最终宿主结果见 `tsf.txt` 和 `tsf-exit.txt`。
+- 直接执行 Velopack 的安装、更新及卸载回调，逐项读取当前用户的 Run 注册表值。安装登记启动命令，更新保留已关闭的选择，卸载清除本安装的启动命令。结果见 `hooks.txt`。本次没有重启 Windows 或重新登录。

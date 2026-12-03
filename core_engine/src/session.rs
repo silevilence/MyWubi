@@ -600,7 +600,10 @@ impl Session {
         {
             return;
         }
-        let items = self.prediction_dict.prediction_lexicon().recall(
+        let Some(lexicon) = self.prediction_dict.prediction_for_input() else {
+            return;
+        };
+        let items = lexicon.recall(
             self.prefix.prefix(),
             usize::from(
                 if self.config.prediction.model.is_some() || self.config.personal.predict {

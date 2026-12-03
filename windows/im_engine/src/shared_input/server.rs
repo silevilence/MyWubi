@@ -7,7 +7,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct Peer {
     channel: Channel,
-    runtime: Arc<ArcSwap<crate::RuntimeSnapshot>>,
+    snapshot: Arc<crate::RuntimeSnapshot>,
     input: InputSession,
     candidates: Arc<ArcSwap<CandidateData>>,
     revision: Cell<Option<u64>>,
@@ -36,7 +36,7 @@ impl Peer {
         }
         let before = self.candidates.load_full();
         let mut broken = false;
-        let handled = cmd.apply(&self.input, &self.runtime.load(), |op| {
+        let handled = cmd.apply(&self.input, &self.snapshot, |op| {
             let result = (|| -> io::Result<_> {
                 send(
                     &self.channel,
@@ -70,15 +70,30 @@ impl Peer {
         }
         self.reply(handled, Some(&before))
     }
+    #[cfg(test)]
     pub(super) fn serve(
         channel: Channel,
         runtime: Arc<ArcSwap<crate::RuntimeSnapshot>>,
     ) -> io::Result<()> {
+        Self::serve_managed(channel, runtime, &parking_lot::Mutex::new(0))
+    }
+    fn serve_managed(
+        channel: Channel,
+        runtime: Arc<ArcSwap<crate::RuntimeSnapshot>>,
+        restarts: &parking_lot::Mutex<u64>,
+    ) -> io::Result<()> {
+        // Sample the restart epoch and resource pointer together. Never hold the
+        // lock during a file read, document edit or nested frontend callback.
+        let current = || {
+            let generation = restarts.lock();
+            (*generation, runtime.load_full())
+        };
+        let (mut generation, snapshot) = current();
         let candidates = Arc::new(ArcSwap::from_pointee(CandidateData::default()));
-        let input = InputSession::from_snapshot(&runtime.load(), candidates.clone());
-        let peer = Self {
+        let input = InputSession::from_snapshot(&snapshot, candidates.clone());
+        let mut peer = Self {
             channel,
-            runtime,
+            snapshot,
             input,
             candidates,
             revision: Cell::new(None),
@@ -89,6 +104,19 @@ impl Peer {
             let Request::Command(cmd) = serde_json::from_slice(&bytes)? else {
                 return Err(io::ErrorKind::InvalidData.into());
             };
+            let (next, snapshot) = current();
+            if next == generation {
+                peer.snapshot = snapshot;
+            } else if peer.input.ready_for_upgrade() {
+                let gate = peer.input.chinese();
+                peer.snapshot = snapshot;
+                peer.input = InputSession::from_snapshot(&peer.snapshot, peer.candidates.clone());
+                peer.input.set_chinese(gate, |_| Ok::<_, &str>(None));
+                peer.revision.set(None);
+                generation = next;
+            }
+            // An active old-generation session, including nested Reload commands,
+            // keeps its old resources until the host finishes the current word.
             peer.run(cmd, 0)?;
         }
     }
@@ -96,13 +124,16 @@ impl Peer {
 
 pub(super) fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
     use core_engine::runtime::LoadPolicy;
-    let result = crate::load_with_policy(LoadPolicy::StartupMain);
-    let stage_expressions = result.is_ok();
-    let main = result.unwrap_or_else(crate::fallback_runtime_snapshot);
+    let started = Instant::now();
+    let (main, system) = match crate::load_with_system(LoadPolicy::StartupMain) {
+        Ok((main, system)) => (main, Some(system)),
+        Err(err) => (crate::fallback_runtime_snapshot(err), None),
+    };
     let runtime = Arc::new(ArcSwap::from_pointee(main));
+    log::info!("[input service] main ready after {:?}", started.elapsed());
+    let initial = runtime.load_full();
     crate::reload::spawn(runtime.clone());
-    if stage_expressions {
-        let initial = runtime.load_full();
+    if let Some(system) = system {
         let target = runtime.clone();
         thread::spawn(move || {
             if let Some(dir) = crate::dll_directory() {
@@ -112,7 +143,8 @@ pub(super) fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
                     core_engine::config_path::prepare_expression_bundle(&initial.config_path, &app);
                 }
             }
-            let complete = initial.with_expression_resources();
+            let complete =
+                initial.with_background_resources(&system, core_engine::BehaviorProfile::LegacyV1);
             target.rcu(|current| {
                 if initial.revision != current.revision {
                     return current.clone();
@@ -121,12 +153,34 @@ pub(super) fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
                 next.config = current.config.clone();
                 Arc::new(next)
             });
+            log::info!(
+                "[input service] auxiliary loading finished after {:?}",
+                started.elapsed()
+            );
         });
     }
     runtime
 }
 
-/// Headless mode of the versioned settings executable. The listener wins the
+fn restart_runtime(
+    runtime: &ArcSwap<crate::RuntimeSnapshot>,
+    restarts: &parking_lot::Mutex<u64>,
+) -> Result<(), String> {
+    loop {
+        let old = runtime.load_full();
+        let new = crate::load_with_policy(core_engine::runtime::LoadPolicy::Reload)?;
+        // A settings save during the build takes priority. Read the new files before retrying.
+        let mut generation = restarts.lock();
+        if Arc::ptr_eq(&runtime.compare_and_swap(&old, Arc::new(new)), &old) {
+            *generation += 1;
+            drop(generation);
+            log::info!("[input service] engine restarted");
+            return Ok(());
+        }
+    }
+}
+
+/// Resident desktop mode of the versioned settings executable. The listener wins the
 /// single-instance race before any dictionaries are read.
 pub fn serve() -> io::Result<()> {
     let endpoint = Endpoint::new(&std::env::current_exe()?)?;
@@ -137,6 +191,24 @@ pub fn serve() -> io::Result<()> {
         std::process::id(),
         runtime.load().revision
     );
+    let restarts = Arc::new(parking_lot::Mutex::new(0));
+    let tray = super::tray::start()
+        .map(|commands| {
+            let runtime = runtime.clone();
+            let restarts = restarts.clone();
+            thread::Builder::new()
+                .name("MyWubi engine restart".into())
+                .spawn(move || {
+                    while let Ok(super::tray::Event::Restart(reply)) = commands.recv() {
+                        let result = restart_runtime(&runtime, &restarts);
+                        if let Err(error) = &result {
+                            log::warn!("[input service] restart failed: {error}");
+                        }
+                        let _ = reply.send(result);
+                    }
+                })
+        })
+        .transpose()?;
     let peers = Arc::new(());
     let mut last_active = Instant::now();
     loop {
@@ -145,7 +217,9 @@ pub fn serve() -> io::Result<()> {
                 if Arc::strong_count(&peers) > 1 {
                     last_active = Instant::now();
                 }
-                if last_active.elapsed() >= Duration::from_secs(60) {
+                if tray.as_ref().is_none_or(|worker| worker.is_finished())
+                    && last_active.elapsed() >= Duration::from_secs(60)
+                {
                     return Ok(());
                 }
                 thread::sleep(Duration::from_millis(10));
@@ -160,13 +234,14 @@ pub fn serve() -> io::Result<()> {
                     continue;
                 };
                 let lease = peers.clone();
+                let restarts = restarts.clone();
                 let runtime = runtime.clone();
                 last_active = Instant::now();
                 thread::Builder::new()
                     .name("MyWubi input session".into())
                     .spawn(move || {
                         let _lease = lease;
-                        let _ = Peer::serve(channel, runtime);
+                        let _ = Peer::serve_managed(channel, runtime, &restarts);
                     })?;
             }
         }

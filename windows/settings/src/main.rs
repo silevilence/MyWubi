@@ -36,6 +36,26 @@ fn run_input_engine() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--start-input-engine")])
+    {
+        let result = std::env::current_exe().and_then(|exe| {
+            let helper = tip_manager::engine_startup::selected_helper(
+                exe.parent().ok_or(std::io::ErrorKind::NotFound)?,
+            )?;
+            std::process::Command::new(helper)
+                .arg("--input-engine")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        });
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(windows)]
     if std::env::args_os()
         .skip(1)
@@ -45,6 +65,14 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    #[cfg(windows)]
+    if let Some(flag) = std::env::args_os().nth(1) {
+        if (flag == "--new-word" || flag == "--show-settings")
+            && settings::tray_activation::activate(flag == "--new-word")
+        {
+            return;
+        }
     }
     if let Some(code) = settings::automation::run_cli(settings::automation::Application::Settings) {
         std::process::exit(code);
@@ -143,6 +171,10 @@ fn main() {
     } else {
         AppState::load(config_path, portable)
     };
+    if args.iter().any(|arg| arg == "--new-word") {
+        state.active_panel = settings::state::Panel::Dictionary;
+        settings::panels::dictionary::open_user_dictionary(&mut state);
+    }
     if !isolated {
         if let Some(asset) = settings::vpk::pending_update() {
             state.status_msg = Some(format!(
@@ -213,7 +245,11 @@ fn main() {
     if let Err(e) = eframe::run_native(
         "MyWubi 设置",
         opts,
-        Box::new(|cc| {
+        Box::new(move |cc| {
+            #[cfg(windows)]
+            if !isolated && capture.is_none() {
+                settings::tray_activation::register(cc);
+            }
             let app = SettingsApp::new(cc, state);
             if let Some(directory) = capture {
                 Box::new(settings::ui_capture::CaptureApp::new(app, directory))

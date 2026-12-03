@@ -124,7 +124,7 @@ public static class WinFormsInputProbe
         }
     }
 
-    public static async Task<string> Run(TextBox editor, Button focusButton, bool measureLatency)
+    public static async Task<string> Run(TextBox editor, Button focusButton, bool measureLatency, string wordCode = null, string word = null, bool checkPinyin = false)
     {
         var form = editor.FindForm();
         try {
@@ -160,6 +160,31 @@ public static class WinFormsInputProbe
                               Focused(editor), "Expected committed text and collapsed caret: " + expected);
                 results.Add(String.Format("MyWubi x86 [{0}] caret={1} selected={2}",
                                          editor.Text, editor.SelectionStart, editor.SelectionLength));
+            }
+            if (!String.IsNullOrEmpty(wordCode)) {
+                string expected = editor.Text + word;
+                foreach (char c in wordCode) {
+                    Press(editor, (byte)Char.ToUpperInvariant(c), false);
+                    await Task.Delay(70);
+                }
+                Press(editor, 0x20, false);
+                await WaitFor(() => editor.Text == expected && Focused(editor) &&
+                               editor.SelectionStart == expected.Length && editor.SelectionLength == 0,
+                               "New user word did not commit into the host");
+                results.Add("User word [" + word + "] caret=" + editor.SelectionStart);
+            }
+            if (checkPinyin) {
+                string expected = editor.Text + "\u4f60";
+                Press(editor, 0xC0, false); // The fixture binds the mode chooser to the grave key.
+                await WaitFor(() => CandidateVisible(pid), "Missing temporary input menu");
+                foreach (byte key in new byte[] { 0x31, 0x4E, 0x49, 0x20 }) { // 1, n, i, Space
+                    Press(editor, key, false);
+                    await Task.Delay(70);
+                }
+                await WaitFor(() => editor.Text == expected && Focused(editor) &&
+                               editor.SelectionStart == expected.Length && editor.SelectionLength == 0,
+                               "Temporary pinyin did not commit the fixture word into the host");
+                results.Add("Temporary pinyin [ni -> \u4f60] caret=" + editor.SelectionStart);
             }
             if (measureLatency) {
                 var times = new List<double>();

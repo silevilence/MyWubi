@@ -241,6 +241,7 @@ pub struct Dictionary {
     pub(crate) reverse: OnceLock<crate::ReverseLookup>,
     pub(crate) initial_groups: crate::group_search::InitialGroups,
     prediction: std::sync::OnceLock<crate::assistance::prediction::Lexicon>,
+    background_prediction: std::sync::atomic::AtomicBool,
     pinyin_index: Option<crate::pinyin::PinyinIndex>,
     /// 按编码有序排列的扁平条目数组，便于二分查找前缀区间。
     entries: Vec<Entry>,
@@ -271,6 +272,7 @@ impl Dictionary {
             reverse: OnceLock::new(),
             initial_groups: Default::default(),
             prediction: std::sync::OnceLock::new(),
+            background_prediction: Default::default(),
             pinyin_index: None,
             entries: Vec::new(),
             trie: None,
@@ -366,6 +368,7 @@ impl Dictionary {
             reverse: OnceLock::new(),
             initial_groups: Default::default(),
             prediction: std::sync::OnceLock::new(),
+            background_prediction: Default::default(),
             pinyin_index: (table_config.table_type == TableType::Pinyin)
                 .then(|| crate::pinyin::PinyinIndex::new(&entries)),
             entries,
@@ -417,6 +420,23 @@ impl Dictionary {
     }
 
     /// Warm once during runtime loading when predictions are enabled.
+    pub(crate) fn prepare_prediction_in_background(&self) {
+        self.background_prediction
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Foreground callers must not wait for the loader on the first ordinary commit.
+    pub fn prediction_for_input(&self) -> Option<&crate::assistance::prediction::Lexicon> {
+        if self
+            .background_prediction
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.prediction.get()
+        } else {
+            Some(self.prediction_lexicon())
+        }
+    }
+
     pub fn prediction_lexicon(&self) -> &crate::assistance::prediction::Lexicon {
         self.prediction
             .get_or_init(|| crate::assistance::prediction::Lexicon::new(&self.entries))

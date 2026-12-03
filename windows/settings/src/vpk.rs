@@ -95,11 +95,23 @@ pub fn init_velopack() {
     #[cfg(windows)]
     {
         app = app
-            .on_after_install_fast_callback(|_| prepare_tip_access_for_hook())
+            .on_after_install_fast_callback(|_| {
+                prepare_tip_access_for_hook();
+                if let Ok(shell) = std::env::current_exe() {
+                    if let Err(error) = tip_manager::engine_startup::set_enabled(&shell, true) {
+                        log::warn!("登录启动登记失败：{error}");
+                    }
+                }
+            })
             .on_after_update_fast_callback(|_| prepare_tip_access_for_hook())
             .on_before_uninstall_fast_callback(|_| {
                 crate::log::init();
                 update_skin_association(false);
+                if let Ok(shell) = std::env::current_exe() {
+                    if let Err(error) = tip_manager::engine_startup::set_enabled(&shell, false) {
+                        log::warn!("清除登录启动项失败：{error}");
+                    }
+                }
             });
     }
     app.run();

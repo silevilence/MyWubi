@@ -73,6 +73,22 @@ fn identity(process: HANDLE) -> io::Result<Identity> {
     }
 }
 
+/// Compare the service with the interactive shell. A separately elevated editor must
+/// not start a second tray; a desktop running entirely elevated still needs its icon.
+pub fn desktop_owner(shell_pid: u32) -> io::Result<Option<bool>> {
+    let user = identity(unsafe { GetCurrentProcess() })?;
+    if user.session == 0 || !(0x2000..0x4000).contains(&user.integrity) || is_app_container()? {
+        return Ok(None);
+    }
+    let elevated = user.integrity >= 0x3000;
+    if shell_pid == 0 {
+        return Ok((!elevated).then_some(false));
+    }
+    let shell =
+        OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid)? });
+    Ok((identity(shell.0)? == user).then_some(elevated))
+}
+
 /// AppContainer clients cannot join the desktop user's named-pipe trust domain.
 pub fn is_app_container() -> io::Result<bool> {
     unsafe {

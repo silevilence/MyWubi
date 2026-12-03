@@ -736,7 +736,7 @@ fn save_table_as(state: &mut AppState) {
     }
 }
 
-fn open_user_dictionary(state: &mut AppState) {
+pub fn open_user_dictionary(state: &mut AppState) {
     let path = crate::config_path::resolve_resource_path(
         &state.config_path,
         &state.config.dictionary.user_table,
@@ -750,6 +750,7 @@ fn open_user_dictionary(state: &mut AppState) {
             state.user_dictionary_editor.dictionary = Some(dictionary);
             state.user_dictionary_editor.clear_form();
             state.user_dictionary_editor.open = true;
+            state.user_dictionary_editor.focus_code = true;
             state.status_msg = Some(format!("[OK] 已打开用户词库 {}", path.display()));
         }
         Err(error) => state.status_msg = Some(format!("[ERR] {error}")),
@@ -836,7 +837,10 @@ fn show_user_dictionary_window(ctx: &egui::Context, state: &mut AppState) {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.label("编码");
-                ui.text_edit_singleline(&mut editor.code);
+                let code = ui.text_edit_singleline(&mut editor.code);
+                if std::mem::take(&mut editor.focus_code) {
+                    code.request_focus();
+                }
                 ui.label("词条");
                 ui.text_edit_singleline(&mut editor.word);
                 ui.label("词频调整值");

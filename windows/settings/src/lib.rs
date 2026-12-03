@@ -37,4 +37,6 @@ pub mod automation;
 pub mod skin_app;
 pub mod ui_style;
 
+#[cfg(windows)]
+pub mod tray_activation;
 pub mod ui_capture;

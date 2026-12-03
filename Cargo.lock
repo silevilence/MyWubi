@@ -3352,6 +3352,7 @@ dependencies = [
  "model_ipc",
  "personal_input",
  "pollster",
+ "raw-window-handle 0.6.2",
  "rfd",
  "runtime_components",
  "semver",

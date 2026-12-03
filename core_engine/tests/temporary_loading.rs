@@ -28,6 +28,37 @@ fn capability_loading_does_not_require_desktop_entry_or_hotkeys() {
     .pinyin
     .is_some());
 }
+#[test]
+fn staged_startup_serves_main_before_reading_auxiliary_tables() {
+    use core_engine::{
+        runtime::{LoadPolicy, RuntimeBuilder},
+        BehaviorProfile, Config,
+    };
+    let bundle = Bundle::new();
+    bundle.write("main.dict", "---\ntemporary:\n  key: '`'\n  pinyin_table: py.dict\n  reverse_lookup: true\n---\na\t主\n");
+    let mut config = Config::default();
+    config.dictionary.system_table = "main.dict".into();
+    config.dictionary.enable_user_dict = false;
+    config.prediction.enabled = true;
+    let (base, system) = RuntimeBuilder::build_with_system(
+        bundle.0.join("config.toml"),
+        config,
+        BehaviorProfile::LegacyV1,
+        LoadPolicy::StartupMain,
+    )
+    .unwrap();
+    assert!(base.temporary.pinyin.is_none() && base.temporary.reverse.is_none());
+    assert!(base.temporary.load_errors.is_empty());
+    assert!(base.dict.prediction_for_input().is_none());
+    assert!(base.dependencies().contains(&bundle.0.join("py.dict")));
+    bundle.write("py.dict", "---\ntype: pinyin\n---\nni\t你\n");
+    let complete = base.with_background_resources(&system, BehaviorProfile::LegacyV1);
+    assert!(std::sync::Arc::ptr_eq(&base.dict, &complete.dict));
+    assert!(complete.temporary.pinyin.is_some() && complete.temporary.reverse.is_some());
+    assert!(complete.revision > base.revision);
+    assert!(complete.dict.prediction_for_input().is_some());
+}
+
 impl Bundle {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
