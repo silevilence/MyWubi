@@ -156,6 +156,23 @@ def wubi_rows(data):
                   "duplicates_merged": count - excluded - len(rows)}
 
 
+def wubi_phrase_header(data, rows):
+    # The original encoder supplies authoritative stems for the one-key words.
+    codes = {}
+    for code, word in rows:
+        if len(word) == 1:
+            codes.setdefault(word, []).append(code)
+    explicit = {}
+    for line in data.decode("utf-8").split("...\n", 1)[1].splitlines():
+        fields = line.split("\t")
+        if len(fields) == 4:
+            word, _, _, stem = fields
+            full = [code for code in codes[word] if len(code) == 4 and code.startswith(stem)]
+            explicit[word] = sorted(full) or [stem]
+    return ("phrase:\n  mode: wubi\n  full_codes:\n" +
+            "".join(f"    {word}: {json.dumps(values)}\n" for word, values in sorted(explicit.items())))
+
+
 def table_bytes(table_type, max_length, notice, rows, header=None):
     header = header or (
         f"---\ntype: {table_type}\nwildcard_key: ''\n"
@@ -214,7 +231,7 @@ def main():
         f"Source: {WUBI_BASE}/wubi86.dict.yaml\n"
         "SPDX-License-Identifier: LGPL-3.0-only\n"
         "Modified by MyWubi contributors on 2026-11-06:\n"
-        "Convert text/code/weight/stem to code/text/weight; omit Rime encoder stems.\n"
+        "Convert text/code/weight/stem to code/text/weight; retain encoder stems in the phrase header.\n"
         "Keep original integer weights; absent weights become zero. Sort by code/text.\n"
         "Exclude z-prefixed symbol shortcuts to reserve z as the wildcard.\n"
         "Add MyWubi header, temporary pinyin/English references and reverse lookup.\n"
@@ -229,7 +246,8 @@ def main():
     wubi_header = (
         '---\ndisplay_name: "五笔86（Rime）"\ntype: shape\nwildcard_key: z\n'
         "charset: abcdefghijklmnopqrstuvwxyz\nmax_code_len: 4\n"
-        "temporary:\n  key: '`'\n  pinyin_table: pinyin.dict\n"
+        + wubi_phrase_header(sources["wubi-wubi86.dict.yaml"], wubi)
+        + "temporary:\n  key: '`'\n  pinyin_table: pinyin.dict\n"
         "  english_table: english.dict\n  reverse_lookup: true\n---\n"
     )
     outputs = {

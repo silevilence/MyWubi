@@ -20,6 +20,7 @@ pub mod frequency;
 pub mod group_input;
 pub mod group_search;
 pub mod personal;
+pub mod phrase;
 mod pinyin;
 pub mod runtime;
 pub mod session;

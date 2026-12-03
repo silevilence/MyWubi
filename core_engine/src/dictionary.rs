@@ -50,6 +50,8 @@ pub struct TableConfig {
     pub table_type: TableType,
     #[serde(default)]
     pub temporary: TemporaryConfig,
+    #[serde(default)]
+    pub phrase: crate::phrase::Scheme,
     /// 万能键字符；`None` 表示禁用。
     #[serde(
         default,
@@ -103,6 +105,7 @@ impl Default for TableConfig {
             display_name: String::new(),
             table_type: TableType::default(),
             temporary: TemporaryConfig::default(),
+            phrase: Default::default(),
             wildcard_key: None,
             repeat_key: None,
             charset: default_charset(),
@@ -812,6 +815,9 @@ pub fn validate_table(
         }
     };
 
+    if let Err(message) = config.phrase.validate() {
+        push_issue(None, message);
+    }
     if config.charset.is_empty() {
         push_issue(None, "charset 不能为空".into());
     }

@@ -4,6 +4,34 @@ type: shape
 wildcard_key: z
 charset: abcdefghijklmnopqrstuvwxyz
 max_code_len: 4
+phrase:
+  mode: wubi
+  full_codes:
+    一: ["ggll"]
+    上: ["hhgg"]
+    不: ["gi"]
+    中: ["kh"]
+    为: ["ylyi"]
+    主: ["yg"]
+    了: ["bn"]
+    产: ["ut"]
+    人: ["wwww"]
+    以: ["nywy"]
+    发: ["ntcy"]
+    同: ["mgkd"]
+    和: ["tk"]
+    国: ["lgyi"]
+    在: ["dhfd"]
+    地: ["fb"]
+    工: ["aaaa"]
+    我: ["trnt"]
+    是: ["jghu"]
+    有: ["de"]
+    民: ["na"]
+    的: ["rqyy"]
+    经: ["xcag"]
+    要: ["sv"]
+    这: ["yp"]
 temporary:
   key: '`'
   pinyin_table: pinyin.dict
@@ -14,7 +42,7 @@ temporary:
 # Source: https://raw.githubusercontent.com/rime/rime-wubi/152a0d3f3efe40cae216d1e3b338242446848d07/wubi86.dict.yaml
 # SPDX-License-Identifier: LGPL-3.0-only
 # Modified by MyWubi contributors on 2026-11-06:
-# Convert text/code/weight/stem to code/text/weight; omit Rime encoder stems.
+# Convert text/code/weight/stem to code/text/weight; retain encoder stems in the phrase header.
 # Keep original integer weights; absent weights become zero. Sort by code/text.
 # Exclude z-prefixed symbol shortcuts to reserve z as the wildcard.
 # Add MyWubi header, temporary pinyin/English references and reverse lookup.
