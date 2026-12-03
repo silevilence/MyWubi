@@ -85,10 +85,10 @@ class BackupSession(private val app: Application, private val model: SettingsMod
         } catch (e: Exception) { file?.delete(); throw e }
     }
 
-    fun export(uri: Uri) = model.work {
+    fun export(uri: Uri, ids:Set<String> = selected) = model.work {
         val file = File.createTempFile("export-", ".mwb", app.cacheDir)
         try {
-            call(JSONObject().put("action", "Export").put("file", file.path).put("selected", JSONArray(selected.toList())))
+            call(JSONObject().put("action", "Export").put("file", file.path).put("selected", JSONArray(ids.toList())))
             app.contentResolver.openOutputStream(uri, "wt")?.use { out -> file.inputStream().use { it.copyTo(out) } }
                 ?: error("无法写入备份目标")
         } finally { file.delete() }
@@ -104,7 +104,11 @@ private fun JSONObject.lines(): String = getJSONArray("lines").let { a -> (0 unt
 fun BackupSettings(model: SettingsModel) {
     val session = model.backup
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(session::load) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { it?.let(session::export) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> uri?.let { session.export(it) } }
+    val backupLocal = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val warnings = session.preview?.getJSONArray("warnings")
+        if (uri != null && warnings != null) session.export(uri, (0 until warnings.length()).map { warnings.getJSONObject(it).getString("id") }.toSet())
+    }
     OutlinedButton(onClick = { session.load() }, enabled = !model.busy) { Text("选择本机备份项目") }
     OutlinedButton(onClick = { open.launch(arrayOf("*/*")) }, enabled = !model.busy) { Text("打开备份包") }
     session.items.forEach { item ->
@@ -149,8 +153,9 @@ fun BackupSettings(model: SettingsModel) {
                     TableChoice(conflict.getString("label"), chosen?.let { options[if(it) 1 else 0].first } ?: "请选择",
                         options, !model.busy) { session.choose(key,it == "remote") }
                 }
+                if (result.getJSONArray("warnings").length() > 0) OutlinedButton(onClick = { backupLocal.launch("MyWubi-local.mwb") }, enabled = !model.busy) { Text("先备份本机数据") }
                 if (model.dirty) Text("请先保存设置草稿，再应用恢复。")
-                Button(onClick = { session.restore(true) }, enabled = enabled && ready && !model.dirty) { Text("确认恢复所选项目") }
+                Button(onClick = { session.restore(true) }, enabled = enabled && ready && !model.dirty) { Text(result.getString("confirmation")) }
                 OutlinedButton(onClick = session::cancel, enabled = !model.busy) { Text("取消") }
             }
         }

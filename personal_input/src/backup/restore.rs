@@ -27,7 +27,7 @@ pub enum Mode {
 struct Change {
     target: PathBuf,
     before: Option<Vec<u8>>,
-    after: Vec<u8>,
+    after: Option<Vec<u8>>,
 }
 #[derive(Default)]
 struct Plan {
@@ -46,6 +46,9 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
 }
 impl Plan {
     fn put(&mut self, path: &Path, bytes: Vec<u8>) -> Result<()> {
+        self.change(path, Some(bytes))
+    }
+    fn change(&mut self, path: &Path, bytes: Option<Vec<u8>>) -> Result<()> {
         if let Some(change) = self.changes.iter().find(|c| c.target == path) {
             ensure!(
                 change.after == bytes,
@@ -55,7 +58,7 @@ impl Plan {
             return Ok(());
         }
         let before = read(path)?;
-        if before.as_ref() != Some(&bytes) {
+        if before != bytes {
             self.changes.push(Change {
                 target: path.into(),
                 before,
@@ -66,7 +69,7 @@ impl Plan {
     }
     fn bytes(&self, path: &Path) -> Result<Option<Vec<u8>>> {
         match self.changes.iter().find(|c| c.target == path) {
-            Some(c) => Ok(Some(c.after.clone())),
+            Some(c) => Ok(c.after.clone()),
             None => read(path),
         }
     }
@@ -82,14 +85,18 @@ impl Plan {
             hash.update(serde_json::to_vec(&(
                 &c.target,
                 c.before.as_ref().map(|b| digest(b)),
-                digest(&c.after),
+                c.after.as_ref().map(|b| digest(b)),
             ))?);
         }
         Ok(format!("{:x}", hash.finalize()))
     }
     fn apply(&self) -> Result<()> {
+        self.publish(|_, _| Ok(()))
+    }
+    fn publish(&self, checkpoint: impl Fn(&str, usize) -> std::io::Result<()>) -> Result<()> {
         let mut staged = vec![];
-        for change in &self.changes {
+        for (i, change) in self.changes.iter().enumerate() {
+            checkpoint("stage", i)?;
             let parent = change.target.parent().context("缺少目标目录")?;
             fs::create_dir_all(parent)?;
             let stage = |bytes: &[u8]| -> Result<tempfile::NamedTempFile> {
@@ -100,22 +107,27 @@ impl Plan {
             };
             staged.push((
                 change,
-                stage(&change.after)?,
+                change.after.as_deref().map(stage).transpose()?,
                 change.before.as_deref().map(stage).transpose()?,
             ));
         }
         let mut published = vec![];
-        for (change, file, old) in staged {
+        for (i, (change, file, old)) in staged.into_iter().enumerate() {
             let result = (|| -> Result<()> {
                 ensure!(
                     read(&change.target)? == change.before,
                     "预览后文件已变化：{}",
                     change.target.display()
                 );
-                if change.before.is_none() {
-                    file.persist_noclobber(&change.target)?;
-                } else {
-                    file.persist(&change.target)?;
+                checkpoint("publish", i)?;
+                match file {
+                    Some(file) if change.before.is_none() => {
+                        file.persist_noclobber(&change.target)?;
+                    }
+                    Some(file) => {
+                        file.persist(&change.target)?;
+                    }
+                    None => fs::remove_file(&change.target)?,
                 }
                 Ok(())
             })();
@@ -161,6 +173,40 @@ fn safe_name(name: &str, ext: &str) -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn staging_disk_full_and_interrupted_publication_preserve_original_files() {
+        for (phase, kind) in [
+            ("stage", std::io::ErrorKind::StorageFull),
+            ("publish", std::io::ErrorKind::PermissionDenied),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let old = root.path().join("user.dict");
+            let new = root.path().join("new.dict");
+            let config = root.path().join("config.toml");
+            fs::write(&old, b"words").unwrap();
+            fs::write(&config, b"config").unwrap();
+            let mut plan = Plan::default();
+            plan.put(&old, b"updated words".to_vec()).unwrap();
+            plan.put(&new, b"new table".to_vec()).unwrap();
+            plan.put(&config, b"updated config".to_vec()).unwrap();
+            assert!(plan
+                .publish(|step, i| if step == phase && i == 2 {
+                    Err(kind.into())
+                } else {
+                    Ok(())
+                })
+                .is_err());
+            assert_eq!(fs::read(old).unwrap(), b"words");
+            assert_eq!(fs::read(config).unwrap(), b"config");
+            assert!(!new.exists());
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+        }
+    }
+}
 type Data = BTreeMap<String, (Item, Vec<u8>)>;
 fn table(
     id: &str,
@@ -198,7 +244,11 @@ fn table(
             )?)
         } else {
             let name = reference.rsplit(['/', '\\']).next().unwrap_or("");
-            if safe_name(name, "dict").is_ok() && dir.join(name).is_file() {
+            if safe_name(name, "dict").is_ok()
+                && fs::read(dir.join(name)).ok().is_some_and(|b| {
+                    item.references.get(&format!("{role}_hash")) == Some(&digest(&b))
+                })
+            {
                 Some(dir.join(name))
             } else {
                 plan.lines.push(format!(
@@ -254,6 +304,13 @@ fn table(
         item.label,
         filename(&target)?
     ));
+    if action == "替换" {
+        plan.warnings.push(json!({"id":table_id(&target),"category":item.label,"count":1,"removed":1,"clear":false}));
+        plan.lines.push(format!(
+            "{} · 替换本机 1 张码表，候选顺序可能改变",
+            item.label
+        ));
+    }
     plan.put(&target, bytes)?;
     mapped.insert(id.into(), target.clone());
     visiting.remove(id);
@@ -285,7 +342,8 @@ pub(super) fn execute(
     }
     ensure!(data.len() == options.selected.len(), "包中缺少所选类别");
     let root = path.parent().context("缺少配置目录")?;
-    let old = Config::load(path)?;
+    let original = fs::read(path)?;
+    let old = Config::from_str(std::str::from_utf8(&original)?)?;
     let user = resolve_resource_path(path, &old.dictionary.user_table);
     let main = resolve_resource_path(path, &old.dictionary.system_table);
     let mut config = serde_json::to_value(&old)?;
@@ -517,6 +575,7 @@ pub(super) fn execute(
     if serde_json::to_value(&old)? != serde_json::to_value(&next)? {
         plan.put(path, next.to_string_toml()?.into_bytes())?;
     }
+    ensure!(fs::read(path)? == original, "设置已变化，请重新预览");
     let token = plan.revision(options)?;
     if let Some(expected) = revision {
         ensure!(expected == token, "预览后内容已变化，请重新预览");
@@ -529,7 +588,26 @@ pub(super) fn execute(
         );
         plan.apply()?;
     }
+    let confirmation = if plan.warnings.is_empty() {
+        "确认恢复所选项目".to_string()
+    } else {
+        plan.warnings
+            .iter()
+            .map(|w| {
+                format!(
+                    "确认{}{}",
+                    if w["clear"] == true {
+                        "清空本机"
+                    } else {
+                        "覆盖"
+                    },
+                    w["category"].as_str().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("、")
+    };
     Ok(
-        json!({"lines":plan.lines,"revision":token,"conflicts":plan.conflicts,"warnings":plan.warnings}),
+        json!({"lines":plan.lines,"revision":token,"conflicts":plan.conflicts,"warnings":plan.warnings,"confirmation":confirmation}),
     )
 }

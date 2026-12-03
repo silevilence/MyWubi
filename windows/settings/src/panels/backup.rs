@@ -76,8 +76,7 @@ impl BackupUi {
             })
         });
     }
-    fn export(&mut self, path: PathBuf) {
-        let selected = self.selected.clone();
+    fn export(&mut self, path: PathBuf, selected: BTreeSet<String>) {
         self.run(move || {
             let Some(file) = dialog().set_file_name("MyWubi.mwb").save_file() else {
                 return Ok(Event::Cancelled);
@@ -227,13 +226,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             if panel.source.is_none() {
                 ui.add_enabled_ui(!panel.selected.is_empty(), |ui| {
                     if ui.button("导出已保存版本").clicked() {
-                        panel.export(state.config_path.clone());
+                        panel.export(state.config_path.clone(), panel.selected.clone());
                     }
                     if state.has_unsaved_changes()
                         && ui.button("先保存再导出").clicked()
                         && crate::save::save(state)
                     {
-                        panel.export(state.config_path.clone());
+                        panel.export(state.config_path.clone(), panel.selected.clone());
                     }
                 });
             } else {
@@ -271,13 +270,24 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                             }
                         });
                     }
+                    let affected: BTreeSet<_> = value["warnings"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|w| w["id"].as_str().map(str::to_owned))
+                        .collect();
+                    if !affected.is_empty() && ui.button("先备份本机数据").clicked() {
+                        panel.export(state.config_path.clone(), affected);
+                    }
                     if state.has_unsaved_changes() {
                         ui.label("请先保存设置草稿，再应用恢复。");
                     }
                     if ui
                         .add_enabled(
                             ready && panel.preview.is_some() && !state.has_unsaved_changes(),
-                            egui::Button::new("确认恢复所选项目"),
+                            egui::Button::new(
+                                value["confirmation"].as_str().unwrap_or("确认恢复所选项目"),
+                            ),
                         )
                         .clicked()
                     {

@@ -157,7 +157,8 @@ fn filename(path: &Path) -> Result<&str> {
         .and_then(|v| v.to_str())
         .context("资源名称无效")
 }
-fn catalog(path: &Path) -> Result<Catalog> {
+fn catalog(path: &Path, selected: Option<&BTreeSet<String>>) -> Result<Catalog> {
+    let wants = |id: &str| selected.is_none_or(|ids| ids.contains(id));
     let root = path.parent().context("配置目录不存在")?;
     let config = Config::load(path)?;
     let main = resolve_resource_path(path, &config.dictionary.system_table);
@@ -169,6 +170,9 @@ fn catalog(path: &Path) -> Result<Catalog> {
         {
             paths.extend(files(&dir)?);
         }
+    }
+    if let Some(parent) = main.parent() {
+        paths.extend(files(parent)?);
     }
     paths.push(main.clone());
     let mut tables = BTreeMap::new();
@@ -191,6 +195,9 @@ fn catalog(path: &Path) -> Result<Catalog> {
         ] {
             if let Some(target) = core_engine::TemporaryConfig::resolve_path(&file, name) {
                 refs.insert(role.to_string(), table_id(&target));
+                if wants(&id) && target.is_file() {
+                    refs.insert(format!("{role}_hash"), digest(&fs::read(&target)?));
+                }
                 auxiliary.insert(table_id(&target));
                 paths.push(target);
             }
@@ -212,46 +219,53 @@ fn catalog(path: &Path) -> Result<Catalog> {
         cat.add("table", &id, &label, name, 1, Source::File(file.clone()))?
             .references = refs;
     }
-    let system = Dictionary::load(&main)?;
-    let parts = UserDictionary::for_edit(&user, Some(&main))?
-        .portable_parts(&system)
-        .map_err(anyhow::Error::msg)?;
-    cat.json("words", "words", "自造词", parts.words.len(), &parts.words)?;
-    cat.json(
-        "manual",
-        "manual",
-        "手工调频",
-        parts.manual.values().map(|r| r.len()).sum(),
-        &parts.manual,
-    )?;
-    let frequency = core_engine::frequency::store_path(path, &main).context("词频目录不可用")?;
-    let stats = core_engine::frequency::statistics(&frequency)?;
-    let keys: BTreeSet<_> = stats
-        .counts
-        .iter()
-        .flat_map(|(c, r)| r.keys().map(move |w| (c, w)))
-        .chain(
-            parts
-                .learned
+    if wants("words") || wants("manual") || wants("learning") {
+        let system = Dictionary::load(&main)?;
+        let parts = UserDictionary::for_edit(&user, Some(&main))?
+            .portable_parts(&system)
+            .map_err(anyhow::Error::msg)?;
+        cat.json("words", "words", "自造词", parts.words.len(), &parts.words)?;
+        cat.json(
+            "manual",
+            "manual",
+            "手工调频",
+            parts.manual.values().map(|r| r.len()).sum(),
+            &parts.manual,
+        )?;
+        if wants("learning") {
+            let frequency =
+                core_engine::frequency::store_path(path, &main).context("词频目录不可用")?;
+            let stats = core_engine::frequency::statistics(&frequency)?;
+            let keys: BTreeSet<_> = stats
+                .counts
                 .iter()
-                .flat_map(|(c, r)| r.keys().map(move |w| (c, w))),
-        )
-        .collect();
-    cat.json(
-        "learning",
-        "learning",
-        "选词学习记录",
-        keys.len(),
-        &json!({"statistics":stats,"learned":parts.learned,"consumed":parts.consumed}),
-    )?;
-    let personal = Store::beside_config(path)?.snapshot()?;
-    cat.json(
-        "prediction",
-        "prediction",
-        "个人预测记录",
-        personal.events.len(),
-        &personal.events,
-    )?;
+                .flat_map(|(c, r)| r.keys().map(move |w| (c, w)))
+                .chain(
+                    parts
+                        .learned
+                        .iter()
+                        .flat_map(|(c, r)| r.keys().map(move |w| (c, w))),
+                )
+                .collect();
+            cat.json(
+                "learning",
+                "learning",
+                "选词学习记录",
+                keys.len(),
+                &json!({"statistics":stats,"learned":parts.learned,"consumed":parts.consumed}),
+            )?;
+        }
+    }
+    if wants("prediction") {
+        let personal = Store::beside_config(path)?.snapshot()?;
+        cat.json(
+            "prediction",
+            "prediction",
+            "个人预测记录",
+            personal.events.len(),
+            &personal.events,
+        )?;
+    }
     let mut cfg = serde_json::to_value(&config)?;
     for (key, label) in [
         ("basic", "输入习惯"),
@@ -264,6 +278,9 @@ fn catalog(path: &Path) -> Result<Catalog> {
         ("hotkey", "Windows 快捷键"),
         ("shortcuts", "特殊输入规则"),
     ] {
+        if !wants(&format!("settings-{key}")) {
+            continue;
+        }
         if key == "dictionary" {
             cfg[key]
                 .as_object_mut()
@@ -343,7 +360,7 @@ fn catalog(path: &Path) -> Result<Catalog> {
 
 fn export(path: &Path, file: &Path, selected: &BTreeSet<String>) -> Result<Vec<Item>> {
     ensure!(!selected.is_empty(), "请至少选择一项");
-    let catalog = catalog(path)?;
+    let catalog = catalog(path, Some(selected))?;
     let mut items = vec![];
     let mut total = 0;
     let dir = file.parent().context("缺少备份目标目录")?;
@@ -402,6 +419,15 @@ fn open(file: &Path) -> Result<(ZipArchive<fs::File>, Vec<Item>)> {
                 && zip.by_name(&format!("data/{index}"))?.size() == item.bytes,
             "备份条目重复或大小无效"
         );
+        let valid = match item.kind.as_str() {
+            "words" | "manual" | "learning" | "prediction" | "layout" => item.id == item.kind,
+            "settings" => item.id.starts_with("settings-"),
+            "table" => item.id.starts_with("table-"),
+            "expression" => item.id == format!("expression-{}", item.name),
+            "skin" => item.id == format!("skin-{}", item.name),
+            _ => false,
+        };
+        ensure!(valid, "备份项目与类别不符");
         remaining -= item.bytes;
     }
     Ok((zip, manifest.items))
@@ -413,7 +439,11 @@ pub fn execute(path: &Path, request: Request) -> Result<Value> {
             options,
             revision,
         } => return restore::execute(path, &file, &options, revision.as_deref()),
-        Request::List => catalog(path)?.0.into_iter().map(|(item, _)| item).collect(),
+        Request::List => catalog(path, None)?
+            .0
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect(),
         Request::Export { file, selected } => export(path, &file, &selected)?,
         Request::Inspect { file } => open(&file)?.1,
     };

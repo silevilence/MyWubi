@@ -362,7 +362,10 @@ pub(super) fn prepare(
             warn(plan, "prediction", "个人预测记录", events.len(), removed);
             snapshot.events.clear();
             snapshot.retired.clear();
-            snapshot.data_epoch += 1;
+            snapshot.data_epoch = snapshot
+                .data_epoch
+                .checked_add(1)
+                .context("预测记录版本超限")?;
         }
         let mut added = 0;
         for (id, event) in events {
@@ -389,6 +392,17 @@ pub(super) fn prepare(
                 "个人预测记录超过配置容量"
             );
             plan.put(&store.root.join("snapshot.json"), bytes)?;
+            for journal in files(&store.root)? {
+                let name = filename(&journal)?;
+                if name
+                    .strip_prefix("journal-")
+                    .and_then(|n| n.strip_suffix(".jsonl"))
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .is_some_and(|n| n < snapshot.generation)
+                {
+                    plan.change(&journal, None)?;
+                }
+            }
         }
         plan.lines.push(format!(
             "个人预测记录 · 导入 {added}，复用或跳过 {}",

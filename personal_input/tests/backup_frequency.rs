@@ -144,3 +144,49 @@ fn overlapping_legacy_totals_require_an_explicit_choice() {
     apply(&dst, &file, &opts);
     assert_eq!(frequency::statistics(&freq).unwrap().counts["a"]["乙"], 9);
 }
+
+#[test]
+fn explicit_empty_only_clears_confirmed_category_and_rejects_stale_preview() {
+    let phone = tempfile::tempdir().unwrap();
+    let pc = tempfile::tempdir().unwrap();
+    let (src, _) = setup(phone.path(), "a", 1, 0);
+    let (dst, freq) = setup(pc.path(), "b", 4, -3);
+    let selected = BTreeSet::from(["manual".into()]);
+    let file = pc.path().join("empty.mwb");
+    export(&src, &file, &selected);
+    let opts = Options {
+        selected,
+        modes: [("manual".into(), Mode::Replace)].into(),
+        ..Default::default()
+    };
+    let old = fs::read(pc.path().join("tables/user.dict")).unwrap();
+    let counts = fs::read(&freq).unwrap();
+    let preview = restore(&dst, &file, &opts, None).unwrap();
+    assert_eq!(preview["confirmation"], "确认清空本机手工调频");
+    assert_eq!(preview["warnings"][0]["removed"], 1);
+    assert_eq!(old, fs::read(pc.path().join("tables/user.dict")).unwrap());
+    fs::write(
+        pc.path().join("tables/user.dict"),
+        "# mywubi-user-dict version=2\na\t甲\t-4\n",
+    )
+    .unwrap();
+    assert!(restore(
+        &dst,
+        &file,
+        &opts,
+        Some(preview["revision"].as_str().unwrap().into())
+    )
+    .is_err());
+    apply(&dst, &file, &opts);
+    assert!(UserDictionary::load(pc.path().join("tables/user.dict"))
+        .unwrap()
+        .entries()
+        .is_empty());
+    assert_eq!(counts, fs::read(freq).unwrap());
+    let absent = Options {
+        selected: ["learning".into()].into(),
+        modes: [("learning".into(), Mode::Replace)].into(),
+        ..Default::default()
+    };
+    assert!(restore(&dst, &file, &absent, None).is_err());
+}

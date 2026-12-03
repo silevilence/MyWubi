@@ -74,7 +74,20 @@ pub type Counts = BTreeMap<String, BTreeMap<String, u64>>;
 
 pub fn store_path(config: &Path, table: &Path) -> Option<PathBuf> {
     let private = crate::config_path::personal_store_path(config)?;
-    let table = table.canonicalize().unwrap_or_else(|_| table.to_owned());
+    let table = table
+        .canonicalize()
+        .ok()
+        .or_else(|| {
+            // A restored table can still be staged when its frequency destination is planned.
+            Some(
+                table
+                    .parent()?
+                    .canonicalize()
+                    .ok()?
+                    .join(table.file_name()?),
+            )
+        })
+        .unwrap_or_else(|| table.to_owned());
     let digest = Sha256::digest(table.as_os_str().as_encoded_bytes());
     Some(
         private
