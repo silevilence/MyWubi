@@ -22,6 +22,7 @@ pub mod group_search;
 pub mod personal;
 pub mod phrase;
 mod pinyin;
+pub mod portable_words;
 pub mod quick_word;
 pub mod runtime;
 pub mod session;

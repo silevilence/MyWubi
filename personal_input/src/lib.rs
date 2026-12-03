@@ -1,6 +1,7 @@
 //! Local personal input storage, exchange and learning. No network clients.
 pub mod api;
 pub mod background;
+pub mod backup;
 pub mod capture;
 pub mod capture_endpoint;
 pub mod exchange;
@@ -13,6 +14,8 @@ pub use core_engine::personal::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{0:#}")]
+    Backup(anyhow::Error),
     #[error("个人数据读写失败: {0}")]
     Io(#[from] std::io::Error),
     #[error("个人数据格式损坏")]

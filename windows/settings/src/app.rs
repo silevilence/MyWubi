@@ -103,6 +103,7 @@ impl SettingsApp {
                     (Panel::SpecialInput, "特殊输入"),
                     (Panel::Intelligence, "预测与学习"),
                     (Panel::TipManager, "输入法管理"),
+                    (Panel::Backup, "备份与恢复"),
                     (Panel::About, "关于与更新"),
                 ] {
                     nav_item(ui, &mut self.state, panel, label);

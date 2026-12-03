@@ -13,6 +13,9 @@ use std::{
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum Command {
+    Backup {
+        request: crate::backup::Request,
+    },
     Status,
     Export {
         path: PathBuf,
@@ -61,6 +64,9 @@ fn legacy_store(config: &Path, current: &Store) -> Option<Store> {
 pub fn execute(config: &Path, command: Command) -> Result<serde_json::Value> {
     let store = Store::beside_config(config)?;
     match command {
+        Command::Backup { request } => {
+            crate::backup::execute(config, request).map_err(Error::Backup)
+        }
         Command::Status => {
             let model = learning::load(&store).ok();
             let learning = std::fs::read(store.root.join("learning-status.json"))

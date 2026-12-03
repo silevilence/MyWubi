@@ -60,6 +60,9 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
     private var personalImportPassword: String? = null
     private var personalImportMode = "Merge"
 
+    val backup = BackupSession(app, this) { request -> personalRequest("Backup", "request" to request) }
+    internal fun backupMessage(value: String) { message = value }
+
     private fun personalRequest(op: String, vararg fields: Pair<String,Any?>): JSONObject {
         val request=JSONObject().put("op",op).put("config",store.configFile.absolutePath)
         fields.forEach { (key,value)->request.put(key,value ?: JSONObject.NULL) }
@@ -375,7 +378,9 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
         catch (e: Exception) { draftFile.failWrite(stream); message = "草稿未能持久保存：${e.message}" }
     }
 
-    fun save() {
+    fun save() = saveThen {}
+
+    fun saveThen(afterSave: () -> Unit) {
         if (busy) return
         val draft = JSONObject(config?.toString() ?: return)
         val version = expected ?: return
@@ -404,6 +409,7 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
                 }
                 dirty = false; pack = null; draftFile.delete()
                 message = "已保存；输入法启动或重载后应用"
+                main.post { if (!closed) afterSave() }
             }
             publish
         }
@@ -461,6 +467,7 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         cancelDownload()
         closed = true
+        backup.close()
         worker.execute { main.post { expected?.close() } }
         worker.shutdown()
         downloadControl.shutdown()

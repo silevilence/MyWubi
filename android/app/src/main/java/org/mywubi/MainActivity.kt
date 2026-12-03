@@ -69,7 +69,7 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
     var clipboard by remember { mutableStateOf(model.ui.getBoolean("clipboard_suggestion", true)) }
     var section by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(requestedSkin) { if (requestedSkin != null) section = 5 }
-    val sections = listOf(0 to "常用", 1 to "键盘", 5 to "皮肤", 2 to "码表", 3 to "预测", 4 to "特殊输入")
+    val sections = listOf(0 to "常用", 1 to "键盘", 5 to "皮肤", 2 to "码表", 3 to "预测", 4 to "特殊输入", 6 to "备份与恢复")
     LaunchedEffect(model.shortcutError) {
         if (model.shortcutError != null) section = 4
     }
@@ -124,13 +124,14 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
             }
         }) { padding ->
         // Each category keeps its position; changing tabs never discards the ViewModel draft.
-        val scrollStates = List(6) { rememberScrollState() }
+        val scrollStates = List(7) { rememberScrollState() }
         Column(Modifier.fillMaxSize().padding(padding).then(if(section == 4) Modifier else Modifier.verticalScroll(scrollStates[section]))
             .semantics { contentDescription = "设置内容" }.padding(horizontal = 20.dp, vertical = if (editingRule) 4.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (model.busy && !model.trialRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (model.message.isNotEmpty()) Text(model.message, color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             val config = model.config
+            if (section == 6 && config != null) BackupSettings(model)
             if (section == 4 && config != null) SpecialInputSettings(model, config, Modifier.weight(1f))
             if (section == 0) {
                 Text("形码 · 拼音 · 英文", style = MaterialTheme.typography.titleMedium)
