@@ -190,16 +190,19 @@ fn main() {
     }
     if !isolated {
         if let Some(asset) = settings::vpk::pending_update() {
-            state.status_msg = Some(format!(
-                "{} 已下载，可在「关于与更新」中继续安装。",
-                asset.Version
-            ));
-            if settings::vpk::engine_active(&asset.Version) {
-                state.status_msg = None;
-                state.update_state = settings::vpk::UpdateState::Activated(asset.Version);
-            } else {
-                state.update_state = settings::vpk::UpdateState::Ready { asset };
-            }
+            state.update_state = settings::vpk::downloaded_state(asset);
+            state.status_msg = match &state.update_state {
+                settings::vpk::UpdateState::Activated(_) => None,
+                settings::vpk::UpdateState::SetupRequired(setup) => Some(format!(
+                    "更新到 {} 需要 Windows 安装包，请打开「关于与更新」。",
+                    setup.version
+                )),
+                settings::vpk::UpdateState::Ready { asset } => Some(format!(
+                    "{} 已下载，可在「关于与更新」中继续安装。",
+                    asset.Version
+                )),
+                _ => Some("请在「关于与更新」中查看更新状态。".into()),
+            };
         }
         if let Some(expected) = args.windows(2).find(|a| a[0] == "--updated-to") {
             let expected = expected[1].to_string_lossy();

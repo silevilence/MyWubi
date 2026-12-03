@@ -4,6 +4,7 @@
 //! - `UpdateWorker` 在后台线程执行更新检查/下载，通过 mpsc 通道回报进度。
 //! - 便携版采用被动更新策略（重定向至发布页）；安装版调用 Velopack 静默增量更新。
 
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 mod source;
@@ -26,6 +27,12 @@ impl SelectedUpdate {
 /// 发布页 URL（便携版被动更新时打开）。
 pub const RELEASES_PAGE_URL: &str = "https://github.com/silevilence/MyWubi/releases";
 
+#[derive(Debug)]
+pub struct SetupRequired {
+    pub version: String,
+    pub tag: Option<String>,
+}
+
 /// 后台更新检查线程向 UI 回报的事件。
 #[derive(Debug)]
 pub enum UpdateEvent {
@@ -44,6 +51,7 @@ pub enum UpdateEvent {
     DownloadDone {
         asset: VelopackAsset,
     },
+    SetupRequired(SetupRequired),
     Activated(String),
     /// 当前并非 Velopack 安装（如开发期直接运行 target/ 下的 exe）。
     NotInstalled,
@@ -76,6 +84,7 @@ pub enum UpdateState {
         asset: VelopackAsset,
     },
     Applying,
+    SetupRequired(SetupRequired),
     Activated(String),
     Error(String),
 }
@@ -186,6 +195,25 @@ pub fn start_check() -> UpdateWorker {
                 };
                 let asset = &info.TargetFullRelease;
                 let version = asset.Version.clone();
+                if !portable {
+                    match tip_manager::runtime_package::machine_root()
+                        .and_then(|root| publisher_path(&root).try_exists())
+                    {
+                        Ok(false) => {
+                            let _ = tx.send(UpdateEvent::SetupRequired(SetupRequired {
+                                version,
+                                tag: Some(tag),
+                            }));
+                            return;
+                        }
+                        Err(error) => {
+                            let _ = tx
+                                .send(UpdateEvent::Error(format!("无法检查引擎更新组件：{error}")));
+                            return;
+                        }
+                        Ok(true) => {}
+                    }
+                }
                 let notes = asset.NotesMarkdown.clone();
                 let _ = tx.send(UpdateEvent::Available {
                     version,
@@ -267,41 +295,72 @@ pub fn engine_active(version: &str) -> bool {
         .is_ok_and(|v| v.to_string() == version)
 }
 
+fn publisher_path(root: &Path) -> PathBuf {
+    root.join("entry").join("tip_publish.exe")
+}
+
+pub fn downloaded_state(asset: VelopackAsset) -> UpdateState {
+    match tip_manager::runtime_package::machine_root() {
+        Ok(root) => downloaded_state_at(asset, &root),
+        Err(error) => UpdateState::Error(format!("无法定位引擎更新组件：{error}")),
+    }
+}
+
+fn downloaded_state_at(asset: VelopackAsset, root: &Path) -> UpdateState {
+    if tip_manager::runtime_package::active(root).is_ok_and(|v| v.to_string() == asset.Version) {
+        UpdateState::Activated(asset.Version)
+    } else {
+        match publisher_path(root).try_exists() {
+            Ok(true) => UpdateState::Ready { asset },
+            Ok(false) => UpdateState::SetupRequired(SetupRequired {
+                version: asset.Version,
+                tag: None,
+            }),
+            Err(error) => UpdateState::Error(format!("无法检查引擎更新组件：{error}")),
+        }
+    }
+}
+
 pub fn start_apply(asset: VelopackAsset) -> UpdateWorker {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        use std::{os::windows::process::CommandExt, path::Path, process::Command};
-        let apply = || -> Result<(), String> {
+        let apply = || -> Result<UpdateEvent, String> {
             let locator = installed_locator().ok_or("无法定位安装目录")?;
             let name = Path::new(&asset.FileName);
             if name.file_name() != Some(name.as_os_str()) {
                 return Err("无效的更新包名称".into());
             }
-            let publisher = tip_manager::runtime_package::machine_root()
-                .map_err(|e| e.to_string())?
-                .join("entry/tip_publish.exe");
-            let output = Command::new(publisher)
-                .creation_flags(0x08000000)
-                .arg("--apply")
-                .arg(locator.get_packages_dir().join(name))
-                .arg(&asset.Version)
-                .output()
-                .map_err(|e| format!("无法启动签名校验，请用新版安装包完成首次迁移。{e}"))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "未能启用更新。{}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
-            }
-            Ok(())
+            let root = tip_manager::runtime_package::machine_root().map_err(|e| e.to_string())?;
+            apply_engine(&root, &locator.get_packages_dir().join(name), asset.Version)
         };
-        let event = match apply() {
-            Ok(()) => UpdateEvent::Activated(asset.Version),
-            Err(error) => UpdateEvent::Error(error),
-        };
+        let event = apply().unwrap_or_else(UpdateEvent::Error);
         let _ = tx.send(event);
     });
     UpdateWorker { rx }
+}
+
+fn apply_engine(root: &Path, package: &Path, version: String) -> Result<UpdateEvent, String> {
+    use std::{io::ErrorKind, os::windows::process::CommandExt, process::Command};
+    let output = Command::new(publisher_path(root))
+        .creation_flags(0x08000000)
+        .arg("--apply")
+        .arg(package)
+        .arg(&version)
+        .output();
+    match output {
+        Ok(output) if output.status.success() => Ok(UpdateEvent::Activated(version)),
+        Ok(output) => Err(format!(
+            "未能启用更新。{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Ok(UpdateEvent::SetupRequired(SetupRequired {
+                version,
+                tag: None,
+            }))
+        }
+        Err(error) => Err(format!("无法启动签名校验：{error}")),
+    }
 }
 
 /// Both editors may have unsaved work. Only the last closing editor requests
@@ -337,6 +396,54 @@ pub fn finish_shell_update() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_update_without_migrated_runtime_offers_installer() {
+        let directory = tempfile::tempdir().unwrap();
+        let asset = VelopackAsset {
+            Version: "0.17.0".into(),
+            ..Default::default()
+        };
+        let state = downloaded_state_at(asset, directory.path());
+        assert!(
+            matches!(state, UpdateState::SetupRequired(SetupRequired { version, tag: None }) if version == "0.17.0")
+        );
+    }
+
+    #[test]
+    fn migrated_runtime_offers_activation_until_target_is_active() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir(root.join("entry")).unwrap();
+        std::fs::write(publisher_path(root), []).unwrap();
+        let asset = VelopackAsset {
+            Version: "0.17.0".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            downloaded_state_at(asset.clone(), root),
+            UpdateState::Ready { .. }
+        ));
+        std::fs::create_dir(root.join("versions")).unwrap();
+        std::fs::write(root.join("versions/active-version"), "0.17.0").unwrap();
+        assert!(
+            matches!(downloaded_state_at(asset, root), UpdateState::Activated(v) if v == "0.17.0")
+        );
+    }
+
+    #[test]
+    fn publisher_missing_at_launch_offers_setup_but_invalid_executable_reports_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let package = root.join("pending.nupkg");
+        assert!(matches!(
+            apply_engine(root, &package, "0.17.0".into()),
+            Ok(UpdateEvent::SetupRequired(_))
+        ));
+        std::fs::create_dir(root.join("entry")).unwrap();
+        std::fs::write(publisher_path(root), b"invalid executable").unwrap();
+        assert!(apply_engine(root, &package, "0.17.0".into()).is_err());
+    }
 
     #[test]
     fn portable_download_link_keeps_the_selected_tag_including_case() {

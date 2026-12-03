@@ -35,7 +35,8 @@ internal static partial class WindowsSetup
         return Same(Registered(view), Path.Combine(install, "current", EngineName(view)));
     }
     static bool NeedsProvision(string install) {
-        return !File.Exists(Path.Combine(Entry, "baseline-version")) || Views.Any(view => LegacyOwner(install, view));
+        return !File.Exists(Path.Combine(Entry, "baseline-version")) || !File.Exists(Publisher) ||
+            Views.Any(view => LegacyOwner(install, view));
     }
 
     // This is the only elevation. The executable and every privileged output
@@ -113,7 +114,9 @@ internal static partial class WindowsSetup
         bool established = File.Exists(Path.Combine(Entry, "baseline-version"));
         foreach (string name in new[] { "tip-engine.pub", "tip_publish.exe", "tip_entry.dll", "tip_entry_x86.dll" }) {
             string dest = Path.Combine(Entry, name);
-            if (established) {
+            // After checking the existing trust key, Setup can restore a missing
+            // publisher from its own embedded package.
+            if (established && (name != "tip_publish.exe" || File.Exists(dest))) {
                 if (!File.Exists(dest) || (name == "tip-engine.pub" && !Bytes(package, name).SequenceEqual(File.ReadAllBytes(dest))))
                     throw new IOException("安装包的发布身份与本机已信任的 MyWubi 不一致，或固定入口缺失。");
                 continue;
