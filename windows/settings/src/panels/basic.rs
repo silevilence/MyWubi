@@ -143,6 +143,22 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         });
     });
     crate::ui_style::card(ui, "选词与翻页快捷键", |ui| {
+        use core_engine::config::QuickWordKey::*;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("快速造词");
+            for (key, label) in [
+                (CtrlShiftW, "Ctrl+Shift+W"),
+                (CtrlShiftF12, "Ctrl+Shift+F12"),
+                (Disabled, "关闭快捷键"),
+            ] {
+                if ui
+                    .selectable_value(&mut state.config.hotkey.quick_word, key, label)
+                    .changed()
+                {
+                    state.mark_dirty();
+                }
+            }
+        });
         ui.label("↑ 或 ← 选上一项，↓ 或 → 选下一项。空格或回车上屏。");
         ui.small("按 F6 调整所选词的顺序，用方向键选位置，回车确认，Esc 取消。");
         ui.label("数字没有对应候选时");

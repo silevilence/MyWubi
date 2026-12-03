@@ -147,6 +147,9 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
                     SettingToggle("选词数字越界时忽略数字（Windows）", basic.optBoolean("ignore_unmatched_candidate_digit"), !model.busy) {
                         model.change("basic", "ignore_unmatched_candidate_digit", it)
                     }
+                    val quickKeys = listOf("Ctrl+Shift+W" to "ctrl_shift_w","Ctrl+Shift+F12" to "ctrl_shift_f12","关闭快捷键" to "disabled")
+                    val quick = config.getJSONObject("hotkey").optString("quick_word","ctrl_shift_w")
+                    TableChoice("快速造词快捷键（Windows）",quickKeys.firstOrNull { it.second == quick }?.first ?: quick, quickKeys,!model.busy) { model.change("hotkey","quick_word",it) }
                     SettingToggle("启用用户词库", dict.getBoolean("enable_user_dict"), !model.busy) { model.change("dictionary", "enable_user_dict", it) }
                     HorizontalDivider()
                     val frequency = config.getJSONObject("frequency")

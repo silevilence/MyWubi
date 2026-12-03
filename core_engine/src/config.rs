@@ -247,9 +247,20 @@ pub struct DictionaryCfg {
     pub enable_user_dict: bool,
 }
 
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickWordKey {
+    #[default]
+    CtrlShiftW,
+    CtrlShiftF12,
+    Disabled,
+}
+
 /// 快捷键配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hotkey {
+    #[serde(default)]
+    pub quick_word: QuickWordKey,
     /// 下一页键。
     #[serde(default = "default_page_next")]
     pub page_next: String,
@@ -309,6 +320,7 @@ impl Default for DictionaryCfg {
 impl Default for Hotkey {
     fn default() -> Self {
         Self {
+            quick_word: Default::default(),
             page_next: default_page_next(),
             page_prev: default_page_prev(),
             select_second: default_select_second(),

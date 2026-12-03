@@ -36,6 +36,16 @@ fn run_input_engine() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--compose-word")) {
+        use std::io::Read;
+        if let Some(path) = std::env::args_os().nth(2) {
+            let mut word = String::new();
+            if std::io::stdin().read_to_string(&mut word).is_ok() {
+                let _ = settings::quick_word::run(std::path::Path::new(&path), word);
+            }
+        }
+        return;
+    }
     if std::env::args_os()
         .skip(1)
         .eq([std::ffi::OsString::from("--start-input-engine")])

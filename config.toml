@@ -52,6 +52,8 @@ enable_exact_match = true
 enable_fuzzy = false
 
 [hotkey]
+# Windows 快速造词，可选 ctrl_shift_w、ctrl_shift_f12、disabled
+quick_word = "ctrl_shift_w"
 # 翻页键
 page_next = "comma"
 page_prev = "period"

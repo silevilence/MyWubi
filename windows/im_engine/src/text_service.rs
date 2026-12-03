@@ -772,6 +772,78 @@ impl TextService {
         }
     }
 
+    fn quick_word_key(&self, vk: usize) -> bool {
+        use core_engine::config::QuickWordKey;
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let expected = match self.config_snapshot().hotkey.quick_word {
+            QuickWordKey::CtrlShiftW => 0x57,
+            QuickWordKey::CtrlShiftF12 => VK_F12.0 as usize,
+            QuickWordKey::Disabled => return false,
+        };
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) < 0 };
+        vk == expected
+            && down(VK_CONTROL)
+            && down(VK_SHIFT)
+            && !down(VK_MENU)
+            && !down(VK_LWIN)
+            && !down(VK_RWIN)
+    }
+
+    fn open_quick_word(&self, context: Option<&ITfContext>) -> Result<()> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let word = context
+            .and_then(|ctx| crate::prediction_context::read_selected(ctx, self.lifecycle.tid()))
+            .unwrap_or_default();
+        let dir = std::path::PathBuf::from(crate::dll_directory().ok_or(E_FAIL)?);
+        let config = crate::config_path::frontend_path(&dir)
+            .map_err(|_| windows::core::Error::from(E_FAIL))?;
+        let mut child = Command::new(dir.join("settings.exe"))
+            .arg("--compose-word")
+            .arg(config)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| windows::core::Error::from(E_FAIL))?;
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(word.as_bytes())
+                .map_err(|_| windows::core::Error::from(E_FAIL))?;
+        }
+        Ok(())
+    }
+
+    fn input_menu(&self, point: &POINT) -> Result<()> {
+        use windows::{core::w, Win32::UI::WindowsAndMessaging::*};
+        let context = self.get_focus_context().ok().map(|(ctx, _)| ctx);
+        unsafe {
+            let menu = CreatePopupMenu()?;
+            let selection = (|| -> Result<_> {
+                AppendMenuW(menu, MF_STRING, 1, w!("辅助输入"))?;
+                AppendMenuW(menu, MF_STRING, 2, w!("快速造词"))?;
+                Ok(TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                    point.x,
+                    point.y,
+                    None,
+                    GetForegroundWindow(),
+                    None,
+                )
+                .0)
+            })();
+            let _ = DestroyMenu(menu);
+            match selection? {
+                1 => self.show_mode_chooser(),
+                2 => self.open_quick_word(context.as_ref())?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn show_mode_chooser(&self) {
         self.sync_runtime_if_needed();
         if !self.input.chinese() {
@@ -866,6 +938,13 @@ impl TextService {
 
     /// 按键来自新 context 时，先结束旧文档的会话，失败则阻止本次输入。
     fn prepare_context(&self, context: Option<&ITfContext>) -> Result<bool> {
+        use windows::{
+            core::w,
+            Win32::UI::{Input::KeyboardAndMouse::GetActiveWindow, WindowsAndMessaging::GetPropW},
+        };
+        if unsafe { !GetPropW(GetActiveWindow(), w!("MyWubi.LiteralPhraseCode")).is_invalid() } {
+            return Ok(false);
+        }
         if context.is_some() {
             self.bind_edit_sink(context);
         }
@@ -1427,7 +1506,7 @@ impl ITfLangBarItem_Impl for TextService_Impl {
     fn GetTooltipString(&self) -> Result<windows::core::BSTR> {
         let chinese = self.input.chinese();
         Ok(windows::core::BSTR::from(format!(
-            "{}；右键打开辅助输入",
+            "{}；右键打开辅助输入与快速造词",
             lang_bar_display(chinese).1
         )))
     }
@@ -1438,7 +1517,7 @@ impl ITfLangBarItemButton_Impl for TextService_Impl {
         if click == TF_LBI_CLK_LEFT {
             self.toggle_ime_mode();
         } else if click == windows::Win32::UI::TextServices::TF_LBI_CLK_RIGHT {
-            self.show_mode_chooser();
+            self.input_menu(_pt)?;
         }
         Ok(())
     }
@@ -1906,6 +1985,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if !self.prepare_context(_pic.as_ref())? {
             return Ok(BOOL(0));
         }
+        if self.quick_word_key(wparam.0) {
+            return Ok(BOOL(1));
+        }
         let event = self.translated_key(wparam, lparam);
         if !key_filter::is_system_modifier_pressed()
             && self
@@ -1950,6 +2032,12 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyDown(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         if !self.prepare_context(pic.as_ref())? {
             return Ok(BOOL(0));
+        }
+        if self.quick_word_key(wparam.0) {
+            if lparam.0 & (1 << 30) == 0 {
+                self.open_quick_word(pic.as_ref())?;
+            }
+            return Ok(BOOL(1));
         }
         if self.trace_next_key.swap(false, Ordering::Relaxed) {
             log::info!(

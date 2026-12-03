@@ -15,6 +15,7 @@ pub(crate) struct Prefix {
 struct ReadPrefix {
     context: ITfContext,
     collect: bool,
+    selection_only: bool,
     result: Arc<Mutex<Prefix>>,
 }
 impl ReadPrefix {
@@ -65,6 +66,25 @@ impl ReadPrefix {
             return Ok(());
         }
         self.result.lock().allowed = true;
+        if self.selection_only {
+            let text = if let Some(hwnd) = classic {
+                classic_edit_context(hwnd).and_then(|c| c.selected)
+            } else if selected {
+                // Reject overlong selections as a whole instead of silently proposing a prefix.
+                let mut buffer = [0u16; 513];
+                let mut length = 0;
+                unsafe {
+                    range.GetText(cookie, 0, &mut buffer, &mut length)?;
+                }
+                (length <= 512)
+                    .then(|| String::from_utf16(&buffer[..length as usize]).ok())
+                    .flatten()
+            } else {
+                None
+            };
+            self.result.lock().personal.selected = text;
+            return Ok(());
+        }
         if self.collect {
             if let Some(hwnd) = classic {
                 if let Some(context) = classic_edit_context(hwnd) {
@@ -194,10 +214,17 @@ impl ITfEditSession_Impl for ReadPrefix_Impl {
     }
 }
 pub(crate) fn read(context: &ITfContext, tid: u32, collect: bool) -> Prefix {
+    request(context, tid, collect, false)
+}
+pub(crate) fn read_selected(context: &ITfContext, tid: u32) -> Option<String> {
+    request(context, tid, false, true).personal.selected
+}
+fn request(context: &ITfContext, tid: u32, collect: bool, selection_only: bool) -> Prefix {
     let result = Arc::new(Mutex::new(Prefix::default()));
     let request: ITfEditSession = windows::core::ComObject::new(ReadPrefix {
         context: context.clone(),
         collect,
+        selection_only,
         result: Arc::clone(&result),
     })
     .to_interface();
