@@ -45,7 +45,7 @@ class QuickWordHostTest {
     private fun tool() {
         device.wait(Until.findObject(By.desc("特殊输入").enabled(true)),12000)?.click() ?: error("缺少键盘工具栏")
         button("快速造词").click()
-        assertNotNull(device.wait(Until.findObject(By.text("退格").enabled(true)),10000))
+        assertNotNull(device.wait(Until.findObject(By.text("退格").hasAncestor(By.clickable(true).enabled(true), 3)),10000))
     }
     private fun original(text:String,start:Int,end:Int) {
         val e=editor()
@@ -82,6 +82,7 @@ class QuickWordHostTest {
             button("取消").click()
             original("前甲乙后",1,3)
             tool()
+            button("编码　aabb")
             clickLabel("退格")
             button("编码　aab")
             assertTrue(user.mkdir())

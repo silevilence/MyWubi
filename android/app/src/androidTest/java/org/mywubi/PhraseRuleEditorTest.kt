@@ -1,5 +1,6 @@
 package org.mywubi
 
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.*
@@ -44,30 +45,28 @@ class PhraseRuleEditorTest {
             }
         }
         fun showText(text:String) = reveal(UiSelector().text(text))
-        fun clickControl(label:String) {
-            fun click(node:android.view.accessibility.AccessibilityNodeInfo):Boolean {
-                if(node.contentDescription==label || node.text?.toString()==label) {
-                    var action:android.view.accessibility.AccessibilityNodeInfo?=node
-                    while(action!=null && !action.isClickable) action=action.parent
-                    if(action?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)==true) return true
-                }
-                return (0 until node.childCount).any { i -> node.getChild(i)?.let(::click)==true }
+        fun control(label:String, accepts:(AccessibilityNodeInfo) -> Boolean):AccessibilityNodeInfo {
+            fun find(node:AccessibilityNodeInfo):AccessibilityNodeInfo? {
+                if(node.contentDescription==label || node.text?.toString()==label)
+                    generateSequence(node) { it.parent }.firstOrNull(accepts)?.let { return it }
+                for(i in 0 until node.childCount) node.getChild(i)?.let { find(it)?.let { found -> return found } }
+                return null
             }
-            assertTrue(label,click(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow))
+            return find(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow)
+                ?: error("找不到可操作的控件 $label")
+        }
+        fun clickControl(label:String) {
+            assertTrue(label,control(label) { it.isEnabled && it.isClickable }
+                .performAction(AccessibilityNodeInfo.ACTION_CLICK))
         }
         fun sample(expected:String) {
-            val selector=UiSelector().description("试算示例词")
-            reveal(selector)
-            val field=device.findObject(By.desc("试算示例词"))
-            val box=field.visibleBounds
-            val input=device.findObjects(By.clazz("android.widget.EditText")).first {
-                android.graphics.Rect.intersects(it.visibleBounds,box)
+            reveal(UiSelector().description("试算示例词"))
+            val args=android.os.Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"甲乙丙丁戊")
             }
-            input.click()
-            val focused=device.wait(Until.findObject(By.clazz("android.widget.EditText").focused(true)),5000) ?: input
-            focused.text="甲乙丙丁戊"
+            assertTrue(control("试算示例词") { it.isEditable }
+                .performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args))
             device.waitForIdle()
-            if(device.hasObject(By.desc("收起键盘"))) device.pressBack()
             showText("推荐编码　$expected")
         }
         fun open() {
