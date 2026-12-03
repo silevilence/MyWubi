@@ -290,6 +290,10 @@ fn table(
             .context("码表名无效")?;
         target = dir.join(format!("{stem}-{}.dict", &digest(&bytes)[..12]));
     }
+    ensure!(
+        table_id(&target) != table_id(user),
+        "目标名称与本机用户词典冲突"
+    );
     let before = plan.bytes(&target)?;
     let action = if before.as_ref() == Some(&bytes) {
         "复用"
@@ -315,6 +319,81 @@ fn table(
     mapped.insert(id.into(), target.clone());
     visiting.remove(id);
     Ok(target)
+}
+
+fn layout(path: &Path, cfg: &Config, item: &Item, bytes: &[u8], plan: &mut Plan) -> Result<()> {
+    use core_engine::skin::{combination, keyboard::Mode as KeyboardMode};
+    let root = path.parent().context("缺少配置目录")?;
+    let layouts: BTreeMap<String, Value> = serde_json::from_slice(bytes)?;
+    ensure!(layouts.len() == item.count, "布局数量不符");
+    let shadow = tempfile::tempdir()?;
+    let skins = shadow.path().join("skins");
+    fs::create_dir(&skins)?;
+    for (name, receipt) in layouts {
+        let mode = match name.as_str() {
+            "keyboard-selection.json" => KeyboardMode::Main,
+            "keyboard-selection-Pinyin.json" => KeyboardMode::Pinyin,
+            "keyboard-selection-English.json" => KeyboardMode::English,
+            "keyboard-selection-Phone.json" => KeyboardMode::Phone,
+            "keyboard-selection-Number.json" => KeyboardMode::Number,
+            "keyboard-selection-Symbols.json" => KeyboardMode::Symbols,
+            _ => bail!("键盘布局名称无效"),
+        };
+        let active = receipt.get("active").context("缺少布局选择")?;
+        let normalized = if active.is_null() {
+            json!({"active":null,"digest":"","previous":null})
+        } else {
+            let choice: combination::Choice = serde_json::from_value(active.clone())?;
+            let mut missing = false;
+            for sel in [
+                Some(&choice.layout),
+                choice.mapping.as_ref(),
+                choice.appearance.selection.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                core_engine::skin::preferences::Preference {
+                    selection: Some(sel.clone()),
+                    ..Default::default()
+                }
+                .validate()?;
+                let name = format!("{}@{}.mywubi-skin", sel.id, sel.version);
+                if let Some(bytes) = plan.bytes(&root.join("skins").join(&name))? {
+                    fs::write(skins.join(name), bytes)?;
+                } else {
+                    missing = true;
+                }
+            }
+            if missing {
+                plan.lines
+                    .push(format!("跳过 · {name} 缺少布局依赖，可补选皮肤包"));
+                continue;
+            }
+            let charset = match mode {
+                KeyboardMode::Pinyin => "abcdefghijklmnopqrstuvwxyz'".into(),
+                KeyboardMode::English => "abcdefghijklmnopqrstuvwxyz".into(),
+                _ => {
+                    let main = resolve_resource_path(path, &cfg.dictionary.system_table);
+                    let data = plan.bytes(&main)?.context("找不到当前主表")?;
+                    Dictionary::from_text(std::str::from_utf8(&data)?)?
+                        .table_config()
+                        .charset
+                        .clone()
+                }
+            };
+            let snapshot =
+                combination::resolve(&shadow.path().join("config.toml"), &choice, mode, &charset)?;
+            ensure!(
+                receipt["digest"] == snapshot.digest,
+                "键盘布局与资源摘要不符"
+            );
+            json!({"active":choice,"digest":snapshot.digest,"previous":null})
+        };
+        plan.put(&root.join(&name), serde_json::to_vec(&normalized)?)?;
+        plan.lines.push(format!("恢复 · {name}"));
+    }
+    Ok(())
 }
 
 pub(super) fn execute(
@@ -504,59 +583,7 @@ pub(super) fn execute(
                 config[key] = value;
             }
             "words" | "manual" | "learning" | "prediction" => {}
-            "layout" => {
-                if !cfg!(target_os = "android") {
-                    plan.lines
-                        .push("跳过 · Android 键盘布局仅适用于 Android".into());
-                    continue;
-                }
-                let layouts: BTreeMap<String, Value> = serde_json::from_slice(bytes)?;
-                for (name, value) in layouts {
-                    ensure!(
-                        [
-                            "keyboard-selection.json",
-                            "keyboard-selection-Pinyin.json",
-                            "keyboard-selection-English.json",
-                            "keyboard-selection-Number.json",
-                            "keyboard-selection-Phone.json",
-                            "keyboard-selection-Symbols.json"
-                        ]
-                        .contains(&name.as_str()),
-                        "键盘布局名称无效"
-                    );
-                    if let Some(choice) = value.get("active").filter(|v| !v.is_null()) {
-                        let choice: core_engine::skin::combination::Choice =
-                            serde_json::from_value(choice.clone())?;
-                        let mut missing = false;
-                        for sel in [
-                            Some(&choice.layout),
-                            choice.mapping.as_ref(),
-                            choice.appearance.selection.as_ref(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            let pref = core_engine::skin::preferences::Preference {
-                                selection: Some(sel.clone()),
-                                ..Default::default()
-                            };
-                            pref.validate()?;
-                            let package = format!("{}@{}.mywubi-skin", sel.id, sel.version);
-                            missing |= !root.join("skins").join(&package).is_file()
-                                && !data
-                                    .values()
-                                    .any(|(i, _)| i.kind == "skin" && i.name == package);
-                        }
-                        if missing {
-                            plan.lines
-                                .push(format!("跳过 · {name} 缺少布局依赖，可补选皮肤包"));
-                            continue;
-                        }
-                    }
-                    plan.put(&root.join(&name), serde_json::to_vec(&value)?)?;
-                    plan.lines.push(format!("恢复 · {name}"));
-                }
-            }
+            "layout" => {}
             _ => bail!("未知备份类别"),
         }
     }
@@ -571,6 +598,14 @@ pub(super) fn execute(
     } else {
         ValidationContext::DesktopSave
     })?;
+    if let Some((item, bytes)) = data.get("layout") {
+        if cfg!(target_os = "android") {
+            layout(path, &next, item, bytes, &mut plan)?;
+        } else {
+            plan.lines
+                .push("跳过 · Android 键盘布局仅适用于 Android".into());
+        }
+    }
     merge::prepare(path, &main, &user, &next, &data, options, &mut plan)?;
     if serde_json::to_value(&old)? != serde_json::to_value(&next)? {
         plan.put(path, next.to_string_toml()?.into_bytes())?;

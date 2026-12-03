@@ -58,6 +58,7 @@ impl Speed {
 #[serde(default)]
 pub(crate) struct Contribution {
     pub manual: i64,
+    pub manual_order: bool,
     pub learned_points: i64,
     pub learned_votes: u64,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -107,6 +108,7 @@ pub struct History {
 pub struct Statistics {
     // A store identity distinguishes independent devices when a user dictionary is imported.
     pub id: String,
+    pub revision: u64,
     pub counts: Counts,
     pub scales: BTreeMap<String, i64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -129,7 +131,7 @@ impl Statistics {
             return BTreeMap::from([(
                 self.id.clone(),
                 History {
-                    revision: 0,
+                    revision: self.revision,
                     counts: self.counts.clone(),
                 },
             )]);
@@ -624,6 +626,9 @@ fn update(path: &Path, add: Option<&Choice>, remove: Option<&Choice>) -> io::Res
     let _lock = lock_file(path)?;
     let mut data = statistics(path)?;
     if data.id.is_empty() {
+        if data.sources.is_empty() && !data.counts.is_empty() {
+            data.sources = data.histories();
+        }
         use std::hash::{BuildHasher, RandomState};
         data.id = format!(
             "{:016x}{:016x}",
@@ -631,13 +636,35 @@ fn update(path: &Path, add: Option<&Choice>, remove: Option<&Choice>) -> io::Res
             RandomState::new().hash_one(1)
         );
     }
-    let mut histories = data.histories();
-    let local = histories.entry(data.id.clone()).or_default();
-    local.revision = local
-        .revision
-        .checked_add(1)
-        .ok_or_else(|| io::Error::other("来源版本超限"))?;
-    let totals = &mut local.counts;
+    if let Some(key) = add {
+        data.scales.entry(key.code.clone()).or_insert(key.scale);
+    }
+    let increment = |rev: u64| {
+        rev.checked_add(1)
+            .ok_or_else(|| io::Error::other("来源版本超限"))
+    };
+    if data.sources.is_empty() {
+        data.revision = increment(data.revision)?;
+        adjust(&mut data.counts, add, remove);
+    } else {
+        let local = data.sources.entry(data.id.clone()).or_default();
+        local.revision = increment(local.revision)?;
+        let debit = remove.filter(|k| {
+            local
+                .counts
+                .get(&k.code)
+                .and_then(|r| r.get(&k.word))
+                .copied()
+                .unwrap_or(0)
+                > 0
+        });
+        adjust(&mut local.counts, add, debit);
+        adjust(&mut data.counts, add, debit);
+    }
+    crate::data::atomic_write(path, &serde_json::to_vec(&data)?)
+}
+
+fn adjust(totals: &mut Counts, add: Option<&Choice>, remove: Option<&Choice>) {
     if let Some(key) = remove {
         if let Some(words) = totals.get_mut(&key.code) {
             if let Some(count) = words.get_mut(&key.word) {
@@ -652,7 +679,6 @@ fn update(path: &Path, add: Option<&Choice>, remove: Option<&Choice>) -> io::Res
         }
     }
     if let Some(key) = add {
-        data.scales.entry(key.code.clone()).or_insert(key.scale);
         let n = totals
             .entry(key.code.clone())
             .or_default()
@@ -660,8 +686,6 @@ fn update(path: &Path, add: Option<&Choice>, remove: Option<&Choice>) -> io::Res
             .or_default();
         *n = n.saturating_add(1);
     }
-    data.set_histories(histories).map_err(io::Error::other)?;
-    crate::data::atomic_write(path, &serde_json::to_vec(&data)?)
 }
 
 #[derive(Clone)]

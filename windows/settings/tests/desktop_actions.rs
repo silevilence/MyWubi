@@ -429,6 +429,28 @@ fn click_setting(ctx: &eframe::egui::Context, state: &mut AppState, label: &str)
 }
 
 #[test]
+fn backup_panel_keeps_private_data_unselected_until_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = AppState::load_isolated(fixture(root.path()));
+    state.active_panel = automation::panel("backup").unwrap();
+    let ctx = eframe::egui::Context::default();
+    click_setting(&ctx, &mut state, "选择本机备份项目");
+    let visible = |state: &mut AppState, label: &str| {
+        settings_frame(&ctx,state,vec![]).shapes.iter().any(|s|
+            matches!(&s.shape,eframe::egui::Shape::Text(t) if t.galley.job.text.contains(label)))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !visible(&mut state, "已选 0 项") {
+        assert!(std::time::Instant::now() < deadline, "备份清单未就绪");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    click_setting(&ctx, &mut state, "自造词（");
+    assert!(visible(&mut state, "已选 1 项"));
+    click_setting(&ctx, &mut state, "自造词（");
+    assert!(visible(&mut state, "已选 0 项"));
+}
+
+#[test]
 fn appearance_deletes_only_the_confirmed_version_and_refreshes_the_list() {
     use core_engine::skin::{archive, parameters, preferences::Selection, runtime};
     use eframe::egui;

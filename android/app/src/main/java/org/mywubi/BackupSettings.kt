@@ -19,6 +19,8 @@ class BackupSession(private val app: Application, private val model: SettingsMod
                     private val call: (JSONObject) -> JSONObject) {
     var items by mutableStateOf(emptyList<JSONObject>()); private set
     var selected by mutableStateOf(emptySet<String>()); private set
+    var sourceName by mutableStateOf(""); private set
+    var choicesChanged by mutableStateOf(false); private set
     var source by mutableStateOf<File?>(null); private set
     var activate by mutableStateOf<String?>(null); private set
     var replace by mutableStateOf(emptySet<String>()); private set
@@ -26,7 +28,7 @@ class BackupSession(private val app: Application, private val model: SettingsMod
     var modes by mutableStateOf(emptyMap<String,String>()); private set
     var choices by mutableStateOf(emptyMap<String,Boolean>()); private set
     fun strategy(id: String, value: String) { modes = modes + (id to value); cancel() }
-    fun choose(key: String, backup: Boolean) { choices = choices + (key to backup); cancel() }
+    fun choose(key: String, backup: Boolean) { choices = choices + (key to backup); choicesChanged = true }
     fun cancel() { preview = null }
     fun activateTable(id: String) { activate = if (activate == id) null else id; cancel() }
     fun replaceTable(id: String) { replace = if (id in replace) replace - id else replace + id; cancel() }
@@ -42,7 +44,7 @@ class BackupSession(private val app: Application, private val model: SettingsMod
             if (apply) {
                 preview = null
                 model.afterRestore(result.lines())
-            } else preview = result
+            } else { preview = result; choicesChanged = false }
         }
         publish
     }
@@ -54,6 +56,11 @@ class BackupSession(private val app: Application, private val model: SettingsMod
     }
 
     fun load(uri: Uri? = null) = model.work {
+        val name = uri?.let {
+            app.contentResolver.query(it,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: it.lastPathSegment
+        }.orEmpty()
         val file = uri?.let { File.createTempFile("restore-", ".mwb", app.cacheDir) }
         try {
             if (uri != null && file != null) {
@@ -75,6 +82,7 @@ class BackupSession(private val app: Application, private val model: SettingsMod
             val rows = result.getJSONArray("items")
             val publish: () -> Unit = {
                 source?.delete()
+                sourceName = name
                 source = file
                 items = (0 until rows.length()).map(rows::getJSONObject)
                 selected = emptySet()
@@ -111,6 +119,7 @@ fun BackupSettings(model: SettingsModel) {
     }
     OutlinedButton(onClick = { session.load() }, enabled = !model.busy) { Text("选择本机备份项目") }
     OutlinedButton(onClick = { open.launch(arrayOf("*/*")) }, enabled = !model.busy) { Text("打开备份包") }
+    if (session.source != null) Text("备份包 · ${session.sourceName}")
     session.items.forEach { item ->
         val id = item.getString("id")
         val selected = id in session.selected
@@ -153,9 +162,10 @@ fun BackupSettings(model: SettingsModel) {
                     TableChoice(conflict.getString("label"), chosen?.let { options[if(it) 1 else 0].first } ?: "请选择",
                         options, !model.busy) { session.choose(key,it == "remote") }
                 }
+                if (session.choicesChanged) OutlinedButton(onClick = { session.restore(false) }, enabled = !model.busy) { Text("更新冲突预览") }
                 if (result.getJSONArray("warnings").length() > 0) OutlinedButton(onClick = { backupLocal.launch("MyWubi-local.mwb") }, enabled = !model.busy) { Text("先备份本机数据") }
                 if (model.dirty) Text("请先保存设置草稿，再应用恢复。")
-                Button(onClick = { session.restore(true) }, enabled = enabled && ready && !model.dirty) { Text(result.getString("confirmation")) }
+                Button(onClick = { session.restore(true) }, enabled = enabled && ready && !session.choicesChanged && !model.dirty) { Text(result.getString("confirmation")) }
                 OutlinedButton(onClick = session::cancel, enabled = !model.busy) { Text("取消") }
             }
         }

@@ -71,6 +71,124 @@ fn materialize(path: &Path) {
 }
 
 #[test]
+fn moving_equal_weight_candidates_round_trips_the_tie_order() {
+    use core_engine::{
+        runtime::{LoadPolicy, RuntimeBuilder},
+        session::{HostContext, HostOutcome, Session},
+        Action, BehaviorProfile, Dictionary,
+    };
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let (src, _) = setup(a.path(), "a", 0, 0);
+    let (dst, _) = setup(b.path(), "b", 0, 0);
+    for dir in [a.path(), b.path()] {
+        fs::write(dir.join("tables/wubi86.dict"), "a\t甲\t8\na\t乙\t8\n").unwrap();
+    }
+    let main = a.path().join("tables/wubi86.dict");
+    let dict = Dictionary::load(&main).unwrap();
+    let rows = dict.exact("a");
+    let first = rows[1].word.clone();
+    let mut user =
+        UserDictionary::for_edit(&a.path().join("tables/user.dict"), Some(&main)).unwrap();
+    user.move_to_rank(&dict, "a", &first, 1).unwrap();
+    let opts = Options {
+        selected: ["manual".into()].into(),
+        ..Default::default()
+    };
+    let file = b.path().join("rank.mwb");
+    export(&src, &file, &opts.selected);
+    apply(&dst, &file, &opts);
+    let runtime = RuntimeBuilder::build(
+        dst.clone(),
+        Config::load(&dst).unwrap(),
+        BehaviorProfile::TouchV1,
+        LoadPolicy::Reload,
+    )
+    .unwrap();
+    let mut session = Session::new(&runtime, BehaviorProfile::TouchV1, HostContext::default());
+    let edit = session.prepare(Action::InputCode('a')).unwrap();
+    session.acknowledge(edit.token, HostOutcome::Applied);
+    assert_eq!(session.candidate_window(0, 3).candidates[0].text, first);
+}
+
+#[test]
+fn three_confirmed_pc_selections_after_import_return_to_phone_once() {
+    use core_engine::{
+        runtime::{LoadPolicy, RuntimeBuilder},
+        session::{HostContext, HostOutcome, Session},
+        Action, BehaviorProfile,
+    };
+    let phone = tempfile::tempdir().unwrap();
+    let pc = tempfile::tempdir().unwrap();
+    let (src, phone_stats) = setup(phone.path(), "phone", 10, 0);
+    let (dst, pc_stats) = setup(pc.path(), "pc", 0, 0);
+    fs::remove_file(&pc_stats).unwrap();
+    let mut cfg = Config::load(&dst).unwrap();
+    cfg.frequency.record = true;
+    cfg.basic.auto_commit_unique = false;
+    cfg.save(&dst).unwrap();
+    materialize(&src);
+    let file = phone.path().join("roundtrip.mwb");
+    let opts = Options {
+        selected: ["learning".into()].into(),
+        ..Default::default()
+    };
+    export(&src, &file, &opts.selected);
+    apply(&dst, &file, &opts);
+    let runtime = RuntimeBuilder::build(
+        dst.clone(),
+        cfg,
+        BehaviorProfile::TouchV1,
+        LoadPolicy::Reload,
+    )
+    .unwrap();
+    let mut session = Session::new(&runtime, BehaviorProfile::TouchV1, HostContext::default());
+    let observe = |left: &str| core_engine::personal::Context {
+        left: Some(left.into()),
+        right: Some("尾".into()),
+        selected: Some(String::new()),
+        ..Default::default()
+    };
+    session.observe_frequency(observe(""));
+    let mut text = String::new();
+    for _ in 0..3 {
+        let edit = session.prepare(Action::InputCode('a')).unwrap();
+        session.acknowledge(edit.token, HostOutcome::Applied);
+        let window = session.candidate_window(0, 4);
+        assert_eq!(
+            window
+                .candidates
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            ["乙", "甲"]
+        );
+        let edit = session
+            .prepare(Action::SelectCandidate(
+                window.query_revision,
+                window.candidates[0].id,
+            ))
+            .unwrap();
+        session.acknowledge(edit.token, HostOutcome::Applied);
+        text.push('乙');
+        session.observe_frequency(observe(&text));
+    }
+    assert_eq!(
+        frequency::statistics(&pc_stats).unwrap().counts["a"]["乙"],
+        13
+    );
+    materialize(&dst);
+    export(&dst, &file, &opts.selected);
+    apply(&src, &file, &opts);
+    apply(&src, &file, &opts);
+    assert_eq!(
+        frequency::statistics(&phone_stats).unwrap().counts["a"]["乙"],
+        13
+    );
+    assert_eq!(frequency::materialize(&src, None).unwrap().count, 0);
+}
+
+#[test]
 fn independent_counts_and_materialized_points_survive_round_trip() {
     let phone = tempfile::tempdir().unwrap();
     let pc = tempfile::tempdir().unwrap();
@@ -86,8 +204,22 @@ fn independent_counts_and_materialized_points_survive_round_trip() {
     let file = pc.path().join("backup.mwb");
     export(&a, &file, &selected);
     let preview = restore(&b, &file, &opts, None).unwrap();
-    assert_eq!(preview["conflicts"][0]["local"], "+5");
-    assert_eq!(preview["conflicts"][0]["remote"], "-7");
+    assert_eq!(
+        preview["conflicts"][0]["local"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .next(),
+        Some("+5")
+    );
+    assert_eq!(
+        preview["conflicts"][0]["remote"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .next(),
+        Some("-7")
+    );
     apply(&b, &file, &opts);
     assert_eq!(frequency::statistics(&fb).unwrap().counts["a"]["乙"], 13);
     let weights = |dir: &Path| {

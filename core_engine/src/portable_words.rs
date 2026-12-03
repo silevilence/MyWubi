@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manual {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tie_order: Vec<String>,
     pub adjustment: i64,
     pub preference: i64,
     pub move_points: i64,
@@ -19,6 +21,8 @@ pub struct Score {
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Learned {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tie_order: Vec<String>,
     #[serde(default)]
     pub sources: BTreeMap<String, Score>,
     pub points: i64,
@@ -53,6 +57,7 @@ impl Learned {
             );
         }
         Self {
+            tie_order: Vec::new(),
             points: part.learned_points,
             votes: part.learned_votes,
             sources,
@@ -73,6 +78,23 @@ impl UserDictionary {
     /// Encode the combined parts without publishing anything to the live dictionary.
     pub fn encode_portable(&self, parts: &Parts) -> Result<Vec<u8>, String> {
         let mut weights = BTreeMap::new();
+        let mut order = self.order.clone();
+        for code in parts
+            .consumed
+            .values()
+            .flat_map(|rows| rows.keys())
+            .chain(parts.manual.keys())
+        {
+            order.remove(code);
+        }
+        for code in self
+            .learned
+            .values()
+            .flat_map(|rows| rows.keys())
+            .chain(self.contributions.keys())
+        {
+            order.remove(code);
+        }
         let mut contributions = crate::frequency::Contributions::new();
         for key in &parts.words {
             weights.insert(key.clone(), 0_i64);
@@ -87,6 +109,10 @@ impl UserDictionary {
                     .or_default();
                 row.manual = value.preference;
                 row.move_points = value.move_points;
+                row.manual_order = !value.tie_order.is_empty();
+                if row.manual_order {
+                    order.insert(code.clone(), value.tie_order.clone());
+                }
                 row.move_microvotes = value.move_microvotes;
             }
         }
@@ -102,6 +128,9 @@ impl UserDictionary {
                 row.learned_points = value.points;
                 row.learned_votes = value.votes;
                 row.sources = value.sources.clone();
+                if !value.tie_order.is_empty() && !order.contains_key(code) {
+                    order.insert(code.clone(), value.tie_order.clone());
+                }
             }
         }
         let entries = weights
@@ -111,7 +140,7 @@ impl UserDictionary {
         crate::user_dictionary::encode_entries(
             &entries,
             true,
-            &self.order,
+            &order,
             &parts.consumed,
             &contributions,
         )
@@ -144,11 +173,21 @@ impl UserDictionary {
             if adjustment != 0
                 || part.manual != 0
                 || part.move_microvotes != 0
+                || part.manual_order
                 || part.move_points != 0
             {
                 result.manual.entry(entry.code.clone()).or_default().insert(
                     entry.word.clone(),
                     Manual {
+                        tie_order: if part.manual_order
+                            || part.move_points != 0
+                            || part.move_microvotes != 0
+                            || (part.learned_points == 0 && part.learned_votes == 0)
+                        {
+                            self.order.get(&entry.code).cloned().unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        },
                         adjustment,
                         preference: part.manual,
                         move_points: part.move_points,
@@ -161,10 +200,15 @@ impl UserDictionary {
                     .learned
                     .entry(entry.code.clone())
                     .or_default()
-                    .insert(
-                        entry.word.clone(),
-                        Learned::from_part(&part, &self.learned, &entry.code, &entry.word),
-                    );
+                    .insert(entry.word.clone(), {
+                        let mut learned =
+                            Learned::from_part(&part, &self.learned, &entry.code, &entry.word);
+                        if !part.manual_order {
+                            learned.tie_order =
+                                self.order.get(&entry.code).cloned().unwrap_or_default();
+                        }
+                        learned
+                    });
             }
         }
         Ok(result)

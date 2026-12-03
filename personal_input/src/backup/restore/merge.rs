@@ -40,6 +40,22 @@ fn warn(plan: &mut Plan, id: &str, label: &str, count: usize, removed: usize) {
         "{label} · 备份 {count} 条，本机独有 {removed} 条将移除，候选顺序可能改变"
     ));
 }
+fn manual_label(value: &Manual, other: &Manual) -> String {
+    let mut label = format!("{:+}", value.adjustment);
+    if value.tie_order != other.tie_order {
+        label.push_str(&format!(" · 同分顺序 {}", value.tie_order.join("、")));
+    }
+    for (name, a, b) in [
+        ("偏好", value.preference, other.preference),
+        ("调位分", value.move_points, other.move_points),
+        ("调位微票", value.move_microvotes, other.move_microvotes),
+    ] {
+        if a != b {
+            label.push_str(&format!(" · {name} {a:+}"));
+        }
+    }
+    label
+}
 fn choice(
     plan: &mut Plan,
     opts: &Options,
@@ -187,6 +203,9 @@ fn merge_learning(
                 .or_default()
                 .entry(word)
                 .or_default();
+            if current.tie_order.is_empty() {
+                current.tie_order = learned.tie_order;
+            }
             for (id, score) in learned.sources {
                 let before = parts
                     .consumed
@@ -308,8 +327,8 @@ pub(super) fn prepare(
                                 opts,
                                 "manual",
                                 &key,
-                                format!("{:+}", here.adjustment),
-                                format!("{:+}", value.adjustment),
+                                manual_label(here, value),
+                                manual_label(value, here),
                                 false,
                             )
                         {
@@ -325,7 +344,7 @@ pub(super) fn prepare(
             }
         }
         if selected("learning") {
-            let (_, bytes) = &data["learning"];
+            let (item, bytes) = &data["learning"];
             let mut stats = frequency::statistics(&frequency)?;
             let payload: Value = decode(bytes)?;
             let incoming: Learning = if payload.get("statistics").is_some() {
@@ -337,6 +356,13 @@ pub(super) fn prepare(
                     ..Default::default()
                 }
             };
+            ensure!(
+                keys(&incoming.statistics.counts)
+                    .union(&keys(&incoming.learned))
+                    .count()
+                    == item.count,
+                "学习记录数量不一致"
+            );
             merge_learning(&mut stats, &mut parts, incoming, opts, plan)?;
             plan.put(&frequency, serde_json::to_vec(&stats)?)?;
         }

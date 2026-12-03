@@ -147,6 +147,7 @@ impl UserDictionary {
             .or_default()
             .entry(word.to_owned())
             .or_default();
+        part.manual_order = true;
         let source = rows[from];
         let delta = if ranking.bayesian() {
             let scores = ranking.bayesian_group(&rows);

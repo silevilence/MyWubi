@@ -13,6 +13,7 @@ pub struct BackupUi {
     message: String,
     options: Options,
     preview: Option<Value>,
+    choices_changed: bool,
 }
 enum Event {
     List(Vec<Item>, Option<PathBuf>),
@@ -115,7 +116,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         panel.preview = None;
                         panel.message.clear();
                     }
-                    Ok(Event::Preview(value)) => panel.preview = Some(value),
+                    Ok(Event::Preview(value)) => {
+                        panel.preview = Some(value);
+                        panel.choices_changed = false;
+                    }
                     Ok(Event::Applied(value)) => {
                         panel.preview = None;
                         panel.message = format!("恢复完成\n{}", lines(&value));
@@ -265,10 +269,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 );
                                 if ui.selectable_label(chosen == Some(remote), text).clicked() {
                                     panel.options.choices.insert(key.into(), remote);
-                                    panel.preview = None;
+                                    panel.choices_changed = true;
                                 }
                             }
                         });
+                    }
+                    if panel.choices_changed && ui.button("更新冲突预览").clicked() {
+                        panel.restore(state.config_path.clone(), None);
                     }
                     let affected: BTreeSet<_> = value["warnings"]
                         .as_array()
@@ -284,7 +291,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                     if ui
                         .add_enabled(
-                            ready && panel.preview.is_some() && !state.has_unsaved_changes(),
+                            ready
+                                && !panel.choices_changed
+                                && panel.preview.is_some()
+                                && !state.has_unsaved_changes(),
                             egui::Button::new(
                                 value["confirmation"].as_str().unwrap_or("确认恢复所选项目"),
                             ),
