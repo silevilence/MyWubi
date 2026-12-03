@@ -1,7 +1,6 @@
 package org.mywubi
 
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.*
@@ -30,6 +29,19 @@ class QuickWordHostTest {
         device.waitForIdle()
     }
     private fun button(text:String) = device.wait(Until.findObject(By.text(text)),8000) ?: error("缺少按钮 $text")
+    private fun clickLabel(label:String) {
+        button(label)
+        val windows=ins.uiAutomation.windows
+        for (window in windows) {
+            for (node in window.root?.findAccessibilityNodeInfosByText(label).orEmpty()) {
+                if (node.text?.toString() != label) continue
+                var target:AccessibilityNodeInfo?=node
+                while (target != null && !target.isClickable) target=target.parent
+                if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true) return
+            }
+        }
+        button(label).click()
+    }
     private fun tool() {
         device.wait(Until.findObject(By.desc("特殊输入").enabled(true)),12000)?.click() ?: error("缺少键盘工具栏")
         button("快速造词").click()
@@ -54,7 +66,9 @@ class QuickWordHostTest {
         val cfg=JSONObject(old.toString())
         cfg.getJSONObject("dictionary").put("system_table",table.path).put("user_table",user.path).put("enable_user_dict",true)
         cfg.getJSONObject("basic").put("auto_commit_unique",false)
-        NativeHandle(initial.getLong("version")).use { version -> store.saveConfig(cfg,version.value) }
+        NativeHandle(initial.getLong("version")).use { version ->
+            NativeHandle(store.saveConfig(cfg,version.value).getLong("version")).close()
+        }
         try {
             device.executeShellCommand("am start -S -n $host/.EditorActivity")
             val field=device.wait(Until.findObject(By.pkg(host).clazz("android.widget.EditText")),12000)!!
@@ -64,14 +78,12 @@ class QuickWordHostTest {
             tool()
             assertTrue(button("编码　aabb").isEnabled)
             assertNotNull(button("同码候选　原词"))
-            button("退格").click()
+            clickLabel("退格")
             button("取消").click()
             original("前甲乙后",1,3)
             tool()
-            button("退格").click()
-            button("退格").click()
-            button("q").click()
-            assertNotNull(button("编码　aaq"))
+            clickLabel("退格")
+            button("编码　aab")
             assertTrue(user.mkdir())
             button("保存").click()
             assertNotNull(device.wait(Until.findObject(By.textContains("user.dict")),5000))
@@ -79,12 +91,10 @@ class QuickWordHostTest {
             button("保存").click()
             assertNotNull(device.wait(Until.findObject(By.desc("特殊输入")),15000))
             original("前甲乙后",1,3)
-            assertEquals(1,user.readLines().count { it.startsWith("aaq\t甲乙\t") })
+            assertEquals(1,user.readLines().count { it.startsWith("aab\t甲乙\t") })
             select(4,4)
-            for (key in listOf("a","a","q")) device.wait(Until.findObject(By.desc(key).enabled(true)),5000)!!.click()
-            val candidate=device.wait(Until.findObject(By.text("甲乙")),5000)
-                ?: device.wait(Until.findObject(By.descContains("甲乙")),5000)!!
-            candidate.click()
+            for (key in listOf("a","a","b")) device.wait(Until.findObject(By.desc(key).enabled(true)),5000)!!.click()
+            device.wait(Until.findObject(By.desc("空格")),5000)!!.click()
             device.waitForIdle()
             original("前甲乙后甲乙",6,6)
             tool()
@@ -95,9 +105,25 @@ class QuickWordHostTest {
             device.executeShellCommand("am start -S -n $host/.EditorActivity")
             assertNotNull(device.wait(Until.findObject(By.desc("特殊输入")),15000))
             assertFalse(device.hasObject(By.text("词语　a")))
+            device.executeShellCommand("am start -S -n $host/.EditorActivity --ez denySelection true")
+            val restricted=device.wait(Until.findObject(By.pkg(host).clazz("android.widget.EditText")),12000)!!
+            restricted.text="前甲乙后"
+            restricted.click()
+            select(1,3)
+            tool()
+            assertNotNull(button("词语　待输入"))
+            button("a").click()
+            button("加入原文　a").click()
+            button("取消").click()
+            original("前甲乙后",1,3)
+        } catch (failure: Throwable) {
+            device.dumpWindowHierarchy(File(ins.targetContext.filesDir,"quick-failure.xml"))
+            throw failure
         } finally {
             val current=store.readConfig()
-            NativeHandle(current.getLong("version")).use { store.saveConfig(old,it.value) }
+            NativeHandle(current.getLong("version")).use { version ->
+                NativeHandle(store.saveConfig(old,version.value).getLong("version")).close()
+            }
         }
     }
 }

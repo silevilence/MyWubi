@@ -141,8 +141,11 @@ internal fun PhraseRuleEditor(path: File, header: JSONObject, enabled: Boolean, 
             OutlinedTextField(word,{word=it},modifier=Modifier.semantics { contentDescription="试算示例词" },singleLine=true,label={Text("示例词")})
             val max = header.optInt("max_code_len")
             if (max in 1..255 && word.isNotEmpty()) {
-                val result = remember(table,scheme,max,word,choices) { phrasePreview(table,scheme,max,word,choices) }
-                PhraseResult(result) { i,c -> choices=choices+(i to c) }
+                val rulesJson = scheme.toString()
+                key(rulesJson, max, word, choices) {
+                    val result = remember(table) { phrasePreview(table, scheme, max, word, choices) }
+                    PhraseResult(result) { i,c -> choices=choices+(i to c) }
+                }
             }
         }
     }

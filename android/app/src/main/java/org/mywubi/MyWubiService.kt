@@ -101,6 +101,7 @@ class MyWubiService : InputMethodService() {
         if (destroyed) return
         val ticket = loads.next()
         val previousConfig = lastConfig?.let { JSONObject(it.toString()) }
+        val savedWord = quickWord?.waitingForReload == true
         val hasRuntime = runtime != null
         val requested = updates.getString("requested", "initial")
         loader.execute {
@@ -113,7 +114,7 @@ class MyWubiService : InputMethodService() {
                 val skin = runCatching { loadSkinAppearance(path, nextConfig) }
                 val nextKeyboard = listOf("Main","Pinyin","English").associateWith {mode -> runCatching { restoreKeyboard(path, nextConfig,mode) } }
                 val nextChoices = runCatching { mainKeyboardChoices(path, nextConfig) }.getOrDefault(emptyList())
-                val appearanceOnly = hasRuntime && previousConfig != null && previousConfig.toString() != nextConfig.toString() && NativeBridge.objectCall(
+                val appearanceOnly = !savedWord && hasRuntime && previousConfig != null && previousConfig.toString() != nextConfig.toString() && NativeBridge.objectCall(
                     "SameInputConfiguration", "previous" to previousConfig, "current" to nextConfig).getBoolean("same")
                 if (appearanceOnly) {
                     main.post {

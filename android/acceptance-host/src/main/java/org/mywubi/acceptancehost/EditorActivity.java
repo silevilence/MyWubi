@@ -1,6 +1,6 @@
 package org.mywubi.acceptancehost;
 
-/** Independent OS editor: no JNI, model, IME mocks, or connection overrides. */
+/** Independent OS editor. Tests can optionally withhold selection reads. */
 public final class EditorActivity extends android.app.Activity {
     private android.widget.EditText editor;
     private boolean showOnFirstFocus = true;
@@ -20,7 +20,19 @@ public final class EditorActivity extends android.app.Activity {
 
     @Override public void onCreate(android.os.Bundle state) {
         super.onCreate(state);
-        editor = new android.widget.EditText(this);
+        if (getIntent().getBooleanExtra("denySelection", false)) {
+            editor = new android.widget.EditText(this) {
+                @Override public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo info) {
+                    android.view.inputmethod.InputConnection connection = super.onCreateInputConnection(info);
+                    if (connection == null) return null;
+                    return new android.view.inputmethod.InputConnectionWrapper(connection, false) {
+                        @Override public CharSequence getSelectedText(int flags) { return null; }
+                    };
+                }
+            };
+        } else {
+            editor = new android.widget.EditText(this);
+        }
         editor.setId(1);
         editor.setInputType(getIntent().getIntExtra("inputType",
             android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE));
