@@ -30,17 +30,21 @@ pub fn shell_for(engine: &Path) -> PathBuf {
 fn command(shell: &Path) -> String {
     format!("\"{}\" --start-input-engine", shell.display())
 }
-pub fn enabled(shell: &Path) -> bool {
-    RegKey::predef(HKEY_CURRENT_USER)
+pub fn enabled(shell: &Path) -> io::Result<bool> {
+    match RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(RUN)
         .and_then(|key| key.get_value::<String, _>(NAME))
-        .is_ok_and(|value| value.eq_ignore_ascii_case(&command(shell)))
+    {
+        Ok(value) => Ok(value.eq_ignore_ascii_case(&command(shell))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 pub fn set_enabled(shell: &Path, enable: bool) -> io::Result<()> {
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN)?;
     if enable {
         key.set_value(NAME, &command(shell))
-    } else if enabled(shell) {
+    } else if enabled(shell)? {
         key.delete_value(NAME)
     } else {
         Ok(())

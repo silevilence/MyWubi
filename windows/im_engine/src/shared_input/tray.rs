@@ -143,7 +143,7 @@ impl Tray {
             };
             AppendMenuW(menu, restart, RESTART, w!("重启引擎"))?;
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
-            let check = if engine_startup::enabled(&self.shell) {
+            let check = if engine_startup::enabled(&self.shell).unwrap_or(false) {
                 MF_CHECKED
             } else {
                 MF_UNCHECKED
@@ -187,9 +187,8 @@ impl Tray {
                     })
                     .map_err(|_| io::ErrorKind::BrokenPipe.into())
             }
-            LOGON => {
-                engine_startup::set_enabled(&self.shell, !engine_startup::enabled(&self.shell))
-            }
+            LOGON => engine_startup::enabled(&self.shell)
+                .and_then(|enabled| engine_startup::set_enabled(&self.shell, !enabled)),
             _ => Ok(()),
         };
         if let Err(error) = result {

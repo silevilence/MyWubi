@@ -16,6 +16,20 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         "输入法管理",
         "管理 Windows 注册状态，使用 Win+Space 切换输入法。",
     );
+    crate::ui_style::card(ui, "输入引擎", |ui| {
+        if !state.desktop_effects {
+            ui.weak("独立配置模式无法修改当前用户的登录启动项");
+            return;
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+        if let Err(error) = login_startup(ui, state) {
+            ui.colored_label(
+                crate::ui_style::WARNING,
+                format!("无法读取登录启动项：{error}"),
+            );
+        }
+    });
     crate::ui_style::card(ui, "安装与启用", |ui| {
         // TIP 注册/卸载需要管理员权限。非管理员运行时仅显示状态与提升入口，
         // 不直接调用 tip_manager（避免 COM 调用静默失败或权限错误）。
@@ -71,6 +85,21 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             }
         }
     });
+}
+
+fn login_startup(ui: &mut Ui, state: &mut AppState) -> std::io::Result<()> {
+    use tip_manager::engine_startup;
+    let mut directory = std::env::current_exe()?;
+    directory.pop();
+    let shell = engine_startup::shell_for(&directory);
+    let mut enabled = engine_startup::enabled(&shell)?;
+    if ui.checkbox(&mut enabled, "登录时启动").changed() {
+        state.status_msg = engine_startup::set_enabled(&shell, enabled)
+            .err()
+            .map(|error| format!("无法修改登录启动项：{error}"));
+    }
+    ui.small("登录 Windows 时自动启动输入引擎。更改立即生效。");
+    Ok(())
 }
 
 fn status_badge(ui: &mut Ui, color: egui::Color32, text: &str) {
