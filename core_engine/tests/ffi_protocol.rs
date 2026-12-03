@@ -43,6 +43,41 @@ fn release(ids: &[u64]) {
 }
 
 #[test]
+fn phrase_trial_updates_segments_and_reopens_the_saved_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scheme.dict");
+    std::fs::write(&path, "aaaa\t甲\nbbbb\t乙\ncccc\t丙\ndddd\t丁\nefee\t戊\n").unwrap();
+    let open = || ok(json!({"op":"OpenPhraseTable","path":path}));
+    let table = open();
+    let mut scheme = json!({"mode":"custom","rules":[{"min":4,"max":0,"segments":[{"character":4,"first":1,"last":2}]}]});
+    let preview = |table: &Value, scheme: &Value| {
+        ok(
+            json!({"op":"PreviewPhrase","handle":table["handle"],"scheme":scheme,"max_len":4,"word":"甲乙丙丁戊","choices":{}}),
+        )
+    };
+    assert_eq!(preview(&table, &scheme)["code"], "dd");
+    scheme["rules"][0]["segments"][0]["character"] = json!(0);
+    let expected = preview(&table, &scheme);
+    assert_eq!(expected["code"], "ef");
+    assert_eq!(expected["characters"][4]["spans"], json!([[1, 2]]));
+    let mut draft = ok(json!({"op":"ReadTable","path":path}));
+    draft["config"]["phrase"] = scheme;
+    let saved = ok(
+        json!({"op":"SaveTable","original":path,"target":path,"expected":draft["version"],"config":draft["config"],"entries":draft["entries"]}),
+    );
+    let reopened = open();
+    assert_eq!(preview(&reopened, &reopened["scheme"]), expected);
+    for id in [
+        &table["handle"],
+        &reopened["handle"],
+        &draft["version"],
+        &saved["version"],
+    ] {
+        release(&[id.as_u64().unwrap()]);
+    }
+}
+
+#[test]
 fn skin_resolution_leaves_pending_input_and_candidate_identity_unchanged() {
     let (dir, runtime, session) = fixture();
     let plan = ok(json!({"op":"Prepare","session":session,"action":{"InputCode":"a"}}));

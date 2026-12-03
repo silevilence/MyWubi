@@ -14,6 +14,7 @@ pub struct TableEditor {
     pub reference_picker: Option<(bool, std::sync::mpsc::Receiver<Option<PathBuf>>)>,
     path: PathBuf,
     pub config: TableConfig,
+    pub phrase_trial: crate::phrase_ui::Trial,
     pub wildcard_key: String,
     pub repeat_key: String,
     pub entries: Vec<Entry>,
@@ -37,6 +38,7 @@ impl Default for TableEditor {
             reference_picker: None,
             path: PathBuf::new(),
             config: TableConfig::default(),
+            phrase_trial: Default::default(),
             wildcard_key: String::new(),
             repeat_key: String::new(),
             entries: Vec::new(),
@@ -179,6 +181,7 @@ impl TableEditor {
         entry.code = self.code.trim().to_string();
         entry.word = self.word.trim().to_string();
         entry.weight = i64::from(self.weight);
+        self.phrase_trial.index = None;
         self.dirty = true;
         self.refresh_filter();
         self.refresh_validation();

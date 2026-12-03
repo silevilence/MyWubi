@@ -553,6 +553,9 @@ fn show_table_editor(ui: &mut Ui, state: &mut AppState) {
             );
             ui.label("临时拼音的单引号用于分隔；临时英文的标点按原文输入，不触发标点选词快捷键。");
         });
+        ui.collapsing("造词规则与试算", |ui| {
+            changed |= crate::phrase_ui::edit(ui, editor);
+        });
         ui.collapsing("YAML 头预览", |ui| {
             match editor
                 .draft_config()

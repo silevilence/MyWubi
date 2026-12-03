@@ -19,6 +19,7 @@ mod model_components;
 mod model_downloads;
 pub mod panels;
 pub mod personal_panel;
+pub mod phrase_ui;
 pub mod save;
 #[cfg(windows)]
 pub mod skin_association;

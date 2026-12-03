@@ -170,6 +170,16 @@ enum Request {
         config: Config,
         expected: u64,
     },
+    OpenPhraseTable {
+        path: PathBuf,
+    },
+    PreviewPhrase {
+        handle: u64,
+        scheme: crate::phrase::Scheme,
+        max_len: u8,
+        word: String,
+        choices: std::collections::BTreeMap<usize, String>,
+    },
     ReadTable {
         path: PathBuf,
     },
@@ -280,6 +290,7 @@ fn session_error(e: SessionError) -> ProtocolError {
 }
 
 enum Object {
+    Phrase(crate::phrase::FullCodeIndex),
     Runtime(Arc<RuntimeSnapshot>),
     Session(Box<Session>),
     Version(PathBuf, FileVersion),
@@ -298,6 +309,7 @@ impl Registry {
             .filter(|v| *v < (1 << 60))
             .ok_or_else(|| err(8, "handle space exhausted"))?;
         let kind = match &value {
+            Object::Phrase(_) => 0,
             Object::Runtime(_) => 1,
             Object::Session(_) => 2,
             Object::Version(..) => 3,
@@ -564,6 +576,19 @@ impl Registry {
                 .map_err(data_error)?;
                 json!({"version":self.version(path,v)?,"config":config})
             }
+            Request::OpenPhraseTable { .. } => return Err(err(8, "invalid phrase table dispatch")),
+            Request::PreviewPhrase {
+                handle,
+                scheme,
+                max_len,
+                word,
+                choices,
+            } => {
+                let Some(Object::Phrase(index)) = self.objects.get(&handle) else {
+                    return Err(invalid());
+                };
+                json!(index.preview(&scheme, max_len, &word, &choices))
+            }
             Request::ReadTableConfig { path } => {
                 json!(crate::read_table_config(&path).map_err(|e| err(5, e.to_string()))?)
             }
@@ -696,6 +721,12 @@ pub fn call_with_clock(bytes: &[u8], clock: Arc<dyn crate::shortcut_time::Clock>
             return Err(err(1, "unsupported protocol version"));
         }
         match envelope.request {
+            Request::OpenPhraseTable { path } => {
+                let (config,entries) = read_table(path).map_err(|e| err(5,e.to_string()))?;
+                let index=crate::phrase::FullCodeIndex::new(&entries);
+                let handle=REGISTRY.lock().insert(Object::Phrase(index))?;
+                Ok(json!({"handle":handle,"scheme":config.phrase,"max_len":config.max_code_len,"preset":crate::phrase::wubi_rules()}))
+            }
             Request::BuildRuntime { path } => {
                 let config = Config::load(&path).map_err(|e| err(5, e.to_string()))?;
                 let runtime = RuntimeBuilder::build(
