@@ -3,7 +3,7 @@ use crate::{frequency::Counts, Dictionary, UserDictionary};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manual {
     pub adjustment: i64,
     pub preference: i64,
@@ -11,12 +11,54 @@ pub struct Manual {
     pub move_microvotes: i64,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Learned {
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Score {
     pub points: i64,
     pub votes: u64,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Learned {
+    #[serde(default)]
+    pub sources: BTreeMap<String, Score>,
+    pub points: i64,
+    pub votes: u64,
+}
+
+impl Learned {
+    pub(crate) fn from_part(
+        part: &crate::frequency::Contribution,
+        consumed: &BTreeMap<String, Counts>,
+        code: &str,
+        word: &str,
+    ) -> Self {
+        let mut sources = part.sources.clone();
+        if sources.is_empty() && (part.learned_points != 0 || part.learned_votes != 0) {
+            let ids: Vec<_> = consumed
+                .iter()
+                .filter(|(_, rows)| rows.get(code).is_some_and(|r| r.contains_key(word)))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let id = if ids.len() == 1 {
+                ids[0].clone()
+            } else {
+                String::new()
+            };
+            sources.insert(
+                id,
+                Score {
+                    points: part.learned_points,
+                    votes: part.learned_votes,
+                },
+            );
+        }
+        Self {
+            points: part.learned_points,
+            votes: part.learned_votes,
+            sources,
+        }
+    }
+}
 pub type Rows<T> = BTreeMap<String, BTreeMap<String, T>>;
 
 #[derive(Default)]
@@ -59,6 +101,7 @@ impl UserDictionary {
                     .or_default();
                 row.learned_points = value.points;
                 row.learned_votes = value.votes;
+                row.sources = value.sources.clone();
             }
         }
         let entries = weights
@@ -92,7 +135,7 @@ impl UserDictionary {
                 .contributions
                 .get(&entry.code)
                 .and_then(|r| r.get(&entry.word))
-                .copied()
+                .cloned()
                 .unwrap_or_default();
             let adjustment = entry
                 .weight
@@ -120,10 +163,7 @@ impl UserDictionary {
                     .or_default()
                     .insert(
                         entry.word.clone(),
-                        Learned {
-                            points: part.learned_points,
-                            votes: part.learned_votes,
-                        },
+                        Learned::from_part(&part, &self.learned, &entry.code, &entry.word),
                     );
             }
         }

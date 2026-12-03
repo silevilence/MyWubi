@@ -1,4 +1,5 @@
 use super::*;
+mod merge;
 use anyhow::{bail, Context};
 use core_engine::{config::ValidationContext, expressions::ExpressionLibrary, skin::Package};
 use sha2::{Digest, Sha256};
@@ -10,6 +11,17 @@ pub struct Options {
     pub selected: BTreeSet<String>,
     pub replace_tables: BTreeSet<String>,
     pub activate: Option<String>,
+    pub modes: BTreeMap<String, Mode>,
+    pub choices: BTreeMap<String, bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Skip,
+    #[default]
+    Merge,
+    Replace,
 }
 
 struct Change {
@@ -21,6 +33,9 @@ struct Change {
 struct Plan {
     changes: Vec<Change>,
     lines: Vec<String>,
+    conflicts: Vec<Value>,
+    warnings: Vec<Value>,
+    guards: Vec<fs::File>,
 }
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::read(path) {
@@ -57,7 +72,12 @@ impl Plan {
     }
     fn revision(&self, options: &Options) -> Result<String> {
         let mut hash = Sha256::new();
-        hash.update(serde_json::to_vec(&(options, &self.lines))?);
+        hash.update(serde_json::to_vec(&(
+            options,
+            &self.lines,
+            &self.conflicts,
+            &self.warnings,
+        ))?);
         for c in &self.changes {
             hash.update(serde_json::to_vec(&(
                 &c.target,
@@ -425,37 +445,7 @@ pub(super) fn execute(
                 ));
                 config[key] = value;
             }
-            "words" => {
-                let incoming: Vec<(String, String)> = serde_json::from_slice(bytes)?;
-                ensure!(incoming.len() == item.count, "自造词数量不一致");
-                let dict = Dictionary::load(&main)?;
-                let book = UserDictionary::for_edit(&user, Some(&main))?;
-                let mut parts = book.portable_parts(&dict).map_err(anyhow::Error::msg)?;
-                let mut words: BTreeSet<_> = parts.words.into_iter().collect();
-                let mut added = 0;
-                for (code, word) in incoming {
-                    if !book
-                        .entries()
-                        .iter()
-                        .any(|r| r.code == code && r.word == word)
-                        && !dict.exact(&code).iter().any(|r| r.word == word)
-                        && words.insert((code, word))
-                    {
-                        added += 1;
-                    }
-                }
-                parts.words = words.into_iter().collect();
-                if added > 0 {
-                    plan.put(
-                        &user,
-                        book.encode_portable(&parts).map_err(anyhow::Error::msg)?,
-                    )?;
-                }
-                plan.lines.push(format!(
-                    "自造词 · 新增 {added}，复用 {}",
-                    item.count - added
-                ));
-            }
+            "words" | "manual" | "learning" | "prediction" => {}
             "layout" => {
                 if !cfg!(target_os = "android") {
                     plan.lines
@@ -509,9 +499,6 @@ pub(super) fn execute(
                     plan.lines.push(format!("恢复 · {name}"));
                 }
             }
-            "manual" | "learning" | "prediction" => plan
-                .lines
-                .push(format!("跳过 · {} 尚未选择导入策略", item.label)),
             _ => bail!("未知备份类别"),
         }
     }
@@ -526,13 +513,23 @@ pub(super) fn execute(
     } else {
         ValidationContext::DesktopSave
     })?;
+    merge::prepare(path, &main, &user, &next, &data, options, &mut plan)?;
     if serde_json::to_value(&old)? != serde_json::to_value(&next)? {
         plan.put(path, next.to_string_toml()?.into_bytes())?;
     }
     let token = plan.revision(options)?;
     if let Some(expected) = revision {
         ensure!(expected == token, "预览后内容已变化，请重新预览");
+        ensure!(
+            plan.conflicts.iter().all(|c| c["required"] != true
+                || options
+                    .choices
+                    .contains_key(c["key"].as_str().unwrap_or(""))),
+            "请先选择旧记录的取值并重新预览"
+        );
         plan.apply()?;
     }
-    Ok(json!({"lines":plan.lines,"revision":token}))
+    Ok(
+        json!({"lines":plan.lines,"revision":token,"conflicts":plan.conflicts,"warnings":plan.warnings}),
+    )
 }

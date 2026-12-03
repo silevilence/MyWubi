@@ -23,11 +23,16 @@ class BackupSession(private val app: Application, private val model: SettingsMod
     var activate by mutableStateOf<String?>(null); private set
     var replace by mutableStateOf(emptySet<String>()); private set
     var preview by mutableStateOf<JSONObject?>(null); private set
+    var modes by mutableStateOf(emptyMap<String,String>()); private set
+    var choices by mutableStateOf(emptyMap<String,Boolean>()); private set
+    fun strategy(id: String, value: String) { modes = modes + (id to value); cancel() }
+    fun choose(key: String, backup: Boolean) { choices = choices + (key to backup); cancel() }
     fun cancel() { preview = null }
     fun activateTable(id: String) { activate = if (activate == id) null else id; cancel() }
     fun replaceTable(id: String) { replace = if (id in replace) replace - id else replace + id; cancel() }
     fun restore(apply: Boolean) = model.work {
         val options = JSONObject().put("selected", JSONArray(selected.toList()))
+            .put("modes", JSONObject(modes)).put("choices", JSONObject(choices))
             .put("replace_tables", JSONArray(replace.toList())).put("activate", activate)
         val request = JSONObject().put("action", "Restore").put("file", checkNotNull(source).path).put("options", options)
         if (apply) request.put("revision", checkNotNull(preview).getString("revision"))
@@ -73,7 +78,7 @@ class BackupSession(private val app: Application, private val model: SettingsMod
                 source = file
                 items = (0 until rows.length()).map(rows::getJSONObject)
                 selected = emptySet()
-                activate = null; replace = emptySet(); cancel()
+                activate = null; replace = emptySet(); modes = emptyMap(); choices = emptyMap(); cancel()
                 model.backupMessage("")
             }
             publish
@@ -110,6 +115,11 @@ fun BackupSettings(model: SettingsModel) {
             Checkbox(selected, onCheckedChange = null)
             Text("${item.getString("label")}（${item.getInt("count")} 项，${item.getLong("bytes")} 字节） · ${item.getString("platform")}")
         }
+        if (session.source != null && selected && id in listOf("manual","learning","prediction")) {
+            val strategies = listOf("不导入" to "skip","融合" to "merge","覆盖" to "replace")
+            TableChoice("导入方式", strategies.first { it.second == (session.modes[id] ?: "merge") }.first,
+                strategies, !model.busy) { session.strategy(id,it) }
+        }
         if (session.source != null && selected && item.getString("kind") == "table") {
             SettingToggle("导入后启用这张码表", session.activate == id, !model.busy) { session.activateTable(id) }
             SettingToggle("允许替换同名码表（默认另存）", id in session.replace, !model.busy) { session.replaceTable(id) }
@@ -127,8 +137,20 @@ fun BackupSettings(model: SettingsModel) {
             Button(onClick = { session.restore(false) }, enabled = enabled) { Text("预览恢复") }
             session.preview?.let { result ->
                 Text(result.lines())
+                val conflicts = result.getJSONArray("conflicts")
+                var ready = true
+                for (i in 0 until conflicts.length()) {
+                    val conflict = conflicts.getJSONObject(i)
+                    val key = conflict.getString("key")
+                    val chosen = session.choices[key] ?: if (conflict.getBoolean("required")) null else false
+                    if (chosen == null) ready = false
+                    val options = listOf("本机 ${conflict.getString("local")}" to "local",
+                        "备份 ${conflict.getString("remote")}" to "remote")
+                    TableChoice(conflict.getString("label"), chosen?.let { options[if(it) 1 else 0].first } ?: "请选择",
+                        options, !model.busy) { session.choose(key,it == "remote") }
+                }
                 if (model.dirty) Text("请先保存设置草稿，再应用恢复。")
-                Button(onClick = { session.restore(true) }, enabled = enabled && !model.dirty) { Text("确认恢复所选项目") }
+                Button(onClick = { session.restore(true) }, enabled = enabled && ready && !model.dirty) { Text("确认恢复所选项目") }
                 OutlinedButton(onClick = session::cancel, enabled = !model.busy) { Text("取消") }
             }
         }

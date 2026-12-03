@@ -17,7 +17,7 @@ use std::{
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 mod restore;
-pub use restore::Options;
+pub use restore::{Mode, Options};
 
 const LIMIT: u64 = 512 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -54,12 +54,14 @@ impl Speed {
 }
 
 /// Keep portable learned counts separate from dictionary points and manual preferences.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub(crate) struct Contribution {
     pub manual: i64,
     pub learned_points: i64,
     pub learned_votes: u64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, crate::portable_words::Score>,
     pub move_points: i64,
     pub move_microvotes: i64,
 }
@@ -81,12 +83,21 @@ pub fn store_path(config: &Path, table: &Path) -> Option<PathBuf> {
     )
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct History {
+    pub revision: u64,
+    pub counts: Counts,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Statistics {
     // A store identity distinguishes independent devices when a user dictionary is imported.
     pub id: String,
     pub counts: Counts,
-    scales: BTreeMap<String, i64>,
+    pub scales: BTreeMap<String, i64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, History>,
 }
 
 pub fn statistics(path: &Path) -> io::Result<Statistics> {
@@ -100,6 +111,57 @@ pub fn statistics(path: &Path) -> io::Result<Statistics> {
 pub(crate) type Scores = BTreeMap<String, BTreeMap<String, i64>>;
 
 impl Statistics {
+    pub fn histories(&self) -> BTreeMap<String, History> {
+        if self.sources.is_empty() && (!self.id.is_empty() || !self.counts.is_empty()) {
+            return BTreeMap::from([(
+                self.id.clone(),
+                History {
+                    revision: 0,
+                    counts: self.counts.clone(),
+                },
+            )]);
+        }
+        self.sources.clone()
+    }
+
+    pub fn set_histories(&mut self, sources: BTreeMap<String, History>) -> Result<(), String> {
+        let mut totals = Counts::new();
+        for history in sources.values() {
+            for (code, words) in &history.counts {
+                for (word, n) in words {
+                    let total = totals
+                        .entry(code.clone())
+                        .or_default()
+                        .entry(word.clone())
+                        .or_default();
+                    *total = total.checked_add(*n).ok_or("学习次数超出范围")?;
+                }
+            }
+        }
+        self.counts = totals;
+        self.sources = sources;
+        Ok(())
+    }
+
+    fn consumed(&self, ledger: &BTreeMap<String, Counts>) -> Counts {
+        if self.sources.is_empty() {
+            return ledger.get(&self.id).cloned().unwrap_or_default();
+        }
+        let mut totals = Counts::new();
+        for counts in self.sources.keys().filter_map(|id| ledger.get(id)) {
+            for (code, words) in counts {
+                for (word, n) in words {
+                    let total = totals
+                        .entry(code.clone())
+                        .or_default()
+                        .entry(word.clone())
+                        .or_default();
+                    *total = total.saturating_add(*n);
+                }
+            }
+        }
+        totals
+    }
     pub(crate) fn scores(&self, saved: &Counts) -> Scores {
         let mut scores = Scores::new();
         for (code, words) in &self.counts {
@@ -188,12 +250,9 @@ impl Ranking {
     }
 
     fn components(&self, row: &crate::Entry) -> (i128, i128, i64) {
-        let part = self
-            .parts
-            .get(&row.code)
-            .and_then(|r| r.get(&row.word))
-            .copied()
-            .unwrap_or_default();
+        let part = self.parts.get(&row.code).and_then(|r| r.get(&row.word));
+        let default_part = Contribution::default();
+        let part = part.unwrap_or(&default_part);
         let count = |table: &Counts| {
             i128::from(
                 table
@@ -268,11 +327,10 @@ impl Ranking {
         data: &Statistics,
         user: Option<&crate::UserDictionary>,
     ) -> Self {
-        let empty = Counts::new();
-        let saved = user.and_then(|u| u.learned.get(&data.id)).unwrap_or(&empty);
+        let saved = user.map(|u| data.consumed(&u.learned)).unwrap_or_default();
         let mut result = Self {
             scores: if config.algorithm == Algorithm::GapWeighted {
-                data.scores(saved)
+                data.scores(&saved)
             } else {
                 Scores::new()
             },
@@ -340,7 +398,9 @@ pub fn materialize(config_path: &Path, confirm: Option<&str>) -> Result<Preview,
     let mut learned = user.learned.clone();
     let mut examples = Vec::new();
     let mut count = 0;
-    let mut changes = data.scores(user.learned.get(&data.id).unwrap_or(&Counts::new()));
+    let consumed = data.consumed(&user.learned);
+    let histories = data.histories();
+    let mut changes = data.scores(&consumed);
     if ranking.bayesian() {
         // Include post-save corrections even when the recorder removed the last count.
         for (code, words) in &ranking.consumed {
@@ -397,16 +457,17 @@ pub fn materialize(config_path: &Path, confirm: Option<&str>) -> Result<Preview,
                 .or_default()
                 .entry(row.word.clone())
                 .or_default();
+            let old_score =
+                crate::portable_words::Learned::from_part(part, &user.learned, code, &row.word);
+            part.sources = old_score.sources;
             part.learned_points = part
                 .learned_points
                 .checked_add(points)
                 .ok_or("词典学习分超出范围")?;
             let mut fresh = 0;
             if fresh_points.is_some() {
-                let saved = user
-                    .learned
-                    .get(&data.id)
-                    .and_then(|r| r.get(code))
+                let saved = consumed
+                    .get(code)
                     .and_then(|r| r.get(&row.word))
                     .copied()
                     .unwrap_or(0);
@@ -419,12 +480,58 @@ pub fn materialize(config_path: &Path, confirm: Option<&str>) -> Result<Preview,
                 fresh = i128::from(total) - i128::from(saved);
                 part.learned_votes = u64::try_from((i128::from(part.learned_votes) + fresh).max(0))
                     .map_err(|_| "词典选词次数超出范围")?;
-                learned
-                    .entry(data.id.clone())
-                    .or_default()
-                    .entry(code.clone())
-                    .or_default()
-                    .insert(row.word.clone(), total);
+                let mut remaining_points = points;
+                let mut remaining_votes = fresh;
+                for (source, history) in &histories {
+                    let n = history
+                        .counts
+                        .get(code)
+                        .and_then(|r| r.get(&row.word))
+                        .copied()
+                        .unwrap_or(0);
+                    let prior = learned
+                        .entry(source.clone())
+                        .or_default()
+                        .entry(code.clone())
+                        .or_default()
+                        .entry(row.word.clone())
+                        .or_default();
+                    let delta = i128::from(n) - i128::from(*prior);
+                    *prior = n;
+                    if delta == 0 {
+                        continue;
+                    }
+                    let share = if remaining_votes == 0 {
+                        0
+                    } else {
+                        i64::try_from(i128::from(remaining_points) * delta / remaining_votes)
+                            .map_err(|_| "词典学习分超出范围")?
+                    };
+                    let score = part.sources.entry(source.clone()).or_default();
+                    score.points = score
+                        .points
+                        .checked_add(share)
+                        .ok_or("词典学习分超出范围")?;
+                    score.votes = u64::try_from((i128::from(score.votes) + delta).max(0))
+                        .map_err(|_| "词典选词次数超出范围")?;
+                    remaining_points = remaining_points
+                        .checked_sub(share)
+                        .ok_or("词典学习分超出范围")?;
+                    remaining_votes -= delta;
+                }
+                if remaining_points != 0 {
+                    let score = part.sources.entry(data.id.clone()).or_default();
+                    score.points = score
+                        .points
+                        .checked_add(remaining_points)
+                        .ok_or("词典学习分超出范围")?;
+                }
+            } else {
+                let score = part.sources.entry(data.id.clone()).or_default();
+                score.points = score
+                    .points
+                    .checked_add(points)
+                    .ok_or("词典学习分超出范围")?;
             }
             count += 1;
             if examples.len() < 5 {
@@ -476,7 +583,7 @@ pub fn materialize(config_path: &Path, confirm: Option<&str>) -> Result<Preview,
     Ok(preview)
 }
 
-pub(crate) fn lock_file(path: &Path) -> io::Result<fs::File> {
+pub fn lock_file(path: &Path) -> io::Result<fs::File> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
@@ -511,7 +618,13 @@ fn update(path: &Path, add: Option<&Choice>, remove: Option<&Choice>) -> io::Res
             RandomState::new().hash_one(1)
         );
     }
-    let totals = &mut data.counts;
+    let mut histories = data.histories();
+    let local = histories.entry(data.id.clone()).or_default();
+    local.revision = local
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("来源版本超限"))?;
+    let totals = &mut local.counts;
     if let Some(key) = remove {
         if let Some(words) = totals.get_mut(&key.code) {
             if let Some(count) = words.get_mut(&key.word) {
@@ -534,6 +647,7 @@ fn update(path: &Path, add: Option<&Choice>, remove: Option<&Choice>) -> io::Res
             .or_default();
         *n = n.saturating_add(1);
     }
+    data.set_histories(histories).map_err(io::Error::other)?;
     crate::data::atomic_write(path, &serde_json::to_vec(&data)?)
 }
 

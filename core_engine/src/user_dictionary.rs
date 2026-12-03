@@ -315,7 +315,7 @@ impl UserDictionary {
             }
             let code = parts.entry(entry.code.clone()).or_default();
             if let Some(part) = incoming.get(&entry.code).and_then(|r| r.get(&entry.word)) {
-                code.insert(entry.word.clone(), *part);
+                code.insert(entry.word.clone(), part.clone());
             } else {
                 code.remove(&entry.word);
             }

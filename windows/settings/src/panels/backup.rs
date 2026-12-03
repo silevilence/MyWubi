@@ -1,6 +1,6 @@
 use crate::state::AppState;
 use eframe::egui;
-use personal_input::backup::{self, Item, Options, Request};
+use personal_input::backup::{self, Item, Mode, Options, Request};
 use serde_json::Value;
 use std::{collections::BTreeSet, path::PathBuf, sync::mpsc};
 
@@ -173,6 +173,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                 }
             }
+            if checked
+                && panel.source.is_some()
+                && ["manual", "learning", "prediction"].contains(&item.kind.as_str())
+            {
+                ui.horizontal_wrapped(|ui| {
+                    let m = panel.options.modes.entry(item.id.clone()).or_default();
+                    for (mode, label) in [
+                        (Mode::Skip, "不导入"),
+                        (Mode::Merge, "融合"),
+                        (Mode::Replace, "覆盖"),
+                    ] {
+                        if ui.selectable_value(m, mode, label).changed() {
+                            panel.preview = None;
+                        }
+                    }
+                });
+            }
             if checked && panel.source.is_some() && item.kind == "table" {
                 ui.indent(&item.id, |ui| {
                     let mut enable = panel.options.activate.as_ref() == Some(&item.id);
@@ -228,12 +245,38 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 if let Some(value) = panel.preview.clone() {
                     ui.label(lines(&value));
+                    let mut ready = true;
+                    for conflict in value["conflicts"].as_array().into_iter().flatten() {
+                        let key = conflict["key"].as_str().unwrap_or_default();
+                        let chosen = panel
+                            .options
+                            .choices
+                            .get(key)
+                            .copied()
+                            .or_else(|| (conflict["required"] != true).then_some(false));
+                        ready &= chosen.is_some();
+                        ui.label(conflict["label"].as_str().unwrap_or_default());
+                        ui.horizontal_wrapped(|ui| {
+                            for (remote, field, label) in
+                                [(false, "local", "本机"), (true, "remote", "备份")]
+                            {
+                                let text = format!(
+                                    "{label} {}",
+                                    conflict[field].as_str().unwrap_or_default()
+                                );
+                                if ui.selectable_label(chosen == Some(remote), text).clicked() {
+                                    panel.options.choices.insert(key.into(), remote);
+                                    panel.preview = None;
+                                }
+                            }
+                        });
+                    }
                     if state.has_unsaved_changes() {
                         ui.label("请先保存设置草稿，再应用恢复。");
                     }
                     if ui
                         .add_enabled(
-                            !state.has_unsaved_changes(),
+                            ready && panel.preview.is_some() && !state.has_unsaved_changes(),
                             egui::Button::new("确认恢复所选项目"),
                         )
                         .clicked()
