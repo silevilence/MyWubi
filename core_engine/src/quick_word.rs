@@ -21,37 +21,6 @@ pub struct WordBook {
     pub enabled: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn saving_and_retrying_preserve_existing_weights_and_distinct_pairs() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let mut cfg = Config::default();
-        cfg.dictionary.system_table = "main.dict".into();
-        cfg.dictionary.user_table = "user.dict".into();
-        cfg.save(&path).unwrap();
-        std::fs::write(dir.path().join("main.dict"), "aa\t甲\t76\n").unwrap();
-        let book = WordBook::open(&path).unwrap();
-        book.save("aa", "甲", true).unwrap();
-        // A blocked destination preserves the original table and can be retried.
-        let user = dir.path().join("user.dict");
-        std::fs::create_dir(&user).unwrap();
-        assert!(book.save("aa", "乙", false).is_err());
-        std::fs::remove_dir(&user).unwrap();
-        book.save("aa", "乙", false).unwrap();
-        book.save("aa", "乙", false).unwrap();
-        book.save("ab", "乙", false).unwrap();
-        let loaded = WordBook::open(&path).unwrap();
-        assert!(loaded.enabled);
-        assert_eq!(loaded.matches("aa"), BTreeSet::from(["甲", "乙"]));
-        assert_eq!(loaded.user.entries().len(), 2);
-        assert_eq!(loaded.main.exact("aa")[0].weight, 76);
-    }
-}
-
 impl WordBook {
     pub fn open(config_path: &Path) -> Result<Self, String> {
         let cfg = Config::load(config_path).map_err(|e| e.to_string())?;
@@ -88,7 +57,8 @@ impl WordBook {
             word: word.trim().into(),
             weight: 1,
         };
-        let table = self.main.table_config();
+        let current_main = Dictionary::load(&self.system_path).map_err(|e| e.to_string())?;
+        let table = current_main.table_config();
         let report = crate::validate_table(table, std::slice::from_ref(&entry), 1);
         if let Some(issue) = report.issues.first() {
             return Err(issue.message.clone());
@@ -117,8 +87,7 @@ impl WordBook {
         }
         let mut user = UserDictionary::for_edit(&self.user_path, Some(&self.system_path))
             .map_err(|e| e.to_string())?;
-        if self
-            .main
+        if current_main
             .exact(&entry.code)
             .iter()
             .any(|e| e.word == entry.word)
@@ -130,5 +99,56 @@ impl WordBook {
             return Ok(());
         }
         user.add(entry).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_and_retrying_preserve_existing_weights_and_distinct_pairs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut cfg = Config::default();
+        cfg.dictionary.system_table = "main.dict".into();
+        cfg.dictionary.user_table = "user.dict".into();
+        cfg.save(&path).unwrap();
+        std::fs::write(dir.path().join("main.dict"), "aa\t甲\t76\n").unwrap();
+        let book = WordBook::open(&path).unwrap();
+        book.save("aa", "甲", true).unwrap();
+        // A blocked destination preserves the original table and can be retried.
+        let user = dir.path().join("user.dict");
+        std::fs::create_dir(&user).unwrap();
+        assert!(book.save("aa", "乙", false).is_err());
+        std::fs::remove_dir(&user).unwrap();
+        book.save("aa", "乙", false).unwrap();
+        book.save("aa", "乙", false).unwrap();
+        book.save("ab", "乙", false).unwrap();
+        let mut dictionary =
+            UserDictionary::for_edit(&user, Some(&dir.path().join("main.dict"))).unwrap();
+        let index = dictionary
+            .entries()
+            .iter()
+            .position(|entry| entry.code == "aa" && entry.word == "乙")
+            .unwrap();
+        dictionary
+            .update(
+                index,
+                Entry {
+                    code: "aa".into(),
+                    word: "乙".into(),
+                    weight: 923,
+                },
+            )
+            .unwrap();
+        let before = std::fs::read(&user).unwrap();
+        book.save("aa", "乙", false).unwrap();
+        assert_eq!(before, std::fs::read(&user).unwrap());
+        let loaded = WordBook::open(&path).unwrap();
+        assert!(loaded.enabled);
+        assert_eq!(loaded.matches("aa"), BTreeSet::from(["甲", "乙"]));
+        assert_eq!(loaded.user.entries().len(), 2);
+        assert_eq!(loaded.main.exact("aa")[0].weight, 76);
     }
 }

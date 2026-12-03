@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -75,15 +77,15 @@ internal fun PhraseResult(result: JSONObject, choose: (Int,String) -> Unit) {
 private fun NumberField(label: String, value: Int, min: Int, enabled: Boolean, change: (Int) -> Unit) {
     Row {
         Text(label, Modifier.weight(1f).padding(top = 12.dp))
-        TextButton(onClick = { change(value-1) }, enabled = enabled && value > min) { Text("−") }
+        TextButton(modifier=Modifier.semantics { contentDescription="减少$label" },onClick = { change(value-1) }, enabled = enabled && value > min) { Text("−") }
         Text(value.toString(), Modifier.padding(top = 12.dp))
-        TextButton(onClick = { change(value+1) }, enabled = enabled && value < 255) { Text("+") }
+        TextButton(modifier=Modifier.semantics { contentDescription="增加$label" },onClick = { change(value+1) }, enabled = enabled && value < 255) { Text("+") }
     }
 }
 
 @Composable
 internal fun PhraseRuleEditor(path: File, header: JSONObject, enabled: Boolean, change: (JSONObject) -> Unit) {
-    var expanded by remember(path) { mutableStateOf(false) }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable(path) { mutableStateOf(false) }
     OutlinedButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起造词规则" else "造词规则与试算") }
     if (!expanded) return
     PhraseTable(path) { table ->
@@ -104,7 +106,7 @@ internal fun PhraseRuleEditor(path: File, header: JSONObject, enabled: Boolean, 
             }
         }
         if (mode != "manual") {
-            NumberField("单字全码长度（0 使用最大码长）",scheme.optInt("full_length"),0,enabled) { n -> edit { copy,_ -> copy.put("full_length",n) } }
+            NumberField("单字全码长度（0 按每字最长码）",scheme.optInt("full_length"),0,enabled) { n -> edit { copy,_ -> copy.put("full_length",n) } }
             if (mode == "custom") {
                 for (i in 0 until rules.length()) {
                     val rule = rules.getJSONObject(i)
@@ -115,8 +117,13 @@ internal fun PhraseRuleEditor(path: File, header: JSONObject, enabled: Boolean, 
                     val segments = rule.getJSONArray("segments")
                     for (j in 0 until segments.length()) {
                         Text("取码段 ${j+1}",fontWeight=FontWeight.Bold)
-                        for ((key,label) in listOf("character" to "取第几个字（0 末字）","first" to "从第几码","last" to "至第几码")) {
-                            NumberField(label,segments.getJSONObject(j).getInt(key),if(key=="character") 0 else 1,enabled) { n ->
+                        val last = segments.getJSONObject(j).getInt("character") == 0
+                        SettingToggle("取末字", last, enabled) { value ->
+                            edit { _,list -> list.getJSONObject(i).getJSONArray("segments").getJSONObject(j).put("character", if(value) 0 else 1) }
+                        }
+                        for ((key,label) in listOf("character" to "取第几个字","first" to "从第几码","last" to "至第几码")) {
+                            if (key == "character" && last) continue
+                            NumberField(label,segments.getJSONObject(j).getInt(key),1,enabled) { n ->
                                 edit { _,list -> list.getJSONObject(i).getJSONArray("segments").getJSONObject(j).put(key,n) }
                             }
                         }
@@ -129,9 +136,9 @@ internal fun PhraseRuleEditor(path: File, header: JSONObject, enabled: Boolean, 
                 }
                 OutlinedButton(onClick={edit { _,list -> list.put(JSONObject().put("min",2).put("max",2).put("segments",JSONArray().put(segment()))) }},enabled=enabled) { Text("添加词长规则") }
             }
-            var word by remember(path) { mutableStateOf("") }
+            var word by androidx.compose.runtime.saveable.rememberSaveable(path) { mutableStateOf("") }
             var choices by remember(path,word) { mutableStateOf(emptyMap<Int,String>()) }
-            OutlinedTextField(word,{word=it},singleLine=true,label={Text("示例词")})
+            OutlinedTextField(word,{word=it},modifier=Modifier.semantics { contentDescription="试算示例词" },singleLine=true,label={Text("示例词")})
             val max = header.optInt("max_code_len")
             if (max in 1..255 && word.isNotEmpty()) {
                 val result = remember(table,scheme,max,word,choices) { phrasePreview(table,scheme,max,word,choices) }

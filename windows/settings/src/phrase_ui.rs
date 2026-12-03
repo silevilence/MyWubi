@@ -70,7 +70,7 @@ pub fn edit(ui: &mut Ui, editor: &mut TableEditor) -> bool {
         return changed;
     }
     ui.horizontal_wrapped(|ui| {
-        ui.label("单字全码长度（0 使用码表最大码长）");
+        ui.label("单字全码长度（0 按每字最长码）");
         changed |= ui
             .add(egui::DragValue::new(&mut scheme.full_length))
             .changed();
@@ -90,7 +90,14 @@ pub fn edit(ui: &mut Ui, editor: &mut TableEditor) -> bool {
                 let mut remove = None;
                 for (j, segment) in rule.segments.iter_mut().enumerate() {
                     ui.horizontal_wrapped(|ui| {
-                        changed |= integer(ui, "取第几个字（0 末字）", &mut segment.character, 0);
+                        let mut last = segment.character == 0;
+                        if ui.checkbox(&mut last, "取末字").changed() {
+                            segment.character = if last { 0 } else { 1 };
+                            changed = true;
+                        }
+                        if !last {
+                            changed |= integer(ui, "取第几个字", &mut segment.character, 1);
+                        }
                         changed |= integer(ui, "第几码", &mut segment.first, 1);
                         changed |= integer(ui, "至", &mut segment.last, 1);
                         if ui.small_button("移除段").clicked() {
@@ -147,4 +154,72 @@ pub fn edit(ui: &mut Ui, editor: &mut TableEditor) -> bool {
         show_preview(ui, &result, &mut trial.choices);
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, FullOutput, Pos2, RawInput, Shape};
+
+    fn frame(ctx: &egui::Context, editor: &mut TableEditor, events: Vec<Event>) -> FullOutput {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(1100.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit(ui, editor);
+                });
+            },
+        )
+    }
+    fn locate(output: &FullOutput, text: &str) -> Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.job.text == text => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {text}"))
+    }
+    #[test]
+    fn editing_the_character_source_updates_the_trial_and_saved_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("table.dict");
+        std::fs::write(&path,"---\nphrase:\n  mode: custom\n  rules:\n    - {min: 4, max: 0, segments: [{character: 4, first: 1, last: 2}]}\n---\naaaa\t甲\nbbbb\t乙\ncccc\t丙\ndddd\t丁\nefee\t戊\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut editor = TableEditor::load(path.clone());
+        editor.phrase_trial.word = "甲乙丙丁戊".into();
+        let output = frame(&ctx, &mut editor, vec![]);
+        locate(&output, "推荐编码　dd");
+        let pos = locate(&output, "取末字");
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut editor,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        locate(&frame(&ctx, &mut editor, vec![]), "推荐编码　ef");
+        editor.save_to(path.clone()).unwrap();
+        let mut reopened = TableEditor::load(path);
+        reopened.phrase_trial.word = "甲乙丙丁戊".into();
+        locate(&frame(&ctx, &mut reopened, vec![]), "推荐编码　ef");
+    }
 }

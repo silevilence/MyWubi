@@ -19,7 +19,7 @@ pub struct Scheme {
     pub rules: Vec<Rule>,
     /// Explicit character codes take precedence over main-table entries at the full length.
     pub full_codes: BTreeMap<char, Vec<String>>,
-    /// Zero uses the main table's maximum code length.
+    /// Zero uses the longest single-character entries for each character (variable-length tables).
     pub full_length: u8,
 }
 
@@ -143,11 +143,6 @@ impl FullCodeIndex {
             result.message = format!("没有适用于 {} 字词的规则，可手填编码", chars.len());
             return result;
         };
-        let length = if scheme.full_length == 0 {
-            max_len
-        } else {
-            scheme.full_length
-        };
         for (i, &ch) in chars.iter().enumerate() {
             let spans: Vec<_> = rule
                 .segments
@@ -157,14 +152,23 @@ impl FullCodeIndex {
                 .collect();
             let codes: Vec<_> = match scheme.full_codes.get(&ch) {
                 Some(explicit) => explicit.clone(),
-                None => self
-                    .0
-                    .get(&ch)
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| c.chars().count() == usize::from(length))
-                    .cloned()
-                    .collect(),
+                None => {
+                    let available = self.0.get(&ch).map(Vec::as_slice).unwrap_or_default();
+                    let length = if scheme.full_length == 0 {
+                        available
+                            .iter()
+                            .map(|c| c.chars().count())
+                            .max()
+                            .unwrap_or(0)
+                    } else {
+                        usize::from(scheme.full_length)
+                    };
+                    available
+                        .iter()
+                        .filter(|c| c.chars().count() == length)
+                        .cloned()
+                        .collect()
+                }
             };
             let pieces = |code: &str| -> Option<Vec<String>> {
                 let letters: Vec<_> = code.chars().collect();
@@ -281,12 +285,15 @@ mod tests {
     fn bundled_wubi_uses_stems_and_invalid_ranges_cannot_replace_a_table() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tables/wubi86.dict");
         let (mut cfg, entries) = crate::read_table(path).unwrap();
-        assert_eq!(
-            FullCodeIndex::new(&entries)
-                .preview(&cfg.phrase, 4, "中国", &Default::default())
-                .code,
-            "khlg"
-        );
+        let index = FullCodeIndex::new(&entries);
+        for (word, code) in [("中国", "khlg"), ("节日", "abjj")] {
+            assert_eq!(
+                index
+                    .preview(&cfg.phrase, 4, word, &Default::default())
+                    .code,
+                code
+            );
+        }
         cfg.phrase.rules = wubi_rules();
         cfg.phrase.rules[0].max = 3;
         let target = tempfile::NamedTempFile::new().unwrap();
