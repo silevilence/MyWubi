@@ -109,12 +109,16 @@ fn functional_configuration_is_not_active_inside_temporary_modes() {
 }
 
 #[test]
-fn invalid_candidate_number_does_not_commit_or_modify_spelling() {
+fn missing_number_commits_first_temporary_candidate_only_when_one_exists() {
     let mut sm = setup();
     enter(&mut sm, 2);
     type_text(&mut sm, "brb");
+    assert_eq!(sm.handle(E::Char('9')), T::Commit("be right back9".into()));
+    assert_eq!(sm.mode(), InputMode::Main);
+    enter(&mut sm, 2);
+    type_text(&mut sm, "zzz");
     assert_eq!(sm.handle(E::Char('9')), T::None);
-    assert_eq!(sm.spelling(), "brb");
+    assert_eq!(sm.spelling(), "zzz");
     assert_eq!(sm.mode(), InputMode::English);
 }
 

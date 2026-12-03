@@ -102,9 +102,9 @@ impl Command {
                 return input.action(core_engine::Action::OpenModeChooser, anchor, edit)
             }
             Self::Choose(token, id) => input.choose_candidate(token, id, edit),
-            Self::Rank(token, id) => input.open_rank_menu(token, id),
+            Self::Rank(token, id) => return input.open_rank_menu(token, id, true),
             Self::Palette(key, apply) => return input.palette_key(key, apply, edit),
-            Self::Navigate(key, apply) => return input.browser_navigation(key, apply),
+            Self::Navigate(key, apply) => return input.candidate_navigation(key, apply),
             Self::Context(editor, prefix) => input.sync_prediction_context(editor, prefix),
             Self::ClearPrediction => input.clear_prediction_context(),
             Self::AbandonPrediction => input.abandon_prediction(),

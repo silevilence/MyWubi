@@ -144,6 +144,9 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
                     for ((key, label) in listOf("auto_commit_unique" to "唯一候选自动上屏", "commit_on_max_code_overflow" to "超过最大码长时顶字", "show_code_hints" to "显示候选编码提示", "ascii_punctuation_after_digit" to "数字后使用英文标点（Windows）")) {
                         SettingToggle(label, basic.getBoolean(key), !model.busy) { model.change("basic", key, it) }
                     }
+                    SettingToggle("选词数字越界时忽略数字（Windows）", basic.optBoolean("ignore_unmatched_candidate_digit"), !model.busy) {
+                        model.change("basic", "ignore_unmatched_candidate_digit", it)
+                    }
                     SettingToggle("启用用户词库", dict.getBoolean("enable_user_dict"), !model.busy) { model.change("dictionary", "enable_user_dict", it) }
                     HorizontalDivider()
                     val frequency = config.getJSONObject("frequency")

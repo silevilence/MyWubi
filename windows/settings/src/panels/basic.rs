@@ -12,8 +12,8 @@ const HOTKEY_OPTIONS: [(&str, &str); 11] = [
     ("minus", "减号 (-)"),
     ("equal", "等号 (=)"),
     ("space", "空格"),
-    ("left", "左箭头"),
-    ("right", "右箭头"),
+    ("left", "Shift + ←"),
+    ("right", "Shift + →"),
     ("page_down", "PageDown"),
     ("page_up", "PageUp"),
 ];
@@ -143,6 +143,16 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         });
     });
     crate::ui_style::card(ui, "选词与翻页快捷键", |ui| {
+        ui.label("↑ 或 ← 选上一项，↓ 或 → 选下一项。空格或回车上屏。");
+        ui.small("按 F6 调整所选词的顺序，用方向键选位置，回车确认，Esc 取消。");
+        ui.label("数字没有对应候选时");
+        let ignored = &mut state.config.basic.ignore_unmatched_candidate_digit;
+        let commit = ui.radio_value(ignored, false, "上屏本页首选，再输入数字");
+        let ignore = ui.radio_value(ignored, true, "忽略数字，保留当前编码");
+        if commit.changed() || ignore.changed() {
+            state.mark_dirty();
+        }
+        ui.separator();
         ui.label("快速选词热键:");
         ui.small("候选列表显示时，可直接上屏第 2 项和第 3 项。");
         ui.horizontal(|ui| {
@@ -283,8 +293,8 @@ fn hotkey_label(k: &str) -> &'static str {
         "minus" => "减号 (-)",
         "equal" => "等号 (=)",
         "space" => "空格",
-        "left" => "左箭头",
-        "right" => "右箭头",
+        "left" => "Shift + ←",
+        "right" => "Shift + →",
         "page_down" => "PageDown",
         "page_up" => "PageUp",
         _ => "未知",

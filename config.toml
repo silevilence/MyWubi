@@ -17,6 +17,8 @@ show_code_hints = true
 punctuation_mode = "buffered_commit"
 # Windows：刚输入数字时，紧接着的标点使用英文形式
 ascii_punctuation_after_digit = false
+# Windows 选词数字越界时，false 上屏本页首选和数字，true 保留编码并忽略数字
+ignore_unmatched_candidate_digit = false
 
 [appearance]
 # 候选框字体大小 (pt)

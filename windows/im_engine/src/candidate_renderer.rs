@@ -47,12 +47,12 @@ impl Renderer {
                     let item = data.items.get(index)?;
                     (
                         format!("{}，{}", item.text, item.hint),
-                        index == data.highlighted,
+                        data.highlighted_id() == Some(*id),
                     )
                 } else {
                     (
                         data.controls.iter().find(|c| c.id == *id)?.label.clone(),
-                        false,
+                        data.highlighted_id() == Some(*id),
                     )
                 };
                 Some(crate::candidate_accessibility::Item {
@@ -251,12 +251,12 @@ impl Renderer {
             return Ok(());
         }
         self.browser = None;
-        if self
+        let changed = self
             .last
             .as_ref()
             .is_none_or(|last| !Arc::ptr_eq(last, &data))
-            || self.geometry != Some(geometry)
-        {
+            || self.geometry != Some(geometry);
+        if changed {
             self.scene = Some(Scene::build(system, &data, size as f32, max_width)?);
             self.scroll = 0.0;
             self.dirty = true;
@@ -274,6 +274,16 @@ impl Renderer {
         };
         let height = scene.height.min(max_height);
         let visible_height = height - footer_height;
+        if changed && overflow && (data.keyboard_selection || data.rank_menu.is_some()) {
+            if let Some(block) = data
+                .highlighted_id()
+                .and_then(|id| scene.blocks.iter().find(|b| b.id == Some(id)))
+            {
+                self.scroll = (block.y + block.layout.height - visible_height)
+                    .min(block.y)
+                    .max(0.0);
+            }
+        }
         self.scroll = self
             .scroll
             .clamp(0.0, (scene.height - visible_height).max(0.0));

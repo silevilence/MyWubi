@@ -498,8 +498,14 @@ impl Adapter {
     pub fn open_rank_menu(&self, token: u64, id: usize) {
         self.simple(Command::Rank(token, id));
     }
-    pub fn browser_navigation(&self, vk: u16, apply: bool) -> bool {
-        self.candidates.load().browser.is_some() && self.simple(Command::Navigate(vk, apply))
+    pub fn candidate_navigation(&self, vk: u16, event: Option<&InputEvent>, apply: bool) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let view = self.candidates.load();
+        let ordinary_arrow = matches!(VIRTUAL_KEY(vk), VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
+            && event.is_none()
+            && !crate::key_filter::is_shift_pressed()
+            && view.selection_token.is_some();
+        (view.browser.is_some() || ordinary_arrow) && self.simple(Command::Navigate(vk, apply))
     }
     pub fn terminated(&self) {
         self.simple(Command::Terminate);
@@ -594,7 +600,10 @@ impl Adapter {
         edit: impl FnMut(&EditSessionOp) -> Result<Option<ScreenPoint>, E>,
     ) -> bool {
         let view = self.candidates.load();
-        (view.rank_menu.is_some() || view.expression.is_some())
+        let rank_shortcut = vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_F6.0
+            && !crate::key_filter::is_shift_pressed()
+            && view.selection_token.is_some();
+        (view.rank_menu.is_some() || view.expression.is_some() || rank_shortcut)
             && self.run(Command::Palette(vk, apply), edit)
     }
 }

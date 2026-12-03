@@ -169,6 +169,9 @@ pub struct Basic {
     /// On Windows, type ASCII punctuation immediately after a digit key that inserted text.
     #[serde(default)]
     pub ascii_punctuation_after_digit: bool,
+    /// Ignore an unassigned candidate number during keyboard selection.
+    #[serde(default)]
+    pub ignore_unmatched_candidate_digit: bool,
 }
 
 /// 上屏方式。
@@ -275,6 +278,7 @@ impl Default for Basic {
             show_code_hints: true,
             punctuation_mode: PunctuationMode::BufferedCommit,
             ascii_punctuation_after_digit: false,
+            ignore_unmatched_candidate_digit: false,
         }
     }
 }

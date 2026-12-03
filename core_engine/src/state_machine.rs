@@ -127,6 +127,7 @@ pub struct StateMachine {
     max_code_len: usize,
     /// 超过最大编码长度时，已有候选则先上屏首选并把新按键作为下一轮编码。
     commit_on_max_code_overflow: bool,
+    pub(crate) ignore_unmatched_candidate_digit: bool,
     /// 原始输入缓冲区：保存用户当前已输入但尚未上屏的字符串。
     spelling: String,
     /// 当前候选页。
@@ -207,6 +208,7 @@ impl StateMachine {
             auto_commit_unique,
             max_code_len: max_code_len.max(1),
             commit_on_max_code_overflow,
+            ignore_unmatched_candidate_digit: false,
             spelling: String::new(),
             page: 0,
             candidates: Vec::new(),
@@ -315,13 +317,7 @@ impl StateMachine {
         }
         match *event {
             InputEvent::Select(index) => (1..=self.candidates.len()).contains(&index),
-            InputEvent::Char(c)
-                if c.is_ascii_digit()
-                    && !self.dict.table_config().charset.contains(c)
-                    && self.can_select_with_digit(c) =>
-            {
-                (1..=self.candidates.len()).contains(&(c.to_digit(10).unwrap() as usize))
-            }
+            InputEvent::Char(c) if self.can_select_with_digit(c) => true,
             InputEvent::Char(c) if self.is_idle_literal_digit(c) => false,
             InputEvent::Char(c) => {
                 self.accepts_code_char(c)
@@ -434,11 +430,8 @@ impl StateMachine {
     }
 
     fn on_char(&mut self, c: char) -> Transition {
-        if c.is_ascii_digit()
-            && (!self.dict.table_config().charset.contains(c) || self.has_shortcut_candidates())
-            && self.can_select_with_digit(c)
-        {
-            return self.on_select(c.to_digit(10).unwrap() as usize);
+        if self.can_select_with_digit(c) {
+            return self.on_candidate_digit(c);
         }
         if self.is_idle_literal_digit(c) {
             return Transition::Passthrough(InputEvent::Char(c));
@@ -532,12 +525,7 @@ impl StateMachine {
         }
 
         if !self.has_buffered_punctuation() && !self.candidates.is_empty() {
-            let dynamic = self.is_shortcut_candidate(self.candidate_offset());
-            let mut text = self.candidates[0].clone();
-            text.push(c);
-            self.reset();
-            self.shortcut_committed = dynamic;
-            return Transition::Commit(text);
+            return self.commit_first_with_suffix(c);
         }
 
         self.spelling.push(c);
@@ -628,6 +616,30 @@ impl StateMachine {
         }
         self.reset();
         Transition::Cleared
+    }
+
+    fn on_candidate_digit(&mut self, digit: char) -> Transition {
+        let index = if digit == '0' {
+            10
+        } else {
+            digit as usize - '0' as usize
+        };
+        if index <= self.candidates.len() {
+            return self.on_select(index);
+        }
+        if self.ignore_unmatched_candidate_digit || self.candidates.is_empty() {
+            return Transition::None;
+        }
+        self.commit_first_with_suffix(digit)
+    }
+
+    fn commit_first_with_suffix(&mut self, suffix: char) -> Transition {
+        let dynamic = self.is_shortcut_candidate(self.candidate_offset());
+        let mut text = self.candidates[0].clone();
+        text.push(suffix);
+        self.reset();
+        self.shortcut_committed = dynamic;
+        Transition::Commit(text)
     }
 
     fn on_select(&mut self, idx: usize) -> Transition {
@@ -821,9 +833,10 @@ impl StateMachine {
     }
 
     fn can_select_with_digit(&self, c: char) -> bool {
-        self.state == InputState::Selecting
+        c.is_ascii_digit()
+            && self.state == InputState::Selecting
             && !self.has_buffered_punctuation()
-            && matches!(c, '1'..='9')
+            && (!self.dict.table_config().charset.contains(c) || self.has_shortcut_candidates())
     }
 }
 
@@ -1094,6 +1107,32 @@ mod tests {
         let t = m.handle(InputEvent::Char('2'));
         assert!(matches!(t, Transition::Commit(ref s) if s == "王" || s == "壬"));
     }
+    #[test]
+    fn missing_digit_uses_the_current_page_or_preserves_it() {
+        let words = Dictionary::from_text("ab\t甲\t3\nab\t乙\t2\nab\t丙\t1\n").unwrap();
+        for ignore in [false, true] {
+            let mut m = StateMachine::with_options(words.clone(), 2, false);
+            m.ignore_unmatched_candidate_digit = ignore;
+            for c in "ab".chars() {
+                m.handle(InputEvent::Char(c));
+            }
+            m.handle(InputEvent::PageNext);
+            let digit = InputEvent::Char('2');
+            assert!(m.would_consume(&digit));
+            if ignore {
+                assert_eq!(m.handle(digit), Transition::None);
+                assert_eq!(m.spelling(), "ab");
+                assert_eq!(
+                    m.handle(InputEvent::Char('1')),
+                    Transition::Commit("丙".into())
+                );
+            } else {
+                assert_eq!(m.handle(digit), Transition::Commit("丙2".into()));
+            }
+            assert!(!m.would_consume(&InputEvent::Char('2')));
+        }
+    }
+
     #[test]
     fn consumption_prediction_matches_transition_without_mutating_spelling() {
         let events = [

@@ -60,7 +60,7 @@ impl StateMachine {
             }
             InputEvent::Select(index) => return self.select_temporary(index),
             InputEvent::Char(c) if c.is_ascii_digit() => {
-                return self.select_temporary(c.to_digit(10).unwrap_or(0) as usize);
+                return self.on_candidate_digit(c);
             }
             InputEvent::Char(c) | InputEvent::Symbol(c) => {
                 if self.mode == InputMode::Pinyin {

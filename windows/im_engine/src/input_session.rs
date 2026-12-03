@@ -156,6 +156,12 @@ impl InputSession {
         self.core.lock().state_machine().temporary_trigger()
     }
     pub fn would_handle_key(&self, event: &InputEvent, system_modifier: bool) -> bool {
+        if !system_modifier && matches!(event, InputEvent::Enter | InputEvent::Space) {
+            let view = self.candidates.load();
+            if view.keyboard_selection && view.selection_token.is_some() {
+                return true;
+            }
+        }
         self.core.lock().would_handle_legacy(event, system_modifier)
     }
     pub fn test_key(&self, event: &InputEvent, system_modifier: bool) -> bool {
@@ -389,6 +395,18 @@ impl InputSession {
         mut edit: impl FnMut(&EditSessionOp) -> Result<Option<ScreenPoint>, E>,
     ) -> bool {
         let view = self.candidates.load_full();
+        if !system_modifier
+            && view.keyboard_selection
+            && matches!(event, InputEvent::Enter | InputEvent::Space)
+        {
+            if let (Some(token), Some(&id)) = (
+                view.selection_token,
+                view.selection_ids.get(view.highlighted),
+            ) {
+                self.choose_candidate(token, id, edit);
+                return true;
+            }
+        }
         if !system_modifier && view.browser.is_some() {
             if let Some(browser) = view.browser.as_ref().filter(|b| b.choosing_category) {
                 match event {
@@ -480,19 +498,19 @@ impl InputSession {
         }
     }
 
-    pub fn open_rank_menu(&self, token: u64, id: usize) {
+    pub fn open_rank_menu(&self, token: u64, id: usize, apply: bool) -> bool {
         use crate::candidate_data::RankMenu;
         let view = self.candidates.load_full();
         let Some(query) = view
             .selection_query
             .filter(|_| view.selection_token == Some(token) && view.selection_ids.contains(&id))
         else {
-            return;
+            return false;
         };
         let core = self.core.lock();
         let count = core.rank_count(query, core_engine::candidates::CandidateId(id));
-        if count == 0 {
-            return;
+        if count == 0 || !apply {
+            return count > 0;
         }
         let mut data = candidate_view(core.snapshot(), core.config(), view.anchor);
         bind_selection(&core, &mut data, &view);
@@ -511,6 +529,7 @@ impl InputSession {
             data.notices.push("请在设置中启用用户词库".into());
         }
         self.candidates.store(Arc::new(data));
+        true
     }
 
     fn render_ranks(data: &mut CandidateData, menu: crate::candidate_data::RankMenu) {
@@ -778,6 +797,12 @@ impl InputSession {
         if let Some(menu) = data.rank_menu {
             return self.rank_key(&data, menu, vk, apply);
         }
+        if vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_F6.0 {
+            return data
+                .selection_token
+                .zip(data.selection_ids.get(data.highlighted))
+                .is_some_and(|(token, &id)| self.open_rank_menu(token, id, apply));
+        }
         let Some(query) = &data.expression else {
             return false;
         };
@@ -858,7 +883,7 @@ impl InputSession {
     }
 
     /// Arrow/Home/End navigation is local to the palette; never move the host caret.
-    pub fn browser_navigation(&self, vk: u16, apply: bool) -> bool {
+    pub fn candidate_navigation(&self, vk: u16, apply: bool) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         if ![
             VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0, VK_HOME.0, VK_END.0,
@@ -869,7 +894,30 @@ impl InputSession {
         }
         let view = self.candidates.load_full();
         if view.browser.is_none() {
-            return false;
+            if view.selection_token.is_none() || view.rank_menu.is_some() || view.items.is_empty() {
+                return false;
+            }
+            let next = match VIRTUAL_KEY(vk) {
+                VK_LEFT | VK_UP => (0..view.highlighted)
+                    .rev()
+                    .find(|&i| !view.items[i].disabled),
+                VK_RIGHT | VK_DOWN => {
+                    (view.highlighted + 1..view.items.len()).find(|&i| !view.items[i].disabled)
+                }
+                _ => return false,
+            };
+            if apply {
+                let index = next.unwrap_or(view.highlighted);
+                if !view.items[index].disabled
+                    && (index != view.highlighted || !view.keyboard_selection)
+                {
+                    let mut data = (*view).clone();
+                    data.highlighted = index;
+                    data.keyboard_selection = true;
+                    self.candidates.store(Arc::new(data));
+                }
+            }
+            return true;
         }
         let core = self.core.lock();
         if !core.would_handle(&Action::EditExpressionQuery) {
@@ -1372,6 +1420,14 @@ fn bind_selection(core: &Session, data: &mut CandidateData, previous: &Candidate
             item.expression_kind = candidate.expression_kind;
         }
         let ids: Vec<_> = window.candidates.into_iter().map(|c| c.id.0).collect();
+        if data.browser.is_none()
+            && previous.keyboard_selection
+            && previous.selection_query == Some(window.query_revision)
+            && previous.selection_ids == ids
+        {
+            data.highlighted = previous.highlighted;
+            data.keyboard_selection = true;
+        }
         if data.selection_query != Some(window.query_revision)
             || data.selection_ids != ids
             || data.selection_token.is_none()
@@ -1432,7 +1488,7 @@ mod tests {
         session.reload(&refreshed, |op| editor.apply(op));
         assert!(data.load().browser.as_ref().unwrap().choosing_category);
         let stale = data.load_full();
-        session.browser_navigation(0x23, true); // End: last of twenty categories
+        session.candidate_navigation(0x23, true); // End: last of twenty categories
         assert_eq!(data.load().browser.as_ref().unwrap().category_index, 19);
         session.handle(InputEvent::Enter, false, None, |op| editor.apply(op));
         assert_eq!(
@@ -1515,7 +1571,7 @@ mod tests {
                 entries.iter().map(|e| e.text.clone()).collect::<Vec<_>>()
             );
             let last = data.load_full();
-            assert!(session.browser_navigation(0x23, true)); // End chooses the last visible item.
+            assert!(session.candidate_navigation(0x23, true)); // End chooses the last visible item.
             let expected = last.items.last().unwrap().text.clone();
             for _ in 0..2 {
                 assert!(session.test_key(&InputEvent::Enter, false));
@@ -2382,7 +2438,19 @@ mod tests {
         let mut editor = Editor::default();
         type_text(&session, &mut editor, "ab");
         let view = candidates.load_full();
-        session.open_rank_menu(view.selection_token.unwrap(), view.selection_ids[0]);
+        let down = windows::Win32::UI::Input::KeyboardAndMouse::VK_DOWN.0;
+        let rank = windows::Win32::UI::Input::KeyboardAndMouse::VK_F6.0;
+        assert!(session.candidate_navigation(down, false));
+        assert_eq!(candidates.load().highlighted, 0);
+        assert!(session.candidate_navigation(down, true));
+        assert_eq!(candidates.load().highlighted, 1);
+        assert!(session.palette_key(rank, false, |op| editor.apply(op)));
+        assert!(candidates.load().rank_menu.is_none());
+        assert!(session.palette_key(rank, true, |op| editor.apply(op)));
+        assert_eq!(
+            candidates.load().rank_menu.unwrap().candidate,
+            view.selection_ids[1]
+        );
         let first_page = candidates.load().selection_token.unwrap();
         assert!(session.palette_key(0x23, true, |op| editor.apply(op))); // End
         assert!(candidates
@@ -2398,6 +2466,10 @@ mod tests {
         assert!(candidates.load().rank_menu.is_none());
         assert_eq!(editor.spelling, "ab");
         assert!(editor.committed.is_empty());
+        assert!(session.test_key(&InputEvent::Enter, false));
+        assert!(session.handle(InputEvent::Enter, false, None, |op| editor.apply(op)));
+        assert_eq!(editor.committed, view.items[1].text);
+        assert!(!session.candidate_navigation(down, false));
     }
 
     #[test]

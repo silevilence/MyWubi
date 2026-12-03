@@ -146,6 +146,9 @@ pub struct CandidateData {
     pub items: Vec<CandidateItem>,
     /// 当前高亮项索引（0-based）。
     pub highlighted: usize,
+    /// An arrow key explicitly selected a candidate, including the first item.
+    #[serde(default)]
+    pub keyboard_selection: bool,
     /// 当前页码（0-based）。
     pub page: usize,
     /// 总页数。
@@ -158,6 +161,14 @@ pub struct CandidateData {
 }
 
 impl CandidateData {
+    pub fn highlighted_id(&self) -> Option<usize> {
+        if let Some(menu) = self.rank_menu {
+            Some(RANK_SLOT + (menu.rank - menu.page_start()))
+        } else {
+            self.selection_ids.get(self.highlighted).copied()
+        }
+    }
+
     /// 构造一个隐藏状态（visible=false）的空数据，保持上一次的 theme。
     pub fn hidden(theme: ThemeSnapshot) -> Self {
         Self {
@@ -191,6 +202,7 @@ impl CandidateData {
             spelling,
             items,
             highlighted,
+            keyboard_selection: false,
             page,
             total_pages,
             anchor,

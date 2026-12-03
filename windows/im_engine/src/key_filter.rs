@@ -172,11 +172,13 @@ pub fn translate_for_mode(
     trigger: Option<char>,
 ) -> Option<InputEvent> {
     let vk = wparam as u16;
-    let shift_pressed = is_shift_pressed();
+    // Plain arrows move the highlight. Keep existing arrow bindings available
+    // with Shift so paging and quick selection can coexist with navigation.
+    let shortcut_modifier = is_shift_pressed() == matches!(VIRTUAL_KEY(vk), VK_LEFT | VK_RIGHT);
     if expression_tab(vk, mode) {
         return Some(InputEvent::FindExpressions);
     }
-    if mode == core_engine::InputMode::Menu && !shift_pressed {
+    if mode == core_engine::InputMode::Menu && shortcut_modifier {
         if key_name_to_vk(&hotkey.page_next) == Some(vk) {
             return Some(InputEvent::PageNext);
         }
@@ -208,8 +210,8 @@ pub fn translate_for_mode(
         return Some(event);
     }
 
-    // 候选态下的快速选词优先于翻页（仅 Shift 未按下时）。
-    if !shift_pressed && is_selecting {
+    // 候选态下的快速选词优先于翻页。
+    if shortcut_modifier && is_selecting {
         if let Some(select_second_vk) = key_name_to_vk(&hotkey.select_second) {
             if vk == select_second_vk {
                 return Some(InputEvent::Select(2));
@@ -222,8 +224,7 @@ pub fn translate_for_mode(
         }
     }
 
-    // 翻页键优先匹配（仅候选态且 Shift 未按下时）
-    if !shift_pressed && is_selecting {
+    if shortcut_modifier && is_selecting {
         if let Some(pn_vk) = key_name_to_vk(&hotkey.page_next) {
             if vk == pn_vk {
                 return Some(InputEvent::PageNext);
@@ -424,6 +425,18 @@ mod tests {
             translate(VK_OEM_PERIOD.0 as usize, 0, true, &default_hotkey()),
             Some(InputEvent::PagePrev)
         );
+    }
+
+    #[test]
+    fn plain_arrows_remain_available_for_navigation_with_custom_shortcuts() {
+        let hotkey = Hotkey {
+            page_next: "left".into(),
+            select_second: "right".into(),
+            ..Default::default()
+        };
+        for vk in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT] {
+            assert_eq!(translate(vk.0 as usize, 0, true, &hotkey), None);
+        }
     }
 
     #[test]

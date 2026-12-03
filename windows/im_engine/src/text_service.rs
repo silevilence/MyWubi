@@ -1915,7 +1915,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             return Ok(BOOL(1));
         }
         if !key_filter::is_system_modifier_pressed()
-            && self.input.browser_navigation(wparam.0 as u16, false)
+            && self
+                .input
+                .candidate_navigation(wparam.0 as u16, event.as_ref(), false)
         {
             return Ok(BOOL(1));
         }
@@ -1966,7 +1968,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             return Ok(BOOL(1));
         }
         if !key_filter::is_system_modifier_pressed()
-            && self.input.browser_navigation(wparam.0 as u16, true)
+            && self
+                .input
+                .candidate_navigation(wparam.0 as u16, event.as_ref(), true)
         {
             return Ok(BOOL(1));
         }
@@ -2014,10 +2018,31 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             .and_then(|context| context.cast::<IUnknown>().ok())
             .map(|context| context.as_raw() as usize as u64)
             .unwrap_or(0);
+        // An unmatched number can now be inserted by the IME itself. Count it for
+        // decimal punctuation only after the host accepts the combined edit.
+        let suffix = match event {
+            InputEvent::Char(c @ '0'..='9') if config.basic.ascii_punctuation_after_digit => {
+                let view = self.candidate_tx.load();
+                let slot = if c == '0' {
+                    10
+                } else {
+                    c as usize - '0' as usize
+                };
+                view.items
+                    .first()
+                    .filter(|_| slot > view.items.len())
+                    .map(|first| format!("{}{c}", first.text))
+            }
+            _ => None,
+        };
         let handled = self
             .input
             .handle_in_context(editor, event, false, anchor, |op| {
-                self.run_edit(op, pic.as_ref())
+                let result = self.run_edit(op, pic.as_ref());
+                if result.is_ok() && matches!(op, EditSessionOp::CommitAndReplace { text, .. } if Some(text) == suffix.as_ref()) {
+                    self.digit_punctuation.lock().last_was_digit = true;
+                }
+                result
             });
         self.pump_prediction();
         Ok(BOOL(handled as i32))

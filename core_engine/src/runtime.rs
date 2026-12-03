@@ -37,6 +37,7 @@ impl RuntimeSnapshot {
             self.dict.table_config().max_code_len as usize,
             options.commit_on_max_code_overflow,
         );
+        sm.ignore_unmatched_candidate_digit = self.config.basic.ignore_unmatched_candidate_digit;
         sm.set_temporary_tables(Arc::clone(&self.temporary));
         sm.set_expression_resources(
             Arc::clone(&self.expressions),
