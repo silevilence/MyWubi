@@ -24,6 +24,9 @@ pub struct Request {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Inspect,
+    Backup {
+        request: personal_input::backup::Request,
+    },
     Navigate {
         page: String,
     },
@@ -75,6 +78,7 @@ pub fn panel(name: &str) -> Result<Panel, String> {
         "special_input" => Ok(Panel::SpecialInput),
         "intelligence" => Ok(Panel::Intelligence),
         "tip_manager" => Ok(Panel::TipManager),
+        "backup" => Ok(Panel::Backup),
         "about" => Ok(Panel::About),
         _ => Err(format!("未知页面：{name}")),
     }
@@ -130,6 +134,7 @@ pub fn execute(request: Request, application: Application) -> Report {
     }
     let mut skin = SkinEditor::default();
     for (index, action) in request.actions.into_iter().enumerate() {
+        let mut backup = None;
         let result = (|| -> Result<(), String> {
             let skin_action = matches!(
                 action,
@@ -147,6 +152,25 @@ pub fn execute(request: Request, application: Application) -> Report {
             }
             match action {
                 Action::Inspect => {}
+                Action::Backup { request } => {
+                    if state.has_unsaved_changes() {
+                        return Err("请先保存未提交的设置草稿".into());
+                    }
+                    let applied = matches!(
+                        &request,
+                        personal_input::backup::Request::Restore {
+                            revision: Some(_),
+                            ..
+                        }
+                    );
+                    backup = Some(
+                        personal_input::backup::execute(&state.config_path, request)
+                            .map_err(|e| format!("{e:#}"))?,
+                    );
+                    if applied {
+                        state.reload(false)?;
+                    }
+                }
                 Action::Navigate { page } => state.active_panel = panel(&page)?,
                 Action::Set { field, value } => set_field(&mut state, &field, value)?,
                 Action::Save => {
@@ -187,6 +211,9 @@ pub fn execute(request: Request, application: Application) -> Report {
             Ok(())
         })();
         report.results.push(serde_json::json!({ "index": index, "ok": result.is_ok(), "page": format!("{:?}",state.active_panel), "dirty": state.has_unsaved_changes(), "config": state.config, "skin_dirty": skin.is_dirty(), "skin_title": skin.title() }));
+        if let (Some(data), Some(row)) = (backup, report.results.last_mut()) {
+            row["backup"] = data;
+        }
         if let Err(error) = result {
             report.ok = false;
             report.error = Some(error);
