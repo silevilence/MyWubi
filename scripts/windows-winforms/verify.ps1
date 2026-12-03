@@ -1,5 +1,6 @@
 # Run inside Windows Sandbox with 32-bit Windows PowerShell -STA.
 # The sandbox's input list must contain US English and MyWubi with Wubi 86.
+param([switch]$MeasureLatency)
 $ErrorActionPreference = 'Stop'
 if ([IntPtr]::Size -ne 4 -or [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
     throw 'Run with SysWOW64\WindowsPowerShell\v1.0\powershell.exe -STA.'
@@ -21,7 +22,7 @@ $form.Controls.Add($focusButton)
 $form.Add_Shown({
     $form.Activate()
     [void]$editor.Focus()
-    $script:verification = [WinFormsInputProbe]::Run($editor, $focusButton)
+    $script:verification = [WinFormsInputProbe]::Run($editor, $focusButton, $MeasureLatency.IsPresent)
 })
 try {
     [void]$form.ShowDialog()

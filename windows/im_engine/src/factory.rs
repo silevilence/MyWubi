@@ -32,52 +32,34 @@ impl IClassFactory_Impl for TextServiceFactory_Impl {
             return Err(HRESULT(CLASS_E_NOAGGREGATION.0).into());
         }
 
-        // 确保 ENGINE 已初始化——如果尚未初始化（如 TSF 在 im_engine_init 之前
-        // 加载 DLL），在此处惰性初始化，避免降级到空码表导致打不出字。
-        if crate::ENGINE.get().is_none() {
-            let ret = crate::im_engine_init();
-            if ret != 0 {
-                log::error!("[TSF] CreateInstance: ENGINE 惰性初始化失败 ret={ret}");
-            }
-        }
-
-        let (runtime, candidate_data) = match crate::ENGINE.get() {
-            Some(engine) => (
-                Arc::clone(engine.runtime()),
-                engine.candidate_data().clone(),
-            ),
-            None => {
-                log::warn!("[TSF] CreateInstance: ENGINE 仍未就绪，降级为空码表");
-                let dict = match core_engine::Dictionary::from_entries(
-                    Vec::new(),
-                    None,
-                    Default::default(),
-                ) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        log::error!("[TSF] CreateInstance: 创建空码表失败: {e}");
-                        return Err(HRESULT(CLASS_E_CLASSNOTAVAILABLE.0).into());
-                    }
+        // Directly registered portable DLLs have no tip_entry module lease. COM
+        // can release its final module reference while our loader or GDI thread
+        // is still returning. Keep the same process-lifetime lease as tip_entry.
+        static RESIDENT: std::sync::OnceLock<Result<()>> = std::sync::OnceLock::new();
+        RESIDENT
+            .get_or_init(|| {
+                use windows::core::PCWSTR;
+                use windows::Win32::Foundation::HMODULE;
+                use windows::Win32::System::LibraryLoader::{
+                    GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
                 };
-                let runtime = Arc::new(ArcSwap::from_pointee(crate::RuntimeSnapshot {
-                    expressions: Arc::default(),
-                    temporary: Arc::default(),
-                    revision: 0,
-                    dict,
-                    config: core_engine::Config::default(),
-                    config_path: std::path::PathBuf::from("config.toml"),
-                    system_table_path: std::path::PathBuf::from("tables/wubi86.dict"),
-                    user_table_path: std::path::PathBuf::from("tables/user.dict"),
-                }));
-                (
-                    runtime,
-                    Arc::new(ArcSwap::from_pointee(CandidateData::default())),
-                )
-            }
-        };
-
-        let obj = ComObject::new(TextService::from_runtime(runtime, candidate_data));
-
+                let mut module = HMODULE::default();
+                unsafe {
+                    GetModuleHandleExW(
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                        PCWSTR(crate::DllGetClassObject as *const () as *const u16),
+                        &mut module,
+                    )
+                }
+            })
+            .clone()?;
+        let helper = crate::dll_directory()
+            .map(|dir| std::path::PathBuf::from(dir).join("settings.exe"))
+            .ok_or_else(|| windows::core::Error::from(CLASS_E_CLASSNOTAVAILABLE))?;
+        let candidates = Arc::new(ArcSwap::from_pointee(CandidateData::default()));
+        let input = crate::shared_input::client::Adapter::shared(candidates.clone(), helper);
+        let obj = ComObject::new(TextService::with_adapter(input, candidates));
         // 调用 `Interface::cast` 对请求的 riid 进行 QueryInterface；
         // 这种“按 IID 动态查询”契合 DllGetClassObject 流程。
         let iid = unsafe { &*riid };

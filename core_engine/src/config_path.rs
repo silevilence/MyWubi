@@ -64,6 +64,18 @@ pub fn resolve_config_path_from(
     exe_dir: &Path,
     app_config_dir: &Path,
 ) -> Result<ResolvedConfigPath, PathError> {
+    let resolved = resolve_main_config_from(exe_dir, app_config_dir)?;
+    if !resolved.portable {
+        prepare_expression_bundle(&resolved.path, exe_dir);
+    }
+    Ok(resolved)
+}
+
+/// Locate or create the configuration and ordinary input tables before optional libraries.
+pub fn resolve_main_config_from(
+    exe_dir: &Path,
+    app_config_dir: &Path,
+) -> Result<ResolvedConfigPath, PathError> {
     let portable_path = exe_dir.join("config.toml");
     if portable_path.exists() {
         return Ok(ResolvedConfigPath {
@@ -92,21 +104,24 @@ pub fn resolve_config_path_from(
     if created {
         copy_default_tables(exe_dir, app_config_dir)?;
     }
-    let bundle = exe_dir.join("expressions");
-    if bundle.is_dir() {
-        for kind in crate::expressions::ExpressionKind::ALL {
-            if let Err(error) =
-                crate::expression_store::prepare_builtin(&config_path, &bundle, kind)
-            {
-                log::warn!("内置表情词库准备失败（主输入仍可用）: {error}");
-            }
-        }
-    }
     Ok(ResolvedConfigPath {
         path: config_path,
         portable: false,
         fallback_message: None,
     })
+}
+
+/// Synchronize shipped expression files after ordinary input is ready.
+pub fn prepare_expression_bundle(config_path: &Path, exe_dir: &Path) {
+    let bundle = exe_dir.join("expressions");
+    if bundle.is_dir() {
+        for kind in crate::expressions::ExpressionKind::ALL {
+            if let Err(error) = crate::expression_store::prepare_builtin(config_path, &bundle, kind)
+            {
+                log::warn!("内置表情词库准备失败（主输入仍可用）: {error}");
+            }
+        }
+    }
 }
 
 pub fn resolve_resource_path(config_path: &Path, resource_path: &Path) -> PathBuf {

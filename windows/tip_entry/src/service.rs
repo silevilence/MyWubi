@@ -85,6 +85,7 @@ impl IClassFactory_Impl for Factory_Impl {
         let entry: IUnknown = ComObject::new(Service {
             original: self.0.clone(),
             engine: RefCell::new(engine),
+            pending: RefCell::new(None),
             activation: RefCell::new(None),
             subscription: RefCell::new(None),
             tested: Cell::new(None),
@@ -110,6 +111,7 @@ impl IClassFactory_Impl for Factory_Impl {
 struct Service {
     original: PathBuf,
     engine: RefCell<Engine>,
+    pending: RefCell<Option<Engine>>,
     activation: RefCell<Option<(ITfThreadMgr, u32, u32)>>,
     switching: Cell<bool>,
     subscription: RefCell<Option<Subscription>>,
@@ -189,14 +191,25 @@ impl Service_Impl {
             return;
         };
         if path == old.directory {
+            self.pending.take();
             return;
         }
         let Some((manager, id, flags)) = self.activation.borrow().clone() else {
             return;
         };
-        let Ok(next) = Engine::open(path) else {
+        let staged = self.pending.take();
+        let Some(next) = staged
+            .filter(|engine| engine.directory == path)
+            .or_else(|| Engine::open(path).ok())
+        else {
             return;
         };
+        // A cold backend is connecting off the host thread. Keep routing keys to
+        // the active engine until its replacement can actually accept a word.
+        if unsafe { (next.exports.ready)(next.service.as_raw()) } == 0 {
+            self.pending.replace(Some(next));
+            return;
+        }
         let primary = matches!(
             self.subscription.borrow().as_ref(),
             Some(Subscription::Primary(..))
@@ -221,6 +234,7 @@ impl ITfTextInputProcessor_Impl for Service_Impl {
     }
     fn Deactivate(&self) -> Result<()> {
         self.tested.set(None);
+        self.pending.take();
         self.activation.replace(None);
         let result = unsafe { self.current().service.Deactivate() };
         if let Some(sub) = self.subscription.take() {
@@ -441,8 +455,16 @@ mod tests {
                 assert_eq!(entry.current().directory, old);
                 entry.try_switch_with(|| Some(fixture.join("missing")));
                 assert_eq!(entry.current().directory, old);
-                entry.try_switch_with(|| Some(new.clone()));
-                assert_eq!(entry.current().directory, new);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                while entry.current().directory != new {
+                    assert!(
+                        std::time::Instant::now() < until,
+                        "replacement did not become ready"
+                    );
+                    assert_eq!(host.key_sink.borrow().as_ref(), Some(&initial_sink));
+                    entry.try_switch_with(|| Some(new.clone()));
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 assert_eq!(host.key_sink.borrow().as_ref(), Some(&initial_sink));
                 let attributes: ITfDisplayAttributeProvider = processor.cast().unwrap();
                 attributes.EnumDisplayAttributeInfo().unwrap();

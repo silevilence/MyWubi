@@ -115,9 +115,16 @@ impl InputSession {
             candidates,
         )
     }
+    pub(crate) fn needs_cleanup(&self) -> bool {
+        self.core.lock().status() == SessionStatus::NeedsCleanup
+    }
+    pub(crate) fn revision(&self) -> u64 {
+        self.core.lock().revision()
+    }
     pub fn config(&self) -> Config {
         self.core.lock().config().clone()
     }
+    #[cfg(test)]
     pub fn theme(&self) -> ThemeSnapshot {
         ThemeSnapshot::from_config(self.core.lock().config())
     }
@@ -977,9 +984,10 @@ impl InputSession {
             }
             // The watcher can publish several snapshots for one dictionary save.
             // TSF polls the latest again before each key, including the next word.
-            let typing = core.state_machine().mode() == InputMode::Main
-                && !core.state_machine().spelling().is_empty();
-            if (typing || core.status() == SessionStatus::AwaitingAck)
+            let machine = core.state_machine();
+            let composing = (machine.mode() == InputMode::Main && !machine.spelling().is_empty())
+                || self.candidates.load().browser.is_some();
+            if (composing || core.status() == SessionStatus::AwaitingAck)
                 && core_engine::skin::runtime::same_input_configuration(
                     core.config(),
                     &snapshot.config,
@@ -1418,6 +1426,10 @@ mod tests {
         assert!(editor.committed.is_empty() && editor.spelling.is_empty());
         // Every palette control is reachable without an accessibility or mouse action.
         assert!(session.palette_key(0x72, true, |op| editor.apply(op))); // F3
+        assert!(data.load().browser.as_ref().unwrap().choosing_category);
+        let mut refreshed = runtime.clone();
+        refreshed.revision += 1;
+        session.reload(&refreshed, |op| editor.apply(op));
         assert!(data.load().browser.as_ref().unwrap().choosing_category);
         let stale = data.load_full();
         session.browser_navigation(0x23, true); // End: last of twenty categories

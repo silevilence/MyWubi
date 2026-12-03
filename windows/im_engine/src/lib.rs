@@ -18,10 +18,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Once, OnceLock};
 
 use arc_swap::ArcSwap;
-use core_engine::{Config, StateMachine};
-use parking_lot::Mutex;
+use core_engine::Config;
 
-use crate::candidate_data::{CandidateData, ThemeSnapshot};
 use windows::core::Interface;
 use windows::core::{ComObject, GUID, HRESULT};
 use windows::Win32::Foundation::CLASS_E_CLASSNOTAVAILABLE;
@@ -48,78 +46,73 @@ mod model_client;
 mod prediction_context;
 pub mod reload;
 pub mod screen_geometry;
+mod shared_input;
 mod shortcut_clock;
+/// Headless input engine entry for the matching version of settings.exe.
+#[no_mangle]
+pub extern "system" fn MyWubiServeInputV1() -> i32 {
+    file_log::init();
+    match catch_unwind(AssertUnwindSafe(shared_input::server::serve)) {
+        Ok(Ok(())) => 0,
+        Ok(Err(error)) => {
+            log::debug!("[input service] {error}");
+            1
+        }
+        Err(_) => 1,
+    }
+}
 mod skin_runtime;
 pub mod text_service;
 
-/// 内部引擎单例，对应早期 ROADMAP 阶段“工作空间骨架”：保持 C-ABI 入口
-/// `im_engine_init/_on_key/_destroy` 兼容的初始化路径。
-struct Engine {
-    runtime: Arc<ArcSwap<RuntimeSnapshot>>,
-    #[allow(dead_code)]
-    sm: Mutex<StateMachine>,
-    candidate_data: Arc<ArcSwap<CandidateData>>,
-}
-
-impl Engine {
-    fn new(
-        runtime: Arc<ArcSwap<RuntimeSnapshot>>,
-        sm: StateMachine,
-        cd: Arc<ArcSwap<CandidateData>>,
-    ) -> Self {
-        Self {
-            runtime,
-            sm: Mutex::new(sm),
-            candidate_data: cd,
-        }
-    }
-
-    pub fn candidate_data(&self) -> &Arc<ArcSwap<CandidateData>> {
-        &self.candidate_data
-    }
-
-    pub fn runtime(&self) -> &Arc<ArcSwap<RuntimeSnapshot>> {
-        &self.runtime
-    }
-}
-
-static ENGINE: OnceLock<Engine> = OnceLock::new();
+static ENGINE: OnceLock<Arc<ArcSwap<RuntimeSnapshot>>> = OnceLock::new();
 pub(crate) use core_engine::runtime::RuntimeSnapshot;
 #[cfg(test)]
 use core_engine::{runtime::load_dictionary, UserDictionary};
 
 pub(crate) fn load_runtime_snapshot() -> Result<RuntimeSnapshot, String> {
+    load_with_policy(core_engine::runtime::LoadPolicy::Startup)
+}
+
+fn load_with_policy(policy: core_engine::runtime::LoadPolicy) -> Result<RuntimeSnapshot, String> {
     let exe_dir = dll_directory()
         .map(PathBuf::from)
         .ok_or_else(|| "无法定位 DLL 目录".to_string())?;
-    let path = config_path::resolve(&tip_manager::runtime_package::application_directory(
-        &exe_dir,
-    ))?;
+    let app = tip_manager::runtime_package::application_directory(&exe_dir);
+    let path = if policy == core_engine::runtime::LoadPolicy::StartupMain {
+        config_path::resolve_main(&app)?
+    } else {
+        config_path::resolve(&app)?
+    };
     let config =
         Config::load(&path).map_err(|e| format!("加载配置失败 ({}): {e}", path.display()))?;
-    RuntimeSnapshot::initial_from_config(path, config)
+    core_engine::runtime::RuntimeBuilder::build(
+        path,
+        config,
+        core_engine::BehaviorProfile::LegacyV1,
+        policy,
+    )
+    .map_err(|err| err.message)
 }
 
-fn load_initial_runtime_snapshot() -> RuntimeSnapshot {
-    match load_runtime_snapshot() {
-        Ok(snapshot) => snapshot,
-        Err(err) => {
-            log::error!("{err}");
-            let exe_dir = dll_directory().map(PathBuf::from);
-            let resolved_path = exe_dir
-                .as_ref()
-                .and_then(|exe_dir| {
-                    config_path::resolve(&tip_manager::runtime_package::application_directory(
-                        exe_dir,
-                    ))
-                    .ok()
-                })
-                .unwrap_or_else(|| PathBuf::from("config.toml"));
+fn load_initial_runtime_snapshot(policy: core_engine::runtime::LoadPolicy) -> RuntimeSnapshot {
+    load_with_policy(policy).unwrap_or_else(fallback_runtime_snapshot)
+}
 
-            let config = Config::load(&resolved_path).unwrap_or_default();
-            core_engine::runtime::RuntimeBuilder::legacy_fallback(resolved_path, config)
-        }
-    }
+fn fallback_runtime_snapshot(err: String) -> RuntimeSnapshot {
+    log::error!("{err}");
+    let exe_dir = dll_directory().map(PathBuf::from);
+    let resolved_path = exe_dir
+        .as_ref()
+        .and_then(|exe_dir| {
+            config_path::resolve(&tip_manager::runtime_package::application_directory(
+                exe_dir,
+            ))
+            .ok()
+        })
+        .unwrap_or_else(|| PathBuf::from("config.toml"));
+
+    let config = Config::load(&resolved_path).unwrap_or_default();
+    core_engine::runtime::RuntimeBuilder::legacy_fallback(resolved_path, config)
 }
 
 /// 初始化引擎：加载配置与码表，构建状态机。返回 0 表示成功。
@@ -150,26 +143,13 @@ pub extern "C" fn im_engine_init() -> i32 {
         }));
     });
 
-    if ENGINE.get().is_some() {
-        return 0;
-    }
-
-    let runtime_snapshot = load_initial_runtime_snapshot();
-    skin_runtime::start(
-        runtime_snapshot.config_path.clone(),
-        &runtime_snapshot.config,
-    );
-    let mut sm = StateMachine::with_options(
-        Arc::clone(&runtime_snapshot.dict),
-        runtime_snapshot.config.basic.candidate_count as usize,
-        runtime_snapshot.config.basic.auto_commit_unique,
-    );
-    sm.set_temporary_tables(Arc::clone(&runtime_snapshot.temporary));
-    let theme = ThemeSnapshot::from_config(&runtime_snapshot.config);
-    let cd = Arc::new(ArcSwap::from_pointee(CandidateData::hidden(theme)));
-    let runtime = Arc::new(ArcSwap::from_pointee(runtime_snapshot));
-    reload::spawn(Arc::clone(&runtime));
-    let _ = ENGINE.set(Engine::new(runtime, sm, cd));
+    ENGINE.get_or_init(|| {
+        let snapshot = load_initial_runtime_snapshot(core_engine::runtime::LoadPolicy::Startup);
+        skin_runtime::start(snapshot.config_path.clone(), &snapshot.config);
+        let runtime = Arc::new(ArcSwap::from_pointee(snapshot));
+        reload::spawn(runtime.clone());
+        runtime
+    });
     0
 }
 

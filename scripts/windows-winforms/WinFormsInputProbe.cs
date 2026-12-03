@@ -98,7 +98,33 @@ public static class WinFormsInputProbe
         return false;
     }
 
-    public static async Task<string> Run(TextBox editor, Button focusButton)
+    // Measure the final Space key through the real EDIT TextChanged event.
+    // Candidate rendering and the deliberate wait between words are outside this interval.
+    static async Task<double> MeasureCommit(TextBox editor, int pid, string expected)
+    {
+        Press(editor, 0x41, false);
+        await WaitFor(() => CandidateVisible(pid), "Missing candidate while measuring commits");
+        var elapsed = new Stopwatch();
+        var changed = new TaskCompletionSource<double>();
+        EventHandler handler = (sender, args) => {
+            if (editor.Text == expected) changed.TrySetResult(elapsed.Elapsed.TotalMilliseconds);
+        };
+        editor.TextChanged += handler;
+        try {
+            elapsed.Start();
+            Press(editor, 0x20, false);
+            if (await Task.WhenAny(changed.Task, Task.Delay(5000)) != changed.Task)
+                throw new TimeoutException("Commit did not reach the editor");
+            await WaitFor(() => !CandidateVisible(pid) && Focused(editor) &&
+                          editor.SelectionLength == 0 && editor.SelectionStart == expected.Length,
+                          "Invalid focus or selection after measured commit");
+            return await changed.Task;
+        } finally {
+            editor.TextChanged -= handler;
+        }
+    }
+
+    public static async Task<string> Run(TextBox editor, Button focusButton, bool measureLatency)
     {
         var form = editor.FindForm();
         try {
@@ -134,6 +160,16 @@ public static class WinFormsInputProbe
                               Focused(editor), "Expected committed text and collapsed caret: " + expected);
                 results.Add(String.Format("MyWubi x86 [{0}] caret={1} selected={2}",
                                          editor.Text, editor.SelectionStart, editor.SelectionLength));
+            }
+            if (measureLatency) {
+                var times = new List<double>();
+                for (int i = 0; i < 100; i++) {
+                    string expected = editor.Text + "\u5de5";
+                    times.Add(await MeasureCommit(editor, pid, expected));
+                }
+                times.Sort();
+                results.Add(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "Space to TextChanged (100 commits) P50={0:F2} ms P99={1:F2} ms", times[49], times[98]));
             }
             return "PASS: " + String.Join(", ", results);
         } finally {

@@ -1844,6 +1844,7 @@ dependencies = [
  "parking_lot",
  "personal_input",
  "runtime_components",
+ "serde",
  "serde_json",
  "tempfile",
  "text_render",
@@ -2254,6 +2255,7 @@ dependencies = [
 name = "model_ipc"
 version = "0.16.1"
 dependencies = [
+ "sha2 0.10.9",
  "windows 0.62.2",
 ]
 
@@ -3621,6 +3623,7 @@ version = "0.16.1"
 dependencies = [
  "core_engine",
  "png",
+ "serde",
  "serde_json",
  "windows 0.62.2",
  "windows-core 0.62.2",

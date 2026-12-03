@@ -4,7 +4,7 @@ use std::{mem::ManuallyDrop, sync::Arc};
 use windows::core::{implement, IUnknown, Interface, Result};
 use windows::Win32::{Foundation::E_FAIL, System::Com::CoTaskMemFree, UI::TextServices::*};
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Prefix {
     pub allowed: bool,
     pub text: Option<String>,

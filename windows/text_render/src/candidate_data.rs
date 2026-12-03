@@ -3,7 +3,7 @@
 use core_engine::Config;
 
 /// 候选框锚点——光标左下角的屏幕绝对坐标。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct ScreenPoint {
     pub x: i32,
     pub y: i32,
@@ -60,7 +60,7 @@ impl ThemeSnapshot {
 }
 
 /// 单个候选项。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CandidateItem {
     pub expression_kind: Option<core_engine::expressions::ExpressionKind>,
     /// Non-text state for unavailable mode choices; never append errors to words.
@@ -74,24 +74,24 @@ pub struct CandidateItem {
 }
 
 /// 候选框共享数据——TSF 线程写入，渲染线程读取。
-pub const FIND_EXPRESSIONS: usize = usize::MAX - 1;
-pub const EDIT_EXPRESSION: usize = usize::MAX - 2;
-pub const CANCEL_EXPRESSION: usize = usize::MAX - 3;
-pub const PREVIOUS_PAGE: usize = usize::MAX - 4;
-pub const NEXT_PAGE: usize = usize::MAX - 5;
-pub const WORDS_EXPRESSION: usize = usize::MAX - 6;
-pub const LITERAL_EXPRESSION: usize = usize::MAX - 7;
-pub const CLEAR_EXPRESSION: usize = usize::MAX - 8;
-pub const BROWSE_EXPRESSIONS: usize = usize::MAX - 9;
-pub const BROWSER_CATEGORY_BASE: usize = usize::MAX - 100;
+pub const FIND_EXPRESSIONS: usize = u32::MAX as usize - 1;
+pub const EDIT_EXPRESSION: usize = u32::MAX as usize - 2;
+pub const CANCEL_EXPRESSION: usize = u32::MAX as usize - 3;
+pub const PREVIOUS_PAGE: usize = u32::MAX as usize - 4;
+pub const NEXT_PAGE: usize = u32::MAX as usize - 5;
+pub const WORDS_EXPRESSION: usize = u32::MAX as usize - 6;
+pub const LITERAL_EXPRESSION: usize = u32::MAX as usize - 7;
+pub const CLEAR_EXPRESSION: usize = u32::MAX as usize - 8;
+pub const BROWSE_EXPRESSIONS: usize = u32::MAX as usize - 9;
+pub const BROWSER_CATEGORY_BASE: usize = u32::MAX as usize - 100;
 pub const BROWSER_PAGE_SIZE: usize = 24;
-pub const CHOOSE_CATEGORY: usize = usize::MAX - 12;
+pub const CHOOSE_CATEGORY: usize = u32::MAX as usize - 12;
 
-pub const RANK_SLOT: usize = usize::MAX - 128;
+pub const RANK_SLOT: usize = u32::MAX as usize - 128;
 pub const RANK_PAGE_SIZE: usize = 9;
-pub const CANCEL_RANK: usize = usize::MAX - 13;
+pub const CANCEL_RANK: usize = u32::MAX as usize - 13;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct RankMenu {
     pub candidate: usize,
     pub count: usize,
@@ -105,7 +105,7 @@ impl RankMenu {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BrowserCategory {
     pub kind: core_engine::expressions::ExpressionKind,
     pub id: usize,
@@ -113,7 +113,7 @@ pub struct BrowserCategory {
 }
 
 /// A bounded presentation window over the core's immutable library, not a copy of it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BrowserData {
     pub choosing_category: bool,
     pub category_index: usize,
@@ -121,13 +121,13 @@ pub struct BrowserData {
     pub total: usize,
     pub categories: Vec<BrowserCategory>,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CandidateControl {
     pub id: usize,
     pub label: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CandidateData {
     pub rank_menu: Option<RankMenu>,
     pub browser: Option<BrowserData>,
@@ -153,6 +153,7 @@ pub struct CandidateData {
     /// 光标屏幕坐标（可见时必有值）。
     pub anchor: Option<ScreenPoint>,
     /// 外观主题。
+    #[serde(skip)]
     pub theme: ThemeSnapshot,
 }
 

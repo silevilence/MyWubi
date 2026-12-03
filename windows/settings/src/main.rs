@@ -6,7 +6,46 @@
 
 use settings::{app::SettingsApp, config_path, log as log_mod, state::AppState};
 
+/// The signed update bundle already leases this executable and the matching
+/// architecture-specific engine together. Resolve the entry only in that bundle.
+#[cfg(windows)]
+fn run_input_engine() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{s, PCWSTR};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+        LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    let path = std::env::current_exe()?.with_file_name("im_engine.dll");
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // The library must stay mapped until process exit, including its watcher threads.
+    let module = unsafe {
+        LoadLibraryExW(
+            PCWSTR(wide.as_ptr()),
+            None,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )?
+    };
+    let entry = unsafe { GetProcAddress(module, s!("MyWubiServeInputV1")) }
+        .ok_or("此版本缺少输入引擎服务")?;
+    let serve: unsafe extern "system" fn() -> i32 = unsafe { std::mem::transmute(entry) };
+    if unsafe { serve() } != 0 {
+        return Err("输入引擎服务未启动".into());
+    }
+    Ok(())
+}
+
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--input-engine")])
+    {
+        if run_input_engine().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(code) = settings::automation::run_cli(settings::automation::Application::Settings) {
         std::process::exit(code);
     }

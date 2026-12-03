@@ -47,6 +47,17 @@ impl RuntimeSnapshot {
         }
         sm
     }
+    /// Complete a staged Windows startup without reparsing the main or user table.
+    pub fn with_expression_resources(&self) -> Self {
+        Self {
+            expressions: Arc::new(crate::expressions::ExpressionResources::load(
+                &self.config_path,
+                &self.config.expressions,
+            )),
+            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
+            ..self.clone()
+        }
+    }
     pub fn dependencies(&self) -> Vec<PathBuf> {
         let mut paths = vec![
             self.config_path.clone(),
@@ -67,6 +78,8 @@ impl RuntimeSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadPolicy {
     Startup,
+    /// Publish ordinary input while the Windows service prepares expression libraries.
+    StartupMain,
     Reload,
 }
 
@@ -122,10 +135,14 @@ impl RuntimeBuilder {
                 dependencies,
             });
         }
-        let expressions = Arc::new(crate::expressions::ExpressionResources::load(
-            &config_path,
-            &config.expressions,
-        ));
+        let expressions = if policy == LoadPolicy::StartupMain {
+            Arc::default()
+        } else {
+            Arc::new(crate::expressions::ExpressionResources::load(
+                &config_path,
+                &config.expressions,
+            ))
+        };
         dependencies.extend(expressions.paths().cloned());
         let expression_errors: Vec<_> = expressions.errors().collect();
         for error in &expression_errors {

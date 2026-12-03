@@ -71,7 +71,7 @@ use arc_swap::ArcSwap;
 use crate::candidate_data::{CandidateData, ScreenPoint, ThemeSnapshot};
 use crate::candidate_window::CandidateWindow;
 use crate::guids::{CLSID_TEXT_SERVICE, GUID_PRESERVED_SHIFT};
-use crate::input_session::{DisplayAttrKind, EditSessionOp, InputSession};
+use crate::input_session::{DisplayAttrKind, EditSessionOp};
 use crate::key_filter;
 use crate::lifecycle::{remove_registration, Registration, TsfLifecycle};
 use crate::screen_geometry::get_range_position;
@@ -544,9 +544,7 @@ pub struct TextService {
     prediction_check_queued: AtomicBool,
     candidate_dispatch: Mutex<Option<crate::candidate_dispatch::CandidateDispatch>>,
     /// 编码、候选显示与编辑结果的统一会话。
-    input: InputSession,
-    /// 可热替换的运行时快照（配置 + 码表 + 路径）。
-    runtime: Arc<ArcSwap<RuntimeSnapshot>>,
+    input: crate::shared_input::client::Adapter,
     /// 注册记录、管理器与自身 owner 由生命周期模块共同持有。
     lifecycle: TsfLifecycle,
     /// 当前焦点所在文档管理器。
@@ -626,10 +624,14 @@ impl TextService {
         runtime: Arc<ArcSwap<RuntimeSnapshot>>,
         candidate_tx: Arc<ArcSwap<CandidateData>>,
     ) -> Self {
-        let snapshot = runtime.load();
-        let input = InputSession::from_snapshot(&snapshot, Arc::clone(&candidate_tx));
-        drop(snapshot);
+        let input = crate::shared_input::client::Adapter::local(runtime, candidate_tx.clone());
+        Self::with_adapter(input, candidate_tx)
+    }
 
+    pub(crate) fn with_adapter(
+        input: crate::shared_input::client::Adapter,
+        candidate_tx: Arc<ArcSwap<CandidateData>>,
+    ) -> Self {
         Self {
             input,
             digit_punctuation: Mutex::default(),
@@ -638,7 +640,6 @@ impl TextService {
             writing_host: AtomicBool::new(false),
             prediction_check_queued: AtomicBool::new(false),
             candidate_dispatch: Mutex::new(None),
-            runtime,
             lifecycle: TsfLifecycle::default(),
             focus_doc_mgr: Mutex::new(None),
             candidate_tx,
@@ -802,9 +803,7 @@ impl TextService {
             })
             .or_else(crate::screen_geometry::get_cursor_position);
         self.input
-            .action(core_engine::Action::OpenModeChooser, anchor, |op| {
-                self.run_edit(op, Some(&context))
-            });
+            .mode_chooser(anchor, |op| self.run_edit(op, Some(&context)));
     }
 
     fn ensure_candidate_window(&self, context: Option<&ITfContext>) {
@@ -862,8 +861,7 @@ impl TextService {
     }
 
     fn sync_runtime_if_needed(&self) {
-        let snapshot = self.runtime.load_full();
-        self.input.reload(&snapshot, |op| self.run_edit(op, None));
+        self.input.reload(|op| self.run_edit(op, None));
     }
 
     /// 按键来自新 context 时，先结束旧文档的会话，失败则阻止本次输入。

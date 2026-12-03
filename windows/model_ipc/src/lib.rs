@@ -1,5 +1,6 @@
 //! Bounded local named-pipe transport, with no model runtime dependency.
 #![cfg(windows)]
+pub mod session_pipe;
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},

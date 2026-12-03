@@ -16,7 +16,17 @@ pub(crate) fn spawn(runtime: Arc<ArcSwap<RuntimeSnapshot>>) {
 }
 
 fn paths(runtime: &RuntimeSnapshot) -> Vec<PathBuf> {
-    runtime.dependencies()
+    let mut paths = runtime.dependencies();
+    for kind in core_engine::expressions::ExpressionKind::ALL {
+        let selection = runtime.config.expressions.selection(kind);
+        if selection.needed() {
+            let resource = selection.path(&runtime.config_path, kind);
+            if !paths.contains(&resource) {
+                paths.push(resource);
+            }
+        }
+    }
+    paths
 }
 
 fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>) -> notify::Result<()> {
@@ -39,7 +49,21 @@ fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>) -> notify::Result<()> {
             continue;
         }
         let previous = runtime.load_full();
-        if config_only_event(&event, &previous.config_path, &targets) {
+        // A single atomic save or resource copy produces several notifications.
+        // Bound the collection window even if the directory is continuously busy.
+        let mut config_only = config_only_event(&event, &previous.config_path, &targets);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(120);
+        while let Some(remaining) = until.checked_duration_since(std::time::Instant::now()) {
+            match rx.recv_timeout(remaining) {
+                Ok(Ok(event)) if event_matches(&event, &targets) => {
+                    config_only &= config_only_event(&event, &previous.config_path, &targets);
+                }
+                Ok(Err(error)) => log::warn!("[reload] watcher 事件错误: {error}"),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        if config_only {
             let config = match core_engine::Config::load(&previous.config_path) {
                 Ok(config) => config,
                 Err(error) => {
@@ -50,9 +74,11 @@ fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>) -> notify::Result<()> {
                 }
             };
             if core_engine::skin::runtime::same_input_configuration(&previous.config, &config) {
-                let mut updated = (*previous).clone();
-                updated.config = config;
-                runtime.store(Arc::new(updated));
+                runtime.rcu(|current| {
+                    let mut updated = (**current).clone();
+                    updated.config = config.clone();
+                    Arc::new(updated)
+                });
                 continue;
             }
         }

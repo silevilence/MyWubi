@@ -156,10 +156,15 @@ try {
     Check ((Names) -contains '搜索') 'Esc 从分类返回全部网格'
     Select-Category '假名'
     $kana=@(Resource kana)
-    $pages=1
-    while ((Names) -contains '下一页') {
-        Invoke-Control '下一页'; $pages++
-        if ($pages -gt 30) {throw '假名分页未到达末尾'}
+    # The renderer publishes its accessibility tree asynchronously. Confirm each
+    # resource page before invoking its button or interpreting the final page.
+    for ($offset=0; $offset -lt $kana.Count; $offset+=24) {
+        $prefix=$kana[$offset].text+'，'
+        Wait-Until { @(Names | Where-Object { $_.StartsWith($prefix) }).Count -gt 0 } "假名页首未出现：$prefix"
+        if ($offset+24 -lt $kana.Count) {
+            Wait-Until { (Names) -contains '下一页' } '非末页缺少下一页按钮'
+            Invoke-Control '下一页'
+        }
     }
     [BrowserAutomation]::Key(0x23); [BrowserAutomation]::Key(0x0D)
     $expected += $kana[-1].text
