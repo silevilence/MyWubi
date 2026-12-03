@@ -170,6 +170,19 @@ enum Request {
         config: Config,
         expected: u64,
     },
+    OpenQuickWord {
+        path: PathBuf,
+    },
+    QuickWordMatches {
+        handle: u64,
+        code: String,
+    },
+    SaveQuickWord {
+        handle: u64,
+        code: String,
+        word: String,
+        enable: bool,
+    },
     OpenPhraseTable {
         path: PathBuf,
     },
@@ -291,6 +304,7 @@ fn session_error(e: SessionError) -> ProtocolError {
 
 enum Object {
     Phrase(crate::phrase::FullCodeIndex),
+    QuickWord(Arc<crate::quick_word::WordBook>),
     Runtime(Arc<RuntimeSnapshot>),
     Session(Box<Session>),
     Version(PathBuf, FileVersion),
@@ -309,7 +323,7 @@ impl Registry {
             .filter(|v| *v < (1 << 60))
             .ok_or_else(|| err(8, "handle space exhausted"))?;
         let kind = match &value {
-            Object::Phrase(_) => 0,
+            Object::Phrase(_) | Object::QuickWord(_) => 0,
             Object::Runtime(_) => 1,
             Object::Session(_) => 2,
             Object::Version(..) => 3,
@@ -576,7 +590,17 @@ impl Registry {
                 .map_err(data_error)?;
                 json!({"version":self.version(path,v)?,"config":config})
             }
-            Request::OpenPhraseTable { .. } => return Err(err(8, "invalid phrase table dispatch")),
+            Request::QuickWordMatches { handle, code } => {
+                let Some(Object::QuickWord(book)) = self.objects.get(&handle) else {
+                    return Err(invalid());
+                };
+                json!({"words":book.matches(&code)})
+            }
+            Request::OpenQuickWord { .. }
+            | Request::SaveQuickWord { .. }
+            | Request::OpenPhraseTable { .. } => {
+                return Err(err(8, "invalid phrase table dispatch"))
+            }
             Request::PreviewPhrase {
                 handle,
                 scheme,
@@ -584,8 +608,10 @@ impl Registry {
                 word,
                 choices,
             } => {
-                let Some(Object::Phrase(index)) = self.objects.get(&handle) else {
-                    return Err(invalid());
+                let index = match self.objects.get(&handle) {
+                    Some(Object::Phrase(index)) => index,
+                    Some(Object::QuickWord(book)) => &book.index,
+                    _ => return Err(invalid()),
                 };
                 json!(index.preview(&scheme, max_len, &word, &choices))
             }
@@ -721,6 +747,19 @@ pub fn call_with_clock(bytes: &[u8], clock: Arc<dyn crate::shortcut_time::Clock>
             return Err(err(1, "unsupported protocol version"));
         }
         match envelope.request {
+            Request::OpenQuickWord {path} => {
+                let book=Arc::new(crate::quick_word::WordBook::open(&path).map_err(|e|err(5,e))?);
+                let handle=REGISTRY.lock().insert(Object::QuickWord(book.clone()))?;
+                let table=book.main.table_config();
+                Ok(json!({"handle":handle,"scheme":table.phrase,"max_len":table.max_code_len,"charset":table.charset,"enabled":book.enabled}))
+            }
+            Request::SaveQuickWord {handle,code,word,enable}=>{
+                let book=match REGISTRY.lock().objects.get(&handle) {
+                    Some(Object::QuickWord(book))=>book.clone(), _=>return Err(invalid()),
+                };
+                book.save(&code,&word,enable).map_err(|e|err(5,e))?;
+                Ok(json!({"saved":true}))
+            }
             Request::OpenPhraseTable { path } => {
                 let (config,entries) = read_table(path).map_err(|e| err(5,e.to_string()))?;
                 let index=crate::phrase::FullCodeIndex::new(&entries);

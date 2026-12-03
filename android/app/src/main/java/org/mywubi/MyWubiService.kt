@@ -31,6 +31,7 @@ class MyWubiService : InputMethodService() {
     private var trial: SkinPreview? = null
     private var dailySession: NativeHandle? = null
     private var dailyRuntimeChanged = false
+    private var quickWord by mutableStateOf<QuickWordDraft?>(null)
     private var editorEpoch = 0L
     private var active = false
     private var inputPolicy = InputPolicy.from(0, 0)
@@ -158,10 +159,12 @@ class MyWubiService : InputMethodService() {
                             }
                             updates.edit().putString("applied", requested).putString("error", null).apply()
                             skin.exceptionOrNull()?.let { updates.edit().putString("error", "皮肤加载失败，保留原外观：${it.message}").apply() }
+                            finishQuickReload()
                             tableLabel = label
                             pinyinMode = KeyMode.Off
                             error = null
                         } catch (_: RuntimeException) {
+                            finishQuickReload("已保存，输入会话更新失败，请重试")
                             error = "配置已保存，输入会话更新失败；请重新进入输入框"
                             updates.edit().putString("error", error).apply()
                             session?.close(); session = null; attachEditor()
@@ -173,6 +176,7 @@ class MyWubiService : InputMethodService() {
                 main.post {
                     if (!destroyed && loads.accepts(ticket)) {
                         switchingKeyboard = false
+                        finishQuickReload("已保存，码表载入失败，请重试")
                         error = if (runtime == null) "输入资源加载失败，请在设置中修复" else "配置已保存但未应用，继续使用原码表"
                         updates.edit().putString("error", error).apply(); render()
                     }
@@ -250,6 +254,7 @@ class MyWubiService : InputMethodService() {
             personalCapture.observe(nextConnection, attribute!!.initialSelStart, attribute.initialSelEnd, true)
             if (connection === nextConnection) { refresh(); return }
         }
+        closeQuickWord()
         clipboardSuggestion.dismiss()
         inputQueue.invalidate()
         connection = nextConnection
@@ -267,6 +272,7 @@ class MyWubiService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        closeQuickWord()
         personalCapture.gate(false, "inactive")
         clipboardSuggestion.dismiss()
         inputQueue.invalidate(); connection = null; editorInfo = null
@@ -325,7 +331,14 @@ class MyWubiService : InputMethodService() {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent { Keyboard(keyboardState, ::dispatch, { keyboardActivity(); candidateOffset = it; refresh() }, onTouch = { pressed ->
+            setContent {
+                val draft=quickWord
+                if(draft!=null) {
+                    MyWubiTheme { QuickWordPanel(draft, paste={
+                        val clip=getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                        if(clip!=null && clip.itemCount>0) clip.getItemAt(0).text?.toString().orEmpty() else ""
+                    },save={saveQuickWord(draft)},cancel=::closeQuickWord) }
+                } else Keyboard(keyboardState, ::dispatch, { keyboardActivity(); candidateOffset = it; refresh() }, onTouch = { pressed ->
                 keyTouches = (keyTouches + if(pressed) 1 else -1).coerceAtLeast(0)
                 idle.touch(pressed, android.os.SystemClock.elapsedRealtime())
                 if (keyTouches == 0 && hasPendingCombination) main.post { if (hasPendingCombination) refresh() }
@@ -358,6 +371,7 @@ class MyWubiService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        closeQuickWord()
         predictionController.learning(true,false)
         clipboardSuggestion.dismiss()
         predictionController.pause()
@@ -434,7 +448,56 @@ class MyWubiService : InputMethodService() {
         )
     }
 
+    private fun closeQuickWord() {
+        quickWord?.close()
+        quickWord=null
+    }
+
+    private fun startQuickWord() {
+        if(!active || !viewVisible || inputPolicy.purpose=="Password" || trial!=null || quickWord!=null) return
+        val selected=if(inputPolicy.allowsAssistance) runCatching { connection?.getSelectedText(0)?.toString() }.getOrNull().orEmpty() else ""
+        val draft=QuickWordDraft(selected)
+        quickWord=draft
+        inputQueue.invalidate()
+        loader.execute {
+            val opened=runCatching { NativeBridge.objectCall("OpenQuickWord","path" to EngineStore(this).configFile.path) }
+            main.post {
+                opened.onSuccess { data ->
+                    if(quickWord===draft) {draft.table=data; draft.recalculate()}
+                    else NativeHandle(data.getLong("handle")).close()
+                }.onFailure { if(quickWord===draft) draft.message=it.message ?: "码表读取失败" }
+            }
+        }
+    }
+
+    private fun saveQuickWord(draft:QuickWordDraft) {
+        val table=draft.table ?: return
+        if(draft.busy || draft.word.isBlank() || draft.code.isBlank() || draft.spelling.isNotEmpty()) return
+        draft.busy=true
+        val handle=table.getLong("handle")
+        val code=draft.code
+        val word=draft.word
+        loader.execute {
+            val saved=runCatching { NativeBridge.objectCall("SaveQuickWord","handle" to handle,"code" to code,"word" to word,"enable" to !table.getBoolean("enabled")) }
+            main.post {
+                saved.onSuccess {
+                    if(quickWord===draft) {draft.waitingForReload=true;draft.message="已保存，正在更新候选…"}
+                    EngineUpdates.request(this)
+                }.onFailure { if(quickWord===draft){draft.busy=false;draft.message=it.message ?: "写入失败，请重试"} }
+            }
+        }
+    }
+
+    private fun finishQuickReload(problem:String?=null) {
+        val draft=quickWord?.takeIf { it.waitingForReload } ?: return
+        if(problem==null) closeQuickWord() else {
+            draft.waitingForReload=false;draft.busy=false;draft.message=problem
+        }
+    }
+
     private fun dispatch(action: Any) {
+        if(action=="QuickWord"){startQuickWord();return}
+        if(quickWord!=null) return
         if (!active || !viewVisible) return
         if (action is RankOptions || action is MoveCandidate) {
             val current = session ?: return
@@ -507,7 +570,19 @@ class MyWubiService : InputMethodService() {
         if (keyboard.idle || keyboard.clipboard != clipboardSuggestion.preview()) render()
     }
 
+    override fun onKeyUp(keyCode:Int,event:android.view.KeyEvent?):Boolean =
+        if(quickWord!=null) true else super.onKeyUp(keyCode,event)
+
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        quickWord?.let { draft ->
+            if(!draft.busy) when(keyCode) {
+                android.view.KeyEvent.KEYCODE_ESCAPE, android.view.KeyEvent.KEYCODE_BACK -> closeQuickWord()
+                android.view.KeyEvent.KEYCODE_DEL -> draft.backspace()
+                android.view.KeyEvent.KEYCODE_ENTER -> if(draft.spelling.isNotEmpty()) draft.addWord(draft.spelling) else saveQuickWord(draft)
+                else -> event?.unicodeChar?.takeIf { it>0 && !Character.isISOControl(it) }?.let { draft.append(String(Character.toChars(it))) }
+            }
+            return true
+        }
         clipboardSuggestion.dismiss()
         keyboardActivity()
         return super.onKeyDown(keyCode, event)
@@ -786,6 +861,7 @@ class MyWubiService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        closeQuickWord()
         personalCapture.close()
         if(::predictionController.isInitialized) predictionController.close()
         destroyed = true; active = false; connection = null; inputQueue.invalidate()

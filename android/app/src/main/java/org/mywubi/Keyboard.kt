@@ -330,7 +330,7 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                                     }
                                     Box {
                                         ToolbarIconButton(R.drawable.ic_emoji, "特殊输入", enabled=baseEnabled) { specialMenu=true }
-                                        SpecialCategoryMenu(model,!showCandidates && specialMenu && baseEnabled,dismiss={specialMenu=false}) { mode ->
+                                        SpecialCategoryMenu(model,!showCandidates && specialMenu && baseEnabled,quickWord={specialMenu=false; dispatch("QuickWord")},dismiss={specialMenu=false}) { mode ->
                                             specialMenu=false
                                             dispatch(JSONObject().put("BeginTemporary",mode))
                                             dispatch("BrowseExpressions")

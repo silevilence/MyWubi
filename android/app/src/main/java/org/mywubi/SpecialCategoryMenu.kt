@@ -15,13 +15,14 @@ import androidx.compose.ui.unit.sp
 /** A bounded two-column chooser; category count never widens the keyboard. */
 @Composable
 internal fun SpecialCategoryMenu(model:KeyboardModel, expanded:Boolean, current:String?=null,
-                                 dismiss:()->Unit, choose:(String)->Unit) {
+                                 dismiss:()->Unit, quickWord:(()->Unit)?=null, choose:(String)->Unit) {
     DropdownMenu(expanded=expanded, onDismissRequest=dismiss,
         modifier=Modifier.width(304.dp)) {
         // DropdownMenu applies its modifier to the scrolling content. Constraining
         // that content makes its scroll range zero; bound an inner viewport instead.
         Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())
             .semantics { contentDescription="特殊码表分类列表" }) {
+        if (quickWord != null) DropdownMenuItem(text={Text("快速造词")},onClick=quickWord)
         Text("选择特殊码表 · ${specialCategories.size} 类",Modifier.padding(horizontal=12.dp,vertical=8.dp),
             style=MaterialTheme.typography.labelLarge)
         for (row in specialCategoryDefinitions.chunked(2)) {
