@@ -606,42 +606,28 @@ impl InputSession {
     ) -> bool {
         use crate::candidate_data::*;
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        let control = match VIRTUAL_KEY(vk) {
-            VK_ESCAPE => Some(CANCEL_RANK),
-            VK_RETURN | VK_SPACE => Some(RANK_SLOT + (menu.rank - menu.page_start())),
-            _ if (VK_1.0..=VK_9.0).contains(&vk) => Some(RANK_SLOT + usize::from(vk - VK_1.0)),
-            VK_LEFT | VK_UP => {
-                menu.rank = menu.rank.saturating_sub(1).max(1);
-                None
+        let control = if vk == VK_ESCAPE.0 {
+            Some(CANCEL_RANK)
+        } else {
+            rank_confirmation_control(menu, vk)
+        };
+        if let Some(id) = control {
+            if apply {
+                self.rank_control(view, menu, id);
             }
-            VK_RIGHT | VK_DOWN => {
-                menu.rank = (menu.rank + 1).min(menu.count);
-                None
-            }
-            VK_PRIOR => {
-                menu.rank = menu.rank.saturating_sub(RANK_PAGE_SIZE).max(1);
-                None
-            }
-            VK_NEXT => {
-                menu.rank = (menu.rank + RANK_PAGE_SIZE).min(menu.count);
-                None
-            }
-            VK_HOME => {
-                menu.rank = 1;
-                None
-            }
-            VK_END => {
-                menu.rank = menu.count;
-                None
-            }
+            return true;
+        }
+        menu.rank = match VIRTUAL_KEY(vk) {
+            VK_LEFT | VK_UP => menu.rank.saturating_sub(1).max(1),
+            VK_RIGHT | VK_DOWN => (menu.rank + 1).min(menu.count),
+            VK_PRIOR => menu.rank.saturating_sub(RANK_PAGE_SIZE).max(1),
+            VK_NEXT => menu.rank.saturating_add(RANK_PAGE_SIZE).min(menu.count),
+            VK_HOME => 1,
+            VK_END => menu.count,
             _ => return false,
         };
         if apply {
-            if let Some(id) = control {
-                self.rank_control(view, menu, id);
-            } else {
-                self.select_rank(view, menu);
-            }
+            self.select_rank(view, menu);
         }
         true
     }

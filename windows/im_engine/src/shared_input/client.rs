@@ -15,6 +15,71 @@ use std::{
 };
 
 const KEY_TIMEOUT: Duration = Duration::from_millis(120);
+const RANK_SAVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn response_timeout(cmd: &Command, view: &CandidateData) -> Duration {
+    use crate::candidate_data::{rank_confirmation_control, RANK_PAGE_SIZE, RANK_SLOT};
+    let Some(menu) = view.rank_menu else {
+        return KEY_TIMEOUT;
+    };
+    let control = match *cmd {
+        Command::Choose(_, id) => Some(id),
+        Command::Palette(vk, true) => rank_confirmation_control(menu, vk),
+        _ => None,
+    };
+    // Confirming a rank writes the user dictionary and rebuilds the active table.
+    if control.is_some_and(|id| {
+        (RANK_SLOT..RANK_SLOT + RANK_PAGE_SIZE).contains(&id)
+            && view.controls.iter().any(|control| control.id == id)
+    }) {
+        RANK_SAVE_TIMEOUT
+    } else {
+        KEY_TIMEOUT
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_confirming_a_displayed_rank_waits_for_dictionary_io() {
+    use crate::candidate_data::{CandidateControl, RankMenu, CANCEL_RANK, RANK_SLOT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let mut view = CandidateData {
+        rank_menu: Some(RankMenu {
+            candidate: 0,
+            count: 1,
+            rank: 1,
+        }),
+        controls: vec![CandidateControl {
+            id: RANK_SLOT,
+            label: "移到第 1 位".into(),
+        }],
+        ..Default::default()
+    };
+    for cmd in [
+        Command::Choose(1, RANK_SLOT),
+        Command::Palette(VK_RETURN.0, true),
+        Command::Palette(VK_SPACE.0, true),
+        Command::Palette(VK_1.0, true),
+    ] {
+        assert!(response_timeout(&cmd, &view) > KEY_TIMEOUT);
+    }
+    for cmd in [
+        Command::Choose(1, CANCEL_RANK),
+        Command::Palette(VK_SPACE.0, false),
+        Command::Palette(VK_ESCAPE.0, true),
+        Command::Palette(VK_DOWN.0, true),
+        Command::Palette(VK_2.0, true),
+        Command::Key(1, InputEvent::Backspace, None),
+    ] {
+        assert_eq!(response_timeout(&cmd, &view), KEY_TIMEOUT);
+    }
+    view.rank_menu = None;
+    assert_eq!(
+        response_timeout(&Command::Palette(VK_SPACE.0, true), &view),
+        KEY_TIMEOUT
+    );
+}
+
 type View = Arc<ArcSwap<CandidateData>>;
 struct Connection {
     channel: Channel,
@@ -250,10 +315,11 @@ impl Remote {
             other => other,
         };
         let mut edited = false;
+        let timeout = response_timeout(&cmd, &self.candidates.load());
         let result = (|| {
             send(&link.channel, &Request::Command(cmd), KEY_TIMEOUT)?;
             loop {
-                match receive(&link.channel, KEY_TIMEOUT)? {
+                match receive(&link.channel, timeout)? {
                     Response::Edit(op, state) => {
                         *self.state.lock() = state;
                         // An unknown outcome must never cause a consumed key to be replayed.
