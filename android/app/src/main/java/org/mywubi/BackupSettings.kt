@@ -15,6 +15,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+// The phone presents one settings choice while retaining the original archive categories.
+private val generalSettingsIds = setOf("settings-basic", "settings-hotkey", "settings-appearance")
+
 class BackupSession(private val app: Application, private val model: SettingsModel,
                     private val call: (JSONObject) -> JSONObject) {
     var items by mutableStateOf(emptyList<JSONObject>()); private set
@@ -48,11 +51,11 @@ class BackupSession(private val app: Application, private val model: SettingsMod
         }
         publish
     }
-    fun toggle(id: String) {
+    fun toggle(ids: Set<String>) {
         cancel()
-        if (id == activate) activate = null
-        replace = replace - id
-        selected = if (id in selected) selected - id else selected + id
+        if (activate in ids) activate = null
+        replace = replace - ids
+        selected = if (selected.containsAll(ids)) selected - ids else selected + ids
     }
 
     fun load(uri: Uri? = null) = model.work {
@@ -120,13 +123,22 @@ fun BackupSettings(model: SettingsModel) {
     OutlinedButton(onClick = { session.load() }, enabled = !model.busy) { Text("选择本机备份项目") }
     OutlinedButton(onClick = { open.launch(arrayOf("*/*")) }, enabled = !model.busy) { Text("打开备份包") }
     if (session.source != null) Text("备份包 · ${session.sourceName}")
-    session.items.forEach { item ->
+    val groups = remember(session.items) {
+        session.items.groupBy { item ->
+            val id = item.getString("id")
+            if (id in generalSettingsIds) "general" else id
+        }
+    }
+    groups.forEach { (group, members) ->
+        val item = members.first()
         val id = item.getString("id")
-        val selected = id in session.selected
-        Row(Modifier.toggleable(selected, enabled = !model.busy, role = Role.Checkbox) { session.toggle(id) },
+        val ids = members.map { it.getString("id") }.toSet()
+        val selected = session.selected.containsAll(ids)
+        Row(Modifier.toggleable(selected, enabled = !model.busy, role = Role.Checkbox) { session.toggle(ids) },
             verticalAlignment = Alignment.CenterVertically) {
             Checkbox(selected, onCheckedChange = null)
-            Text("${item.getString("label")}（${item.getInt("count")} 项，${item.getLong("bytes")} 字节） · ${item.getString("platform")}")
+            if (group == "general") Text("常规设置（${members.sumOf { it.getLong("bytes") }} 字节）")
+            else Text("${item.getString("label")}（${item.getInt("count")} 项，${item.getLong("bytes")} 字节） · ${item.getString("platform")}")
         }
         if (session.source != null && selected && id in listOf("manual","learning","prediction")) {
             val strategies = listOf("不导入" to "skip","融合" to "merge","覆盖" to "replace")
@@ -140,7 +152,8 @@ fun BackupSettings(model: SettingsModel) {
     }
     if (session.items.isNotEmpty()) {
         val bytes = session.items.filter { it.getString("id") in session.selected }.sumOf { it.getLong("bytes") }
-        Text("已选 ${session.selected.size} 项，预计 $bytes 字节")
+        val count = groups.values.count { it.first().getString("id") in session.selected }
+        Text("已选 $count 项，预计 $bytes 字节")
         val enabled = !model.busy && session.selected.isNotEmpty()
         if (session.source == null) {
             Button(onClick = { save.launch("MyWubi.mwb") }, enabled = enabled) { Text("导出已保存版本") }

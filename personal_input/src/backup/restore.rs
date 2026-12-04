@@ -406,6 +406,7 @@ pub(super) fn execute(
             )?;
         }
     }
+    let mut android_general_changed = None;
     for (id, (item, bytes)) in &data {
         match item.kind.as_str() {
             "table" => {}
@@ -465,10 +466,6 @@ pub(super) fn execute(
                     .contains(&key),
                     "未知设置类别"
                 );
-                if key == "hotkey" && cfg!(target_os = "android") {
-                    plan.lines.push("跳过 · Windows 快捷键".into());
-                    continue;
-                }
                 let mut value: Value = serde_json::from_slice(bytes)?;
                 if key == "dictionary" {
                     let local = value["system_table"]
@@ -516,6 +513,10 @@ pub(super) fn execute(
                     for (platform, pref) in [("android", skins.android), ("windows", skins.windows)]
                     {
                         pref.validate()?;
+                        if cfg!(target_os = "android") && platform == "windows" {
+                            // Carry the desktop selection even when its package isn't on the phone.
+                            continue;
+                        }
                         if let Some(sel) = pref.selection {
                             let target = root
                                 .join("skins")
@@ -534,15 +535,19 @@ pub(super) fn execute(
                         }
                     }
                 }
-                plan.lines.push(format!(
-                    "{} · {}",
-                    if config[key] == value {
-                        "复用"
-                    } else {
-                        "替换"
-                    },
-                    item.label
-                ));
+                if cfg!(target_os = "android") && matches!(key, "basic" | "hotkey" | "appearance") {
+                    *android_general_changed.get_or_insert(false) |= config[key] != value;
+                } else {
+                    plan.lines.push(format!(
+                        "{} · {}",
+                        if config[key] == value {
+                            "复用"
+                        } else {
+                            "替换"
+                        },
+                        item.label
+                    ));
+                }
                 config[key] = value;
             }
             "words" | "manual" | "learning" | "prediction" => {}
@@ -570,6 +575,10 @@ pub(super) fn execute(
         }
     }
     merge::prepare(path, &main, &user, &next, &data, options, &mut plan)?;
+    if let Some(changed) = android_general_changed {
+        let action = if changed { "替换" } else { "复用" };
+        plan.lines.push(format!("{action} · 常规设置"));
+    }
     if serde_json::to_value(&old)? != serde_json::to_value(&next)? {
         plan.put(path, next.to_string_toml()?.into_bytes())?;
     }

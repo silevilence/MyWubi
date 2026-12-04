@@ -64,6 +64,11 @@ private fun canSelectHexagon(context: android.content.Context, manifest: JSONObj
     manifest?.optString("backend") == "LlamaCpp" && manifest.isNull("android_execution") &&
         Hexagon.supported() && File(context.applicationInfo.nativeLibraryDir, "libmywubi_hexagon_worker.so").isFile
 
+internal fun androidPredictionDevice(device: String): String = when (device) {
+    "auto", "hexagon" -> device
+    else -> "cpu"
+}
+
 @Composable
 internal fun PredictionDeviceChoice(model: SettingsModel, prediction: JSONObject) {
     val selection = prediction.getJSONObject("model")
@@ -92,6 +97,7 @@ internal fun PredictionDeviceChoice(model: SettingsModel, prediction: JSONObject
 
 @Composable
 internal fun PredictionDeviceOptions(model: SettingsModel, selected: String, hexagon: Boolean) {
+    val current = androidPredictionDevice(selected)
     val options = buildList {
         add("自动" to "auto")
         add("仅 CPU" to "cpu")
@@ -104,17 +110,16 @@ internal fun PredictionDeviceOptions(model: SettingsModel, selected: String, hex
         Text("预测设备")
         Column(Modifier.selectableGroup()) {
             for ((title, device) in options) {
-                Row(Modifier.heightIn(min = 48.dp).selectable(selected == device, enabled = !model.busy,
+                Row(Modifier.heightIn(min = 48.dp).selectable(current == device, enabled = !model.busy,
                     role = Role.RadioButton, onClick = { choose(device) }), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = selected == device, onClick = null, enabled = !model.busy)
+                    RadioButton(selected = current == device, onClick = null, enabled = !model.busy)
                     Text(title)
                 }
             }
         }
         return
     }
-    val label = options.firstOrNull { it.second == selected }?.first ?:
-        if (selected == "hexagon") "骁龙 NPU（当前未就绪）" else "桌面设备（使用 CPU）"
+    val label = options.firstOrNull { it.second == current }?.first ?: "骁龙 NPU（当前未就绪）"
     TableChoice("预测设备", label, options, !model.busy, ::choose)
 }
 
@@ -172,7 +177,7 @@ internal fun PredictionDeviceSettings(model: SettingsModel, prediction: JSONObje
     val chip = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE
     val diagnostics = listOf("${Build.MANUFACTURER} ${Build.MODEL} · $chip · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
         "${NativeBridge.runtimeAbi()} · ONNX Runtime ${OnnxComponent.version} · ${runtime.label}", state, drivers, error,
-        "模型 ${name ?: "词典"} · $compatibility", "预测开关 ${prediction.optBoolean("enabled")} · 设备设置 ${prediction.optString("device", "cpu")} · 最长等待 ${prediction.optInt("wait_ms", 200)} 毫秒", "最近一次键盘预测：$actual",
+        "模型 ${name ?: "词典"} · $compatibility", "预测开关 ${prediction.optBoolean("enabled")} · 设备设置 ${androidPredictionDevice(prediction.optString("device"))} · 最长等待 ${prediction.optInt("wait_ms", 200)} 毫秒", "最近一次键盘预测：$actual",
         report?.let { "固定样例：${it.optString("actual")} · ${it.optJSONObject("node_events") ?: ""}" }, hexagonResult, reason)
         .filterNot { it.isNullOrBlank() }.joinToString("\n")
     Column {
