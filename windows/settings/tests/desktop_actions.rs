@@ -316,6 +316,14 @@ fn settings_controls_select_temporary_tables_and_toggle_categories_independently
     assert!(state.tables.editor.is_dirty());
 
     state.active_panel = Panel::SpecialInput;
+    // The loading row above the checkboxes disappears when the catalog is ready.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while settings_frame(&ctx, &mut state, vec![]).shapes.iter().any(
+        |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == "正在检查词库…"),
+    ) {
+        assert!(std::time::Instant::now() < deadline, "词库检查未完成");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     for kind in ExpressionKind::ALL {
         let s = state.config.expressions.selection_mut(kind);
         s.append = kind == ExpressionKind::Emoji;
