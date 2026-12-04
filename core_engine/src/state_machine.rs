@@ -55,6 +55,15 @@ pub enum InputEvent {
     FindExpressions,
 }
 
+/// These shifted number keys remain available to custom code tables before conversion.
+pub fn shifted_chinese_symbol(key: char) -> Option<&'static str> {
+    match key {
+        '^' => Some("……"),
+        '$' => Some("￥"),
+        _ => None,
+    }
+}
+
 /// 状态机推进后产出的对外行为。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transition {
@@ -326,6 +335,7 @@ impl StateMachine {
             InputEvent::Symbol(c) => {
                 self.dict.table_config().charset.contains(c)
                     || !c.is_ascii()
+                    || shifted_chinese_symbol(c).is_some()
                     || !self.spelling.is_empty()
             }
             InputEvent::PageNext | InputEvent::PagePrev => true,
@@ -412,7 +422,11 @@ impl StateMachine {
             InputEvent::Symbol(c) if self.dict.table_config().charset.contains(c) => {
                 self.on_char(c)
             }
-            InputEvent::Symbol(c) => self.on_symbol(c),
+            InputEvent::Symbol(c) => {
+                let mut buf = [0; 4];
+                let text = shifted_chinese_symbol(c).unwrap_or_else(|| c.encode_utf8(&mut buf));
+                self.on_symbol(c, text)
+            }
             InputEvent::Space => self.on_space(),
             InputEvent::Enter => self.on_enter(),
             InputEvent::Backspace => self.on_backspace(),
@@ -447,7 +461,7 @@ impl StateMachine {
             if self.spelling.is_empty() {
                 return Transition::Passthrough(InputEvent::Char(c));
             }
-            return self.on_symbol(c);
+            return self.on_symbol(c, c.encode_utf8(&mut [0; 4]));
         }
 
         // 兼容传统字母数字编码，同时允许码表 charset 声明的自定义字符。
@@ -516,19 +530,19 @@ impl StateMachine {
         }
     }
 
-    fn on_symbol(&mut self, c: char) -> Transition {
+    fn on_symbol(&mut self, c: char, text: &str) -> Transition {
         if self.spelling.is_empty() {
-            if !c.is_ascii() {
-                return Transition::Commit(c.to_string());
+            if !text.is_ascii() {
+                return Transition::Commit(text.to_owned());
             }
             return Transition::Passthrough(InputEvent::Symbol(c));
         }
 
         if !self.has_buffered_punctuation() && !self.candidates.is_empty() {
-            return self.commit_first_with_suffix(c);
+            return self.commit_first_with_suffix(text);
         }
 
-        self.spelling.push(c);
+        self.spelling.push_str(text);
         self.reset_candidates();
         self.state = InputState::Composing;
         Transition::SpellingUpdated(self.spelling.clone())
@@ -630,13 +644,13 @@ impl StateMachine {
         if self.ignore_unmatched_candidate_digit || self.candidates.is_empty() {
             return Transition::None;
         }
-        self.commit_first_with_suffix(digit)
+        self.commit_first_with_suffix(digit.encode_utf8(&mut [0; 4]))
     }
 
-    fn commit_first_with_suffix(&mut self, suffix: char) -> Transition {
+    fn commit_first_with_suffix(&mut self, suffix: &str) -> Transition {
         let dynamic = self.is_shortcut_candidate(self.candidate_offset());
         let mut text = self.candidates[0].clone();
-        text.push(suffix);
+        text.push_str(suffix);
         self.reset();
         self.shortcut_committed = dynamic;
         Transition::Commit(text)

@@ -118,6 +118,9 @@ fn classify_printable_char(c: char, vk: u16) -> InputEvent {
     if (VK_MULTIPLY.0..=VK_DIVIDE.0).contains(&vk) {
         return InputEvent::Char(c);
     }
+    if core_engine::state_machine::shifted_chinese_symbol(c).is_some() {
+        return InputEvent::Symbol(c);
+    }
     ascii_to_chinese_punctuation(c).map_or(InputEvent::Char(c), InputEvent::Symbol)
 }
 
@@ -484,6 +487,18 @@ mod tests {
             classify_printable_char('!', VK_1.0),
             InputEvent::Symbol('！')
         );
+    }
+
+    #[test]
+    fn chinese_shifted_six_and_four_commit_the_full_punctuation() {
+        let mut machine = core_engine::StateMachine::new(core_engine::Dictionary::empty());
+        for (key, vk, expected) in [('^', VK_6, "……"), ('$', VK_4, "￥")] {
+            let event = classify_printable_char(key, vk.0);
+            assert_eq!(
+                machine.handle(event),
+                core_engine::Transition::Commit(expected.into())
+            );
+        }
     }
 
     #[test]

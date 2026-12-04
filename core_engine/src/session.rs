@@ -903,7 +903,7 @@ impl Session {
         }
         match event {
             InputEvent::Char(c) | InputEvent::Symbol(c) if sm.accepts_code_char(*c) => true,
-            InputEvent::Symbol(c) if !c.is_ascii() => true,
+            InputEvent::Symbol(_) => sm.would_consume(event),
             _ => !sm.spelling().is_empty(),
         }
     }
