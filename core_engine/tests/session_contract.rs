@@ -386,7 +386,7 @@ fn repeat_key_exposes_one_page_of_confirmed_commits_in_both_profiles() {
         apply(&mut s, key('z'));
         assert_eq!(s.candidate_window(0, 10).total, 0);
         apply(&mut s, Action::Cancel);
-        for c in ['a', 'b', 'a'] {
+        for c in ['a', 'b', 'a', 'a'] {
             apply(&mut s, key(c));
             apply(&mut s, Action::Space);
         }
@@ -408,10 +408,26 @@ fn repeat_key_exposes_one_page_of_confirmed_commits_in_both_profiles() {
             Action::SelectCandidate(window.query_revision, window.candidates[0].id),
         );
         assert!(matches!(commit.op, EditSessionOp::CommitAndReplace { text, .. } if text == "乙"));
+        apply(&mut s, key('a'));
+        let punct = if profile == BehaviorProfile::LegacyV1 {
+            Action::Legacy(InputEvent::Symbol('，'))
+        } else {
+            Action::InputSymbol('，')
+        };
+        let with_comma = apply(&mut s, punct);
+        assert!(
+            matches!(with_comma.op, EditSessionOp::CommitAndReplace { text, .. } if text == "甲，")
+        );
+        for punctuation in ["。", "……", "?!"] {
+            apply(&mut s, Action::InsertLiteral(punctuation.into()));
+        }
+        apply(&mut s, key('z'));
+        assert_eq!(s.state_machine().candidates(), ["甲", "乙"]);
+        apply(&mut s, Action::Cancel);
         apply(&mut s, key('b'));
         apply(&mut s, key('a'));
         apply(&mut s, key('z'));
-        assert_eq!(s.state_machine().candidates(), ["丙", "乙"]);
+        assert_eq!(s.state_machine().candidates(), ["丙", "甲"]);
         assert_eq!(s.snapshot().items[0].text, "丙");
         s.set_assistance_allowed(false);
         assert_eq!(s.candidate_window(0, 10).total, 0);

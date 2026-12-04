@@ -11,6 +11,7 @@ use crate::dictionary::{Dictionary, Entry, SearchOptions};
 use crate::expressions::{ExpressionResources, ExpressionsConfig};
 use crate::temporary::{InputMode, TemporaryTables};
 use std::sync::Arc;
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 mod expression_candidates;
 mod expression_query;
 mod group_input;
@@ -128,6 +129,8 @@ pub struct StateMachine {
     dict: Arc<Dictionary>,
     /// Newest first. Session snapshots share the page until a commit changes it.
     recent_commits: Arc<Vec<String>>,
+    /// Byte length of the word when punctuation commits it in the same host edit.
+    repeat_word_len: Option<usize>,
     /// 单页候选数。
     page_size: usize,
     /// 四码唯一时自动上屏。
@@ -197,6 +200,7 @@ impl StateMachine {
         let page_size = page_size.clamp(1, 10);
         Self {
             recent_commits: Arc::default(),
+            repeat_word_len: None,
             groups: None,
             group_matches: None,
             frequency: Default::default(),
@@ -345,6 +349,7 @@ impl StateMachine {
 
     /// 重置全部状态（不释放码表绑定）。
     pub fn reset(&mut self) {
+        self.repeat_word_len = None;
         self.groups = None;
         self.group_matches = None;
         self.shortcut_committed = false;
@@ -649,10 +654,20 @@ impl StateMachine {
 
     fn commit_first_with_suffix(&mut self, suffix: &str) -> Transition {
         let dynamic = self.is_shortcut_candidate(self.candidate_offset());
-        let mut text = self.candidates[0].clone();
-        text.push_str(suffix);
+        let text = self.candidates[0].clone();
         self.reset();
         self.shortcut_committed = dynamic;
+        self.commit_with_literal(text, suffix)
+    }
+
+    fn commit_with_literal(&mut self, mut text: String, literal: &str) -> Transition {
+        if !text.is_empty()
+            && self.dict.table_config().repeat_key.is_some()
+            && punctuation_only(literal)
+        {
+            self.repeat_word_len = Some(text.len());
+        }
+        text.push_str(literal);
         Transition::Commit(text)
     }
 
@@ -708,13 +723,16 @@ impl StateMachine {
     }
 
     fn remember_commit(&mut self, text: &str) {
+        let word = self.repeat_word_len.take().map_or(text, |len| &text[..len]);
         if self.expressions_allowed
             && self.dict.table_config().repeat_key.is_some()
-            && !text.is_empty()
+            && !punctuation_only(word)
         {
-            let recent = Arc::make_mut(&mut self.recent_commits);
-            recent.truncate(self.page_size - 1);
-            recent.insert(0, text.to_owned());
+            promote_repeat_word(
+                Arc::make_mut(&mut self.recent_commits),
+                word,
+                self.page_size,
+            );
         }
     }
 
@@ -730,12 +748,10 @@ impl StateMachine {
     fn repeat_candidates(&mut self, committing: Option<&str>) {
         self.reset_candidates();
         if self.expressions_allowed {
-            self.candidates = committing
-                .into_iter()
-                .chain(self.recent_commits.iter().map(String::as_str))
-                .take(self.page_size)
-                .map(str::to_owned)
-                .collect();
+            self.candidates.clone_from(&self.recent_commits);
+            if let Some(word) = committing.filter(|text| !punctuation_only(text)) {
+                promote_repeat_word(&mut self.candidates, word, self.page_size);
+            }
             self.total_candidates = self.candidates.len();
             self.code_hints.resize(self.total_candidates, String::new());
         }
@@ -857,6 +873,21 @@ impl StateMachine {
 /// 编码字符白名单：ASCII 字母 + 数字。
 fn is_code_char(c: char) -> bool {
     matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9')
+}
+
+fn punctuation_only(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_whitespace() || c.general_category_group() == GeneralCategoryGroup::Punctuation
+    })
+}
+
+fn promote_repeat_word(recent: &mut Vec<String>, word: &str, limit: usize) {
+    if let Some(index) = recent.iter().position(|item| item == word) {
+        recent[..=index].rotate_right(1);
+    } else {
+        recent.truncate(limit - 1);
+        recent.insert(0, word.to_owned());
+    }
 }
 
 fn is_buffered_punctuation(c: char) -> bool {

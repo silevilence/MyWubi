@@ -632,6 +632,28 @@ fn repeat_key_must_be_one_unused_character_in_the_table_charset() {
 }
 
 #[test]
+fn overflow_into_repeat_key_previews_the_same_words_as_confirmed_history() {
+    let dict = Dictionary::from_text(
+        "---\nrepeat_key: z\nmax_code_len: 1\n---\na\t你好！\nb\t再见\nc\t……\n",
+    )
+    .unwrap();
+    let mut machine = StateMachine::with_options(dict, 2, false);
+    for code in ['a', 'b'] {
+        machine.handle(InputEvent::Char(code));
+        machine.handle(InputEvent::Space);
+    }
+    for code in ['a', 'c'] {
+        machine.handle(InputEvent::Char(code));
+        machine.handle(InputEvent::Char('z'));
+        assert_eq!(machine.candidates(), ["你好！", "再见"]);
+        machine.handle(InputEvent::Esc);
+        machine.handle(InputEvent::Char('z'));
+        assert_eq!(machine.candidates(), ["你好！", "再见"]);
+        machine.handle(InputEvent::Esc);
+    }
+}
+
+#[test]
 fn history_waits_for_selection_even_on_a_one_code_table() {
     let dict = Dictionary::from_text("---\nrepeat_key: z\nmax_code_len: 1\n---\na\t甲\n").unwrap();
     let mut machine = StateMachine::with_options(dict, 1, true);

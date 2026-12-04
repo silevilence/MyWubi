@@ -785,6 +785,7 @@ impl SemanticEngine {
     }
 
     fn prepare_action(&mut self, action: Action) -> ActionResult {
+        self.sm.repeat_word_len = None;
         self.sm.shortcut_committed = false;
         let restores_entry_mode = !matches!(
             action,
@@ -1055,9 +1056,8 @@ impl SemanticEngine {
         } else {
             self.sm.take_current(true)
         };
-        let mut text = previous.map_or_else(String::new, |(text, _)| text);
-        text.push_str(literal);
-        Transition::Commit(text)
+        let text = previous.map_or_else(String::new, |(text, _)| text);
+        self.sm.commit_with_literal(text, literal)
     }
 
     fn dispatch_expression(&mut self, action: &Action) -> Option<ActionResult> {

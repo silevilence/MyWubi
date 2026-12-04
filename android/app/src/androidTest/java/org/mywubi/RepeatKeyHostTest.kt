@@ -58,22 +58,28 @@ class RepeatKeyHostTest {
                     key("候选 $word")
                 }
                 expect("甲乙甲")
+                key("a")
+                key("，")
+                key("。")
+                val written = "甲乙甲甲，。"
+                expect(written)
                 key("z")
-                expect("甲乙甲z")
+                expect(written + "z")
                 fun history() = device.findObjects(By.pkg(app.packageName).descStartsWith("候选 "))
                     .sortedBy { it.visibleBounds.left }.map { it.contentDescription }
                 assertEquals(listOf("候选 甲", "候选 乙"), history())
                 key("a")
-                expect("甲乙甲za")
+                expect(written + "za")
                 assertEquals(listOf("候选 丙"), history())
                 key("退格")
-                expect("甲乙甲z")
+                expect(written + "z")
                 key("候选 乙")
-                expect("甲乙甲乙")
+                val result = written + "乙"
+                expect(result)
                 scenario.onActivity {
                     assertTrue(editor.hasFocus())
-                    assertEquals(4, editor.selectionStart)
-                    assertEquals(4, editor.selectionEnd)
+                    assertEquals(result.length, editor.selectionStart)
+                    assertEquals(result.length, editor.selectionEnd)
                 }
             }
         } finally {
