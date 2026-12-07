@@ -20,8 +20,9 @@ class EngineStore(private val context: Context) {
     fun readConfig() = NativeBridge.objectCall("ReadConfig", "path" to configFile.path)
 
     fun saveConfig(config: JSONObject, expected: Long): JSONObject {
-        val result = NativeBridge.objectCall("SaveConfig", "path" to configFile.path,
-            "config" to config, "expected" to expected)
+        val result = DiagnosticLog.measure(context, DiagnosticSource.SETTINGS, "保存配置") {
+            NativeBridge.objectCall("SaveConfig", "path" to configFile.path, "config" to config, "expected" to expected)
+        }
         EngineUpdates.request(context)
         return result
     }

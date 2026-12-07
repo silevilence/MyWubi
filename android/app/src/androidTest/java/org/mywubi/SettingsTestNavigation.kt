@@ -44,6 +44,7 @@ internal fun selectSettingsTab(device: UiDevice, label: String) {
                             (label == "键盘" && device.hasObject(By.text("手机键盘"))) ||
                             (label == "皮肤" && device.hasObject(By.text("我的皮肤"))) ||
                             (label == "码表" && device.hasObject(By.textStartsWith("当前码表："))) ||
+                            (label == "诊断日志" && device.hasObject(By.text("导出当前结果"))) ||
                             (label == "备份与恢复" && device.hasObject(By.text("打开备份包"))) ||
                             (label == "预测" && device.hasObject(By.text("字词预测")))) return
                         android.os.SystemClock.sleep(60)

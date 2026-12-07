@@ -78,6 +78,7 @@ pub fn panel(name: &str) -> Result<Panel, String> {
         "special_input" => Ok(Panel::SpecialInput),
         "intelligence" => Ok(Panel::Intelligence),
         "tip_manager" => Ok(Panel::TipManager),
+        "diagnostics" => Ok(Panel::Diagnostics),
         "backup" => Ok(Panel::Backup),
         "about" => Ok(Panel::About),
         _ => Err(format!("未知页面：{name}")),

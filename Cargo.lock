@@ -3362,10 +3362,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "simplelog",
  "tempfile",
  "text_render",
  "thiserror 1.0.69",
+ "time",
  "tiny_http",
  "tip_manager",
  "toml 0.8.23",
@@ -3448,17 +3448,6 @@ name = "simd-adler32"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "703d5c7ef118737c72f1af64ad2f6f8c5e1921f818cdcb97b8fe6fc69bf66214"
-
-[[package]]
-name = "simplelog"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16257adbfaef1ee58b1363bdc0664c9b8e1e30aed86049635fb5f147d065a9c0"
-dependencies = [
- "log",
- "termcolor",
- "time",
-]
 
 [[package]]
 name = "slab"

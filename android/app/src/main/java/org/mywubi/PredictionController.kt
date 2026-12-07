@@ -13,7 +13,12 @@ import org.json.JSONObject
 
 /** Rust owns one bounded worker. This controller only exchanges small messages
  * and polls on the main looper; no model I/O or inference runs on that looper. */
-class PredictionController(private val context:Context,private val changed:()->Unit) {
+class PredictionController(
+    private val context: Context,
+    private val modelConfigured: (Boolean) -> Unit = {},
+    private val changed: () -> Unit
+) {
+    private var reportedConfiguration: Pair<String, Boolean>? = null
     private val main=Handler(Looper.getMainLooper())
     private var activeKey:String?=null
     private var currentSession:Long?=null
@@ -142,7 +147,13 @@ class PredictionController(private val context:Context,private val changed:()->U
             configured=false
             configuredFor=""
             val result=command("Configure","root" to work.getString("root"),"config" to config)
-            if(result.getBoolean("ok")){configured=true;configuredFor=identity}
+            val ok = result.getBoolean("ok")
+            // A failed configuration may be retried on every poll.
+            if (reportedConfiguration?.first != identity || reportedConfiguration?.second != ok) {
+                reportedConfiguration = identity to ok
+                modelConfigured(ok)
+            }
+            if(ok){configured=true;configuredFor=identity}
         }
         check(configured)
         command("Pause","paused" to false)

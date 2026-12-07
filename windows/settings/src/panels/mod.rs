@@ -4,6 +4,7 @@ pub mod about;
 pub mod appearance;
 pub mod backup;
 pub mod basic;
+pub(crate) mod diagnostics;
 pub mod dictionary;
 pub mod expression_trial;
 pub mod shortcuts;
@@ -23,6 +24,7 @@ pub fn show_active(ui: &mut Ui, state: &mut AppState) {
         Panel::Dictionary => dictionary::show(ui, state),
         Panel::SpecialInput => special_input::show(ui, state),
         Panel::TipManager => tip_manager::show(ui, state),
+        Panel::Diagnostics => state.diagnostics.show(ui),
         Panel::Backup => backup::show(ui, state),
         Panel::About => about::show(ui, state),
     }

@@ -264,7 +264,16 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
         check(models.any {"${it.getString("id")}--${it.getString("version")}"==name}) {"请选择已校验模型"}
         val request=JSONObject().put("package",File(store.configFile.parentFile,"models/$name").absolutePath)
             .put("prefix",prefix).put("wait_ms",1000).put("threads",4)
-        val reply=JSONObject(NativeBridge.modelTrial(request.toString().toByteArray()).toString(Charsets.UTF_8))
+        val reply = try {
+            JSONObject(NativeBridge.modelTrial(request.toString().toByteArray()).toString(Charsets.UTF_8))
+        } catch (error: Exception) {
+            DiagnosticLog.record(app, DiagnosticSource.MODEL, DiagnosticLevel.ERROR, "模型试运行失败 · ${error.javaClass.simpleName}")
+            throw error
+        }
+        val ok = reply.optBoolean("ok")
+        val timing = reply.optJSONObject("value")?.let { "加载 ${it.optLong("load_ms")} ms · 推理 ${it.optLong("predict_ms")} ms" }
+        DiagnosticLog.record(app, DiagnosticSource.MODEL, if (ok) DiagnosticLevel.INFO else DiagnosticLevel.ERROR,
+            if (ok) "模型试运行完成 · $timing" else "模型试运行失败 · ${reply.optLong("elapsed_ms")} ms")
         val text=if(reply.optBoolean("ok")) reply.getJSONObject("value").let {
             "候选：${it.getJSONArray("words")}\n加载与预热 ${it.getLong("load_ms")} ms；推理 ${it.getLong("predict_ms")} ms\n${it.getString("notice")}" }
         else "${reply.optString("error")}（总耗时 ${reply.optLong("elapsed_ms")} ms）"
@@ -302,7 +311,7 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
     fun reload(discard: Boolean = false) = loadSettings(discard, null)
 
     private fun loadSettings(discard: Boolean, resultMessage: String?) = work {
-        val loaded = store.readConfig()
+        val loaded = DiagnosticLog.measure(app, DiagnosticSource.SETTINGS, "读取配置") { store.readConfig() }
         val version = NativeHandle(loaded.getLong("version"))
         try {
         val disk = fingerprint()

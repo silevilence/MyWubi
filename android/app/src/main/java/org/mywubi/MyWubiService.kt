@@ -85,7 +85,12 @@ class MyWubiService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
-        predictionController=PredictionController(this) { refresh() }
+        predictionController = PredictionController(this, modelConfigured = { ok ->
+            loader.execute {
+                DiagnosticLog.record(this, DiagnosticSource.MODEL, if (ok) DiagnosticLevel.INFO else DiagnosticLevel.ERROR,
+                    if (ok) "键盘预测模型配置完成" else "键盘预测模型配置失败")
+            }
+        }) { refresh() }
         updates.registerOnSharedPreferenceChangeListener(updateListener)
         updateScope.launch {
             AppUpdates.get(this@MyWubiService).state.collect {
@@ -134,7 +139,9 @@ class MyWubiService : InputMethodService() {
                     }
                     return@execute
                 }
-                loaded = NativeHandle(NativeBridge.objectCall("BuildRuntime", "path" to path.path).getLong("handle"))
+                loaded = DiagnosticLog.measure(this, DiagnosticSource.ENGINE, "加载码表与输入引擎") {
+                    NativeHandle(NativeBridge.objectCall("BuildRuntime", "path" to path.path).getLong("handle"))
+                }
                 val label = TableCatalog(this).label(config.getJSONObject("config").getJSONObject("dictionary").getString("system_table"))
                 val result = loaded
                 main.post {

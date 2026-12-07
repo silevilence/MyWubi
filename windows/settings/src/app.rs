@@ -104,6 +104,7 @@ impl SettingsApp {
                     (Panel::Intelligence, "预测与学习"),
                     (Panel::TipManager, "输入法管理"),
                     (Panel::Backup, "备份与恢复"),
+                    (Panel::Diagnostics, "诊断日志"),
                     (Panel::About, "关于与更新"),
                 ] {
                     nav_item(ui, &mut self.state, panel, label);
@@ -477,6 +478,9 @@ fn nav_item(ui: &mut egui::Ui, state: &mut AppState, panel: Panel, label: &str) 
         egui::SelectableLabel::new(selected, label),
     );
     if response.clicked() {
+        if panel == Panel::Diagnostics && !selected {
+            state.diagnostics.refresh();
+        }
         if panel == Panel::Appearance && !selected {
             state.skin_library = None;
             state.pending_skin_delete = None;

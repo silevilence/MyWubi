@@ -21,6 +21,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
@@ -49,7 +50,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) readPreview(intent)
         val model = ViewModelProvider(this)[SettingsModel::class.java]
-        setContent { MyWubiTheme { SettingsScreen(model, requestedSkin, { requestedSkin = null },
+        val diagnostics = ViewModelProvider(this)[DiagnosticViewModel::class.java]
+        setContent { MyWubiTheme { SettingsScreen(model, diagnostics, requestedSkin, { requestedSkin = null },
             { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
             { getSystemService(InputMethodManager::class.java).showInputMethodPicker() },
             { finish() }) } }
@@ -58,7 +60,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onPreviewOpened: () -> Unit, enable: () -> Unit, choose: () -> Unit, leave: () -> Unit) {
+private fun SettingsScreen(model: SettingsModel, diagnostics: DiagnosticViewModel, requestedSkin: SkinOption?, onPreviewOpened: () -> Unit, enable: () -> Unit, choose: () -> Unit, leave: () -> Unit) {
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmReload by remember { mutableStateOf(false) }
     var main by rememberSaveable { mutableIntStateOf(-1) }
@@ -69,7 +71,8 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
     var clipboard by remember { mutableStateOf(model.ui.getBoolean("clipboard_suggestion", true)) }
     var section by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(requestedSkin) { if (requestedSkin != null) section = 5 }
-    val sections = listOf(0 to "常用", 1 to "键盘", 5 to "皮肤", 2 to "码表", 3 to "预测", 4 to "特殊输入", 6 to "备份与恢复")
+    val diagnosticState = rememberSaveableStateHolder()
+    val sections = listOf(0 to "常用", 1 to "键盘", 5 to "皮肤", 2 to "码表", 3 to "预测", 4 to "特殊输入", 6 to "备份与恢复", 7 to "诊断日志")
     LaunchedEffect(model.shortcutError) {
         if (model.shortcutError != null) section = 4
     }
@@ -108,7 +111,7 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
             }
         },
         bottomBar = {
-            Surface(tonalElevation = 3.dp) {
+            if (section != 7) Surface(tonalElevation = 3.dp) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(if (model.dirty) "有未保存更改 · 草稿会保留" else "没有未保存更改",
@@ -125,12 +128,13 @@ private fun SettingsScreen(model: SettingsModel, requestedSkin: SkinOption?, onP
         }) { padding ->
         // Each category keeps its position; changing tabs never discards the ViewModel draft.
         val scrollStates = List(7) { rememberScrollState() }
-        Column(Modifier.fillMaxSize().padding(padding).then(if(section == 4) Modifier else Modifier.verticalScroll(scrollStates[section]))
+        Column(Modifier.fillMaxSize().padding(padding).then(if(section == 4 || section == 7) Modifier else Modifier.verticalScroll(scrollStates[section]))
             .semantics { contentDescription = "设置内容" }.padding(horizontal = 20.dp, vertical = if (editingRule) 4.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (model.busy && !model.trialRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (model.message.isNotEmpty()) Text(model.message, color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             val config = model.config
+            if (section == 7) diagnosticState.SaveableStateProvider("diagnostics") { DiagnosticSettings(diagnostics) }
             if (section == 6 && config != null) BackupSettings(model)
             if (section == 4 && config != null) SpecialInputSettings(model, config, Modifier.weight(1f))
             if (section == 0) {

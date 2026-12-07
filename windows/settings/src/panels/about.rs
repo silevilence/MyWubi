@@ -47,7 +47,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         ui.separator();
         ui.label("界面字体: 系统字体优先，Noto Sans SC 子集回退");
         ui.label("GUI 框架: egui / eframe");
-        ui.label("依赖致谢: rfd / dirs / simplelog / windows-rs / velopack");
+        ui.label("依赖致谢: rfd / dirs / windows-rs / velopack");
 
         ui.separator();
     });

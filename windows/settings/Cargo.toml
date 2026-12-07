@@ -18,6 +18,7 @@ name = "settings"
 path = "src/lib.rs"
 
 [dependencies]
+tempfile = "3"
 core_engine = { path = "../../core_engine" }
 tip_manager = { path = "../tip_manager" }
 serde.workspace = true
@@ -27,7 +28,6 @@ thiserror.workspace = true
 eframe = { version = "0.27", default-features = false, features = ["default_fonts", "wgpu"] }
 rfd = "0.14"
 dirs = "5"
-simplelog = "0.12"
 wgpu = "0.19"
 velopack = { version = "1.2", features = ["public-utils"] }
 semver = "1"
@@ -44,6 +44,7 @@ base64 = "0.23"
 pollster = "0.3"
 sha2 = "0.11"
 raw-window-handle = "0.6"
+time = { version = "0.3", features = ["formatting", "parsing", "local-offset", "macros"] }
 
 [build-dependencies]
 winres = "0.1"
@@ -66,6 +67,3 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Gdi",
 ] }
 winreg = "0.55"
-
-[dev-dependencies]
-tempfile = "3"

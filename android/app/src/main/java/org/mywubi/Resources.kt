@@ -17,7 +17,10 @@ object Resources {
                     atomicCreate(target) { output ->
                         context.assets.open("expressions/$name").use { it.copyTo(output) }
                     }
-                }.onFailure { android.util.Log.w("MyWubi", "内置表情词库准备失败：$name", it) }
+                }.onFailure {
+                    DiagnosticLog.record(context, DiagnosticSource.ENGINE, DiagnosticLevel.WARN, "内置表情词库准备失败 · ${it.javaClass.simpleName}")
+                    android.util.Log.w("MyWubi", "内置表情词库准备失败：$name", it)
+                }
             }
         }
         for (name in listOf("wubi86.dict", "pinyin.dict", "english.dict")) {

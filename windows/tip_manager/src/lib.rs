@@ -5,6 +5,7 @@
 pub mod app_container;
 mod bundle;
 pub mod detect;
+pub mod diagnostic_log;
 pub mod engine_startup;
 pub mod error;
 pub mod guids;
