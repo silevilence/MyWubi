@@ -237,7 +237,9 @@ impl Tray {
         if !self.shell.is_file() {
             return true;
         }
-        if !runtime_package::is_installed_engine(&self.dir) {
+        if !runtime_package::is_installed_engine(&self.dir)
+            && runtime_package::debug_root(&self.dir).is_none()
+        {
             return false;
         }
         self.dir

@@ -27,6 +27,9 @@ fn roaming_app_data() -> Result<PathBuf, String> {
 
 /// Locate appearance settings without initializing dictionaries in a TSF host.
 pub(crate) fn frontend_path(exe_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(profile) = tip_manager::runtime_package::debug_profile(exe_dir) {
+        return Ok(profile.join("config.toml"));
+    }
     if core_engine::config_path::is_portable_mode(exe_dir) {
         Ok(exe_dir.join("config.toml"))
     } else {
@@ -35,6 +38,9 @@ pub(crate) fn frontend_path(exe_dir: &Path) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn resolve_main(exe_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(profile) = tip_manager::runtime_package::debug_profile(exe_dir) {
+        return Ok(profile.join("config.toml"));
+    }
     if core_engine::config_path::is_portable_mode(exe_dir) {
         return Ok(exe_dir.join("config.toml"));
     }
@@ -44,6 +50,9 @@ pub(crate) fn resolve_main(exe_dir: &Path) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn resolve(exe_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(profile) = tip_manager::runtime_package::debug_profile(exe_dir) {
+        return Ok(profile.join("config.toml"));
+    }
     // 便携模式不依赖宿主能否查询用户目录。
     if core_engine::config_path::is_portable_mode(exe_dir) {
         return Ok(exe_dir.join("config.toml"));

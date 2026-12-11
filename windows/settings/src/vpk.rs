@@ -281,12 +281,19 @@ fn installed_locator() -> Option<velopack::locator::VelopackLocator> {
 }
 
 pub fn registration_dll() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    if let Some(root) = exe
+        .parent()
+        .and_then(tip_manager::runtime_package::debug_root)
+    {
+        return Ok(root.join("entry").join(tip_manager::ENTRY_DLL));
+    }
     if installed_locator().is_some() {
         return Ok(tip_manager::runtime_package::machine_root()?
             .join("entry")
             .join(tip_manager::ENTRY_DLL));
     }
-    Ok(std::env::current_exe()?.with_file_name("im_engine.dll"))
+    Ok(exe.with_file_name("im_engine.dll"))
 }
 
 pub fn engine_active(version: &str) -> bool {

@@ -10,6 +10,9 @@ pub const SEGMENT_BYTES: u64 = 512 * 1024;
 
 /// Keep log handles out of Velopack's replaceable application directory.
 pub fn directory(binary_dir: &Path, local_data: Option<&Path>) -> PathBuf {
+    if let Some(profile) = crate::runtime_package::debug_profile(binary_dir) {
+        return profile.join("log");
+    }
     if crate::runtime_package::is_installed_engine(binary_dir) {
         if let Some(local) = local_data {
             return local.join("MyWubi/log");

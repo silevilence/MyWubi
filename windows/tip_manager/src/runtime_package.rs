@@ -9,6 +9,48 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const DIRECTORY: &str = "MyWubi Runtime";
+const DEBUG_DIRECTORY: &str = "MyWubi Debug Runtime";
+
+pub fn debug_root(generation: &Path) -> Option<&Path> {
+    let versions = generation.parent()?;
+    versions
+        .parent()
+        .filter(|root| versions.ends_with("versions") && root.ends_with(DEBUG_DIRECTORY))
+}
+
+/// Only configuration and dictionaries may be resolved through this path.
+/// Executable helpers always stay beside the protected engine DLL.
+pub fn debug_profile(generation: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
+        KF_FLAG_NO_PACKAGE_REDIRECTION,
+    };
+    let root = debug_root(generation)?;
+    let name = fs::read_to_string(root.join("entry/profile-name")).ok()?;
+    let name = name.trim();
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+        || name.starts_with('.')
+    {
+        return None;
+    }
+    unsafe {
+        let local = SHGetKnownFolderPath(
+            &FOLDERID_LocalAppData,
+            KF_FLAG_DONT_VERIFY | KF_FLAG_NO_PACKAGE_REDIRECTION,
+            None,
+        )
+        .ok()?;
+        let path = PathBuf::from(std::ffi::OsString::from_wide(local.as_wide()));
+        CoTaskMemFree(Some(local.0.cast()));
+        let profile = path.join("MyWubi/test-builds").join(name);
+        profile.join("config.toml").is_file().then_some(profile)
+    }
+}
 pub fn machine_root() -> io::Result<PathBuf> {
     use winreg::{enums::*, RegKey};
     let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
