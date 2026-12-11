@@ -297,7 +297,7 @@ fn c_transport_matches_rust_and_rejects_invalid_buffers() {
                 call(&bytes)
             );
         }
-        for kind in 1..=3 {
+        for kind in 1..=5 {
             assert_eq!(mywubi_v1_buffer_free(buffer.allocation | kind), 3);
         }
         assert_eq!(

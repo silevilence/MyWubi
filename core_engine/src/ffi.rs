@@ -314,6 +314,9 @@ enum Object {
     Session(Box<Session>),
     Version(PathBuf, FileVersion),
 }
+// Both registries allocate independent generations. Only response buffers use kind 0.
+const HANDLE_KIND_BITS: u32 = 3;
+
 #[derive(Default)]
 struct Registry {
     next: u64,
@@ -321,19 +324,20 @@ struct Registry {
 }
 impl Registry {
     fn insert(&mut self, value: Object) -> Result<u64, ProtocolError> {
-        // Never reuse an incarnation, including after destruction. Low two bits encode kind.
+        // Never reuse an incarnation, including after destruction.
         self.next = self
             .next
             .checked_add(1)
             .filter(|v| *v < (1 << 60))
             .ok_or_else(|| err(8, "handle space exhausted"))?;
         let kind = match &value {
-            Object::Phrase(_) | Object::QuickWord(_) => 0,
             Object::Runtime(_) => 1,
             Object::Session(_) => 2,
             Object::Version(..) => 3,
+            Object::Phrase(_) => 4,
+            Object::QuickWord(_) => 5,
         };
-        let id = (self.next << 2) | kind;
+        let id = (self.next << HANDLE_KIND_BITS) | kind;
         self.objects.insert(id, value);
         Ok(id)
     }
@@ -912,7 +916,7 @@ pub unsafe extern "C" fn mywubi_v1_call(input: *const u8, len: u64, output: *mut
         };
         buffers.next = generation;
         // Kind 0 is reserved for response allocations, disjoint from registry objects.
-        let id = generation << 2;
+        let id = generation << HANDLE_KIND_BITS;
         let descriptor = Buffer {
             data: response.as_ptr(),
             len: response.len() as u64,
