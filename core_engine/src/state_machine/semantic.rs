@@ -216,6 +216,12 @@ impl SemanticEngine {
         self.sm.frequency = ranking;
     }
 
+    /// Keep the input state when a settings reload has verified that all rows
+    /// are identical. Future prefix indices refer to the new allocation.
+    pub(crate) fn rebind_equivalent_dictionary(&mut self, dict: Arc<crate::Dictionary>) {
+        self.sm.dict = dict;
+    }
+
     pub(crate) fn refresh_ranked_dictionary(&mut self, dict: Arc<crate::Dictionary>) -> Transition {
         self.sm.dict = dict;
         self.sm.page = 0;
@@ -414,7 +420,8 @@ impl SemanticEngine {
             InputMode::Music => None,
             InputMode::Diacritics => None,
         };
-        let all = if let Some(dict) =
+        let count = count.min(MAX_WINDOW);
+        let (total, page) = if let Some(dict) =
             dict.filter(|_| !self.sm.spelling.is_empty() && !self.sm.candidates.is_empty())
         {
             let options = SearchOptions {
@@ -422,16 +429,19 @@ impl SemanticEngine {
                 limit: dict.len(),
             };
             if self.sm.mode == InputMode::Main {
-                self.sm.main_candidates(self.sm.lookup_key(), options)
+                self.sm.main_window(self.sm.lookup_key(), offset, count)
             } else {
-                dict.search_literal(&self.sm.spelling, options)
+                let all = dict.search_literal(&self.sm.spelling, options);
+                (
+                    all.len(),
+                    all.into_iter().skip(offset).take(count).collect(),
+                )
             }
         } else {
-            Vec::new()
+            (0, Vec::new())
         };
-        let offset = offset.min(all.len());
-        let end = offset.saturating_add(count.min(MAX_WINDOW)).min(all.len());
-        let candidates = all[offset..end]
+        let offset = offset.min(total);
+        let candidates = page
             .iter()
             .enumerate()
             .map(|(index, entry)| {
@@ -466,7 +476,7 @@ impl SemanticEngine {
         CandidateWindow {
             query_revision: self.query_revision,
             view_revision: self.view_revision,
-            total: all.len(),
+            total,
             offset,
             candidates,
         }

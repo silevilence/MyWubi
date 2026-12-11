@@ -18,6 +18,7 @@ use windows::{
 
 pub(super) enum Event {
     Restart(Sender<Result<(), String>>),
+    Reload(Sender<Result<(), String>>),
 }
 
 pub(super) fn start() -> Option<Receiver<Event>> {
@@ -71,6 +72,7 @@ const RESTART: usize = 1;
 const SETTINGS: usize = 2;
 const WORD: usize = 3;
 const LOGON: usize = 4;
+const RELOAD: usize = 5;
 impl Tray {
     unsafe fn run(&self) -> windows::core::Result<()> {
         let module = GetModuleHandleW(None)?;
@@ -141,6 +143,7 @@ impl Tray {
             } else {
                 MF_STRING
             };
+            AppendMenuW(menu, restart, RELOAD, w!("重新加载码表"))?;
             AppendMenuW(menu, restart, RESTART, w!("重启引擎"))?;
             AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
             let check = if engine_startup::enabled(&self.shell).unwrap_or(false) {
@@ -178,10 +181,14 @@ impl Tray {
                 })
                 .spawn()
                 .map(|_| ()),
-            RESTART => {
+            RELOAD | RESTART => {
                 let (reply, done) = mpsc::channel();
                 self.tx
-                    .send(Event::Restart(reply))
+                    .send(if id == RELOAD {
+                        Event::Reload(reply)
+                    } else {
+                        Event::Restart(reply)
+                    })
                     .map(|()| {
                         self.restarting.replace(Some(done));
                     })
@@ -211,7 +218,7 @@ impl Tray {
             }
             Err(error) => {
                 data.dwInfoFlags = NIIF_ERROR;
-                format!("重启失败，继续使用原引擎。{error}")
+                format!("更新失败，继续使用原引擎。{error}")
             }
         };
         let mut info = [0; 256];

@@ -367,10 +367,19 @@ impl Session {
             }
             _ => return None,
         }
-        let row = self
-            .resources
-            .dict
-            .search(
+        let dict = &self.resources.dict;
+        let row = if let Some(ids) = self
+            .state_machine()
+            .frequency
+            .index
+            .as_ref()
+            .and_then(|i| i.lookup(dict, &code))
+        {
+            ids.iter()
+                .map(|&id| &dict.entries()[id as usize])
+                .find(|row| row.word == *text)
+        } else {
+            dict.search(
                 &code,
                 SearchOptions {
                     prefer_exact: true,
@@ -378,7 +387,8 @@ impl Session {
                 },
             )
             .into_iter()
-            .find(|row| row.word == *text)?;
+            .find(|row| row.word == *text)
+        }?;
         Some(frequency::Choice {
             code: row.code.clone(),
             word: row.word.clone(),
@@ -395,6 +405,17 @@ impl Session {
         })
     }
 
+    fn adopt_cached_ranking(&mut self) -> bool {
+        if self.context.purpose != InputPurpose::Text || !self.context.allows_assistance {
+            return false;
+        }
+        if let Some(rank) = self.resources.cached_ranking() {
+            self.engine.set_frequency(rank);
+            return true;
+        }
+        false
+    }
+
     fn load_frequency(&mut self) {
         if !self.config.frequency.rank
             || self.context.purpose != InputPurpose::Text
@@ -403,13 +424,16 @@ impl Session {
             self.engine.set_frequency(Arc::default());
             return;
         }
+        if self.adopt_cached_ranking() {
+            return;
+        }
         match frequency::Ranking::load(&self.resources) {
             Ok(ranking) => self.engine.set_frequency(Arc::new(ranking)),
             Err(error) => log::warn!("载入词频失败: {error}"),
         }
     }
 
-    pub fn observe_frequency(&mut self, context: personal::Context) {
+    pub fn observe_frequency(&mut self, context: personal::Context) -> bool {
         if self.records_frequency() {
             if let Some(path) = frequency::store_path(
                 &self.resources.config_path,
@@ -417,14 +441,15 @@ impl Session {
             ) {
                 if let Err(error) = self.frequency_tracker.observe(&path, context) {
                     log::warn!("词频统计写入失败: {error}");
-                } else if self.frequency_tracker.changed
-                    && self.config.frequency.rank
-                    && self.state_machine().spelling().is_empty()
-                {
-                    self.load_frequency();
+                } else if self.frequency_tracker.changed && self.config.frequency.rank {
+                    if self.state_machine().spelling().is_empty() {
+                        self.load_frequency();
+                    }
+                    return true;
                 }
             }
         }
+        false
     }
 
     pub fn rank_count(&self, query: QueryRevision, id: CandidateId) -> usize {
@@ -936,6 +961,13 @@ impl Session {
         }
         if !self.legacy() && self.pending.is_some() {
             return Err(SessionError::Busy);
+        }
+        if self.pending.is_none()
+            && self.state_machine().state() == crate::state_machine::InputState::Idle
+            && self.state_machine().spelling().is_empty()
+            && self.engine.temporary_mode().is_none()
+        {
+            self.adopt_cached_ranking();
         }
         let predict_after = self.engine.base_mode() == BaseMode::Main
             && self.engine.temporary_mode().is_none()
@@ -1548,6 +1580,8 @@ impl Session {
             && self.only_prediction_changed(&runtime)
         {
             self.ranked_locally = false;
+            self.engine
+                .rebind_equivalent_dictionary(Arc::clone(&runtime.dict));
             self.config = runtime.config.clone();
             self.revision = runtime.revision;
             self.resources = Arc::clone(&runtime);

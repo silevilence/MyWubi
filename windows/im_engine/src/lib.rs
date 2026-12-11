@@ -91,13 +91,17 @@ fn load_with_system(
     };
     let config =
         Config::load(&path).map_err(|e| format!("加载配置失败 ({}): {e}", path.display()))?;
-    core_engine::runtime::RuntimeBuilder::build_with_system(
+    let (snapshot, system) = core_engine::runtime::RuntimeBuilder::build_with_system(
         path,
         config,
         core_engine::BehaviorProfile::LegacyV1,
         policy,
     )
-    .map_err(|err| err.message)
+    .map_err(|err| err.message)?;
+    if policy != core_engine::runtime::LoadPolicy::StartupMain {
+        snapshot.refresh_ranked_prefixes()?;
+    }
+    Ok((snapshot, system))
 }
 
 fn load_initial_runtime_snapshot(policy: core_engine::runtime::LoadPolicy) -> RuntimeSnapshot {

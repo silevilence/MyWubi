@@ -17,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 
 private const val COMPACT_CANDIDATE_WINDOW = 12
 private const val FULL_CANDIDATE_WINDOW = 256
@@ -52,6 +53,7 @@ class MyWubiService : InputMethodService() {
     private var viewOwner: ImeViewOwner? = null
     private var viewVisible = false
     private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val rankingUpdates = Channel<Unit>(Channel.CONFLATED)
     private val idle = KeyboardIdle()
     private var updateAvailable = false
     private val idleRefresh = Runnable { render(); predictionController.learning(false,viewVisible) }
@@ -91,6 +93,24 @@ class MyWubiService : InputMethodService() {
                     if (ok) "键盘预测模型配置完成" else "键盘预测模型配置失败")
             }
         }) { refresh() }
+        updateScope.launch {
+            for (event in rankingUpdates) {
+                val target = runtime ?: continue
+                val start = android.os.SystemClock.elapsedRealtime()
+                try {
+                    withContext(Dispatchers.Default) {
+                        NativeBridge.call("RefreshRankedPrefixes", "runtime" to target.value)
+                    }
+                } catch (error: ProtocolException) {
+                    if (target === runtime && !destroyed) {
+                        android.util.Log.w("MyWubi", "刷新词频索引失败", error)
+                    }
+                }
+                // Coalesce writes during continuous typing. A large table gets
+                // a longer rest between builds, and an idle keyboard does no polling.
+                delay((android.os.SystemClock.elapsedRealtime() - start).coerceAtMost(30_000L))
+            }
+        }
         updates.registerOnSharedPreferenceChangeListener(updateListener)
         updateScope.launch {
             AppUpdates.get(this@MyWubiService).state.collect {
@@ -151,6 +171,7 @@ class MyWubiService : InputMethodService() {
                         val previous = runtime
                         if (dailySession != null) dailyRuntimeChanged = true
                         runtime = result
+                        rankingUpdates.trySend(Unit)
                         lastConfig = nextConfig
                         boundMapping = null
                         queueKeyboard(nextKeyboard)
@@ -296,8 +317,9 @@ class MyWubiService : InputMethodService() {
     private fun observeFrequency(start: Int, end: Int) {
         val current = session ?: return
         if (!active || trial != null || !inputPolicy.allowsAssistance || lastConfig?.optJSONObject("frequency")?.optBoolean("record") != true) return
-        NativeBridge.call("FrequencyContext", "session" to current.value,
-            "context" to personalCapture.readContext(connection, start, end))
+        val changed = NativeBridge.call("FrequencyContext", "session" to current.value,
+            "context" to personalCapture.readContext(connection, start, end), "report_change" to true)
+        if (changed == true) rankingUpdates.trySend(Unit)
     }
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {

@@ -24,6 +24,7 @@ pub mod phrase;
 mod pinyin;
 pub mod portable_words;
 pub mod quick_word;
+mod ranked_prefix;
 pub mod runtime;
 pub mod session;
 pub mod shortcut_format;

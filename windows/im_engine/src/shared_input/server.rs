@@ -133,9 +133,25 @@ pub(super) fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
     log::info!("[input service] main ready after {:?}", started.elapsed());
     let initial = runtime.load_full();
     crate::reload::spawn(runtime.clone());
+    let weak_runtime = Arc::downgrade(&runtime);
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(30));
+        let Some(current) = weak_runtime.upgrade() else {
+            break;
+        };
+        let snapshot = current.load_full();
+        if snapshot.config.frequency.rank {
+            if let Err(error) = snapshot.refresh_ranked_prefixes() {
+                log::warn!("刷新词频索引失败，继续使用当前排序：{error}");
+            }
+        }
+    });
     if let Some(system) = system {
         let target = runtime.clone();
         thread::spawn(move || {
+            if let Err(error) = initial.refresh_ranked_prefixes() {
+                log::warn!("初次构建词频索引失败：{error}");
+            }
             if let Some(dir) = crate::dll_directory() {
                 let app =
                     tip_manager::runtime_package::application_directory(std::path::Path::new(&dir));
@@ -162,19 +178,35 @@ pub(super) fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
     runtime
 }
 
-fn restart_runtime(
+fn reload_runtime(
+    restart_sessions: bool,
     runtime: &ArcSwap<crate::RuntimeSnapshot>,
     restarts: &parking_lot::Mutex<u64>,
 ) -> Result<(), String> {
     loop {
         let old = runtime.load_full();
-        let new = crate::load_with_policy(core_engine::runtime::LoadPolicy::Reload)?;
+        // Resolving a fresh installation path can provision bundled resources and
+        // wake the file watcher during our compare-and-swap. Reload the already
+        // resolved configuration without writing to the watched directories.
+        let path = old.config_path.clone();
+        let config = core_engine::Config::load(&path).map_err(|error| error.to_string())?;
+        let new = core_engine::runtime::RuntimeBuilder::build(
+            path,
+            config,
+            core_engine::BehaviorProfile::LegacyV1,
+            core_engine::runtime::LoadPolicy::Reload,
+        )
+        .map_err(|error| error.message)?;
+        new.refresh_ranked_prefixes()?;
         // A settings save during the build takes priority. Read the new files before retrying.
         let mut generation = restarts.lock();
         if Arc::ptr_eq(&runtime.compare_and_swap(&old, Arc::new(new)), &old) {
-            *generation += 1;
-            drop(generation);
-            log::info!("[input service] engine restarted");
+            if restart_sessions {
+                *generation += 1;
+                log::info!("[input service] engine restarted");
+            } else {
+                log::info!("[input service] dictionary reloaded");
+            }
             return Ok(());
         }
     }
@@ -199,8 +231,12 @@ pub fn serve() -> io::Result<()> {
             thread::Builder::new()
                 .name("MyWubi engine restart".into())
                 .spawn(move || {
-                    while let Ok(super::tray::Event::Restart(reply)) = commands.recv() {
-                        let result = restart_runtime(&runtime, &restarts);
+                    while let Ok(event) = commands.recv() {
+                        let (restart_sessions, reply) = match event {
+                            super::tray::Event::Reload(reply) => (false, reply),
+                            super::tray::Event::Restart(reply) => (true, reply),
+                        };
+                        let result = reload_runtime(restart_sessions, &runtime, &restarts);
                         if let Err(error) = &result {
                             log::warn!("[input service] restart failed: {error}");
                         }

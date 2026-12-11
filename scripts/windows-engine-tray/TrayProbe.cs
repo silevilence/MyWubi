@@ -31,11 +31,13 @@ public static class TrayProbe {
         SetForegroundWindow(w);
         if(!PostMessage(w,0x8000+40,new IntPtr(1),new IntPtr(0x205)))throw new Exception("Tray callback failed");
     }
+    [DllImport("user32")] static extern int GetMenuItemCount(IntPtr menu);
     public static bool ClickItem(uint pid,string label) {
         IntPtr popup=FindOwnedWindow(pid,"#32768",null);
         if(popup==IntPtr.Zero)return false;
         IntPtr menu=SendMessage(popup,0x1e1,IntPtr.Zero,IntPtr.Zero);
-        for(uint i=0;i<5;i++){
+        int count=GetMenuItemCount(menu);
+        for(uint i=0;i<count;i++){
             var name=new StringBuilder(128); GetMenuString(menu,i,name,128,0x400);
             Rect r;
             if(name.ToString()!=label || !GetMenuItemRect(IntPtr.Zero,menu,i,out r))continue;

@@ -203,8 +203,9 @@ impl Statistics {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub(crate) struct Ranking {
+    pub(crate) index: Option<crate::ranked_prefix::Index>,
     pub scores: Scores,
     pub ties: BTreeMap<String, Vec<String>>,
     config: FrequencyConfig,
@@ -213,6 +214,15 @@ pub(crate) struct Ranking {
     consumed: Counts,
 }
 impl Ranking {
+    pub(crate) fn same_weights(&self, other: &Self) -> bool {
+        self.config == other.config
+            && self.scores == other.scores
+            && self.ties == other.ties
+            && self.parts == other.parts
+            && self.counts == other.counts
+            && self.consumed == other.consumed
+    }
+
     pub fn weight(&self, row: &crate::Entry) -> i64 {
         let extra = self
             .scores

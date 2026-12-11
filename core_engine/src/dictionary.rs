@@ -241,6 +241,8 @@ impl Default for LoadOptions {
 /// 不可变、可被多线程共享的码表。
 #[derive(Debug)]
 pub struct Dictionary {
+    pub(crate) ranked: arc_swap::ArcSwapOption<crate::frequency::Ranking>,
+    pub(crate) rank_builder: parking_lot::Mutex<()>,
     pub(crate) reverse: OnceLock<crate::ReverseLookup>,
     pub(crate) initial_groups: crate::group_search::InitialGroups,
     prediction: std::sync::OnceLock<crate::assistance::prediction::Lexicon>,
@@ -272,6 +274,8 @@ impl Dictionary {
     /// Empty startup fallback without filesystem access or a fallible parser.
     pub fn empty() -> Arc<Self> {
         Arc::new(Self {
+            ranked: Default::default(),
+            rank_builder: Default::default(),
             reverse: OnceLock::new(),
             initial_groups: Default::default(),
             prediction: std::sync::OnceLock::new(),
@@ -368,6 +372,8 @@ impl Dictionary {
         };
 
         Ok(Arc::new(Self {
+            ranked: Default::default(),
+            rank_builder: Default::default(),
             reverse: OnceLock::new(),
             initial_groups: Default::default(),
             prediction: std::sync::OnceLock::new(),

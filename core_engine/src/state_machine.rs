@@ -767,23 +767,25 @@ impl StateMachine {
         if self.reuse_appended_page() {
             return;
         }
-        let opts = SearchOptions {
-            prefer_exact: true,
-            limit: self.dict.len().max(1),
+        let lookup_key = self.lookup_key().to_owned();
+        let offset = self.page * self.page_size;
+        let (total, page) = if self.may_append_candidates() {
+            let (total, all) = self.main_window(&lookup_key, 0, usize::MAX);
+            if let Some(appended) = self.build_appended(&all) {
+                self.appended = Some(Arc::new(appended));
+                self.apply_appended_page();
+                return;
+            }
+            let start = offset.min(total);
+            (
+                total,
+                all[start..total.min(start + self.page_size)].to_vec(),
+            )
+        } else {
+            self.main_window(&lookup_key, offset, self.page_size)
         };
-        let lookup_key = self.lookup_key().to_string();
-        let mut all = self.dict.search(&lookup_key, opts);
-        self.frequency.sort(&lookup_key, &mut all);
-        self.appended = self.build_appended(&all).map(Arc::new);
-        if self.appended.is_some() {
-            self.apply_appended_page();
-            return;
-        }
-        self.total_candidates = all.len();
-        let start = (self.page * self.page_size).min(all.len());
-        let end = (start + self.page_size).min(all.len());
-        self.candidates = all[start..end].iter().map(|e| e.word.clone()).collect();
-        self.code_hints = all[start..end]
+        let candidates = page.iter().map(|e| e.word.clone()).collect();
+        let hints = page
             .iter()
             .map(|e| {
                 e.code
@@ -792,6 +794,9 @@ impl StateMachine {
                     .to_string()
             })
             .collect();
+        self.total_candidates = total;
+        self.candidates = candidates;
+        self.code_hints = hints;
     }
 
     fn candidates_first_code_len(&self) -> usize {
@@ -841,10 +846,32 @@ impl StateMachine {
         }
     }
 
-    fn main_candidates(&self, code: &str, options: SearchOptions) -> Vec<&Entry> {
-        let mut rows = self.dict.search(code, options);
+    fn main_window(&self, code: &str, offset: usize, count: usize) -> (usize, Vec<&Entry>) {
+        let end = offset.saturating_add(count);
+        if let Some(ids) = self
+            .frequency
+            .index
+            .as_ref()
+            .and_then(|index| index.lookup(&self.dict, code))
+        {
+            let page = &ids[offset.min(ids.len())..end.min(ids.len())];
+            return (
+                ids.len(),
+                page.iter()
+                    .map(|&id| &self.dict.entries()[id as usize])
+                    .collect(),
+            );
+        }
+        let mut rows = self.dict.search(
+            code,
+            SearchOptions {
+                prefer_exact: true,
+                limit: self.dict.len(),
+            },
+        );
         self.frequency.sort(code, &mut rows);
-        rows
+        let total = rows.len();
+        (total, rows.into_iter().skip(offset).take(count).collect())
     }
 
     fn lookup_key(&self) -> &str {

@@ -31,6 +31,9 @@ enum Request {
     BuildRuntime {
         path: PathBuf,
     },
+    RefreshRankedPrefixes {
+        runtime: u64,
+    },
     CreateSession {
         runtime: u64,
         context: HostContext,
@@ -79,6 +82,8 @@ enum Request {
     FrequencyContext {
         session: u64,
         context: personal::Context,
+        #[serde(default)]
+        report_change: bool,
     },
     PredictionContext {
         session: u64,
@@ -360,7 +365,9 @@ impl Registry {
     ) -> Result<Value, ProtocolError> {
         Ok(match request {
             // Resource construction is dispatched before taking the registry lock.
-            Request::BuildRuntime { .. } => return Err(err(8, "invalid build dispatch")),
+            Request::BuildRuntime { .. } | Request::RefreshRankedPrefixes { .. } => {
+                return Err(err(8, "invalid build dispatch"))
+            }
             Request::CreateSession { runtime, context } => {
                 let runtime = self.runtime(runtime)?;
                 json!({"handle":self.insert(Object::Session(Box::new(Session::new_with_clock(&runtime,BehaviorProfile::TouchV1,context,clock))))?})
@@ -403,9 +410,17 @@ impl Registry {
             Request::SaveFrequency { path, confirm } => {
                 json!(frequency::materialize(&path, confirm.as_deref()).map_err(|e| err(5, e))?)
             }
-            Request::FrequencyContext { session, context } => {
-                self.session(session)?.observe_frequency(context);
-                Value::Null
+            Request::FrequencyContext {
+                session,
+                context,
+                report_change,
+            } => {
+                let changed = self.session(session)?.observe_frequency(context);
+                if report_change {
+                    Value::Bool(changed)
+                } else {
+                    Value::Null
+                }
             }
             Request::PredictionContext {
                 session,
@@ -765,6 +780,11 @@ pub fn call_with_clock(bytes: &[u8], clock: Arc<dyn crate::shortcut_time::Clock>
                 let index=crate::phrase::FullCodeIndex::new(&entries);
                 let handle=REGISTRY.lock().insert(Object::Phrase(index))?;
                 Ok(json!({"handle":handle,"scheme":config.phrase,"max_len":config.max_code_len,"preset":crate::phrase::wubi_rules()}))
+            }
+            Request::RefreshRankedPrefixes { runtime } => {
+                let snapshot = REGISTRY.lock().runtime(runtime)?;
+                snapshot.refresh_ranked_prefixes().map_err(|error| err(5, error))?;
+                Ok(Value::Null)
             }
             Request::BuildRuntime { path } => {
                 let config = Config::load(&path).map_err(|e| err(5, e.to_string()))?;
