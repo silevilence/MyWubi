@@ -18,11 +18,20 @@ pub enum Phase {
     Paused,
     Failed(Unavailable),
 }
+#[derive(Default, serde::Serialize)]
+pub(crate) struct Timing {
+    queue_us: u64,
+    load_us: u64,
+    warmup_us: u64,
+    inference_us: u64,
+}
 struct Job {
+    submitted: Instant,
     request: ScoreRequest,
     deadline: Instant,
 }
 struct Done {
+    timing: Timing,
     key: RequestKey,
     result: Result<PredictionResponse, Unavailable>,
     deadline: Instant,
@@ -197,6 +206,7 @@ impl Worker {
         }
         s.last_activity = Instant::now();
         s.pending = Some(Job {
+            submitted: Instant::now(),
             request,
             deadline: Instant::now() + Duration::from_millis(u64::from(s.config.wait_ms)),
         });
@@ -204,12 +214,18 @@ impl Worker {
         Ok(())
     }
     pub fn take(&self, key: RequestKey) -> Option<Result<PredictionResponse, Unavailable>> {
+        self.take_timed(key).map(|(value, _)| value)
+    }
+    pub(crate) fn take_timed(
+        &self,
+        key: RequestKey,
+    ) -> Option<(Result<PredictionResponse, Unavailable>, Timing)> {
         let mut s = self.shared.0.lock().ok()?;
         if s.result.as_ref().is_none_or(|done| done.key != key) {
             return None;
         }
         let done = s.result.take()?;
-        (done.key == key && Instant::now() < done.deadline).then_some(done.result)
+        (done.key == key && Instant::now() < done.deadline).then_some((done.result, done.timing))
     }
 }
 impl Drop for Worker {
@@ -359,6 +375,13 @@ fn run(
                 };
             }
         };
+        let mut timing = Timing {
+            queue_us: job
+                .as_ref()
+                .map_or(0, |j| j.submitted.elapsed().as_micros() as u64),
+            ..Timing::default()
+        };
+        let mut compute = None;
         let result = (|| {
             if loaded
                 .as_ref()
@@ -369,20 +392,27 @@ fn run(
                 }
                 // A failed replacement leaves the last working instance intact.
                 // At most one replacement loads beside it, on this same thread.
-                let mut backend = load(&root, &config, Arc::clone(&execution))?;
+                let start = Instant::now();
+                let loaded_backend = load(&root, &config, Arc::clone(&execution));
+                timing.load_us = start.elapsed().as_micros() as u64;
+                let mut backend = loaded_backend?;
                 // Preparation has its own bounded budget and never reads user text.
                 // An expired first request can still leave a warmed instance for
                 // the next request. Epoch checks suppress superseded publication.
-                backend.warmup(&ComputeControl {
+                let start = Instant::now();
+                let warmed = backend.warmup(&ComputeControl {
                     cancellation: Cancellation::default(),
                     deadline: Instant::now() + Duration::from_secs(30),
-                })?;
+                });
+                timing.warmup_us = start.elapsed().as_micros() as u64;
+                warmed?;
                 loaded = Some((root, config.clone(), ModelSession::new(backend)));
             }
             control.check()?;
             let Some(job) = &job else {
                 return Ok(None);
             };
+            compute = Some(Instant::now());
             let session = &mut loaded.as_mut().ok_or(Unavailable::Load)?.2;
             if session.proposes_words() {
                 if job.request.protocol != PROTOCOL_VERSION || !job.request.code.is_empty() {
@@ -411,6 +441,9 @@ fn run(
                     .map(Some)
             }
         })();
+        if let Some(start) = compute {
+            timing.inference_us = start.elapsed().as_micros() as u64;
+        }
         let Ok(mut s) = shared.0.lock() else { return };
         s.cancel = None;
         if s.epoch != epoch || control.cancellation.is_cancelled() || s.closed {
@@ -436,6 +469,7 @@ fn run(
         };
         if let Some(job) = job.filter(|_| control.check().is_ok()) {
             s.result = Some(Done {
+                timing,
                 key: job.request.key,
                 result: result.and_then(|response| response.ok_or(Unavailable::Empty)),
                 deadline: job.deadline,

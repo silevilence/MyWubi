@@ -107,7 +107,7 @@ class PredictionController(
         }
         val outcome = current.poll(work, limited, ready)
         if (outcome == null) {
-            main.postDelayed(poll, 16)
+            main.postDelayed(poll, current.nextPollMs)
             return
         }
         route = null

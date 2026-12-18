@@ -484,7 +484,7 @@ impl Registry {
                 } else {
                     s.expire_prediction()
                 };
-                json!({"expired":expired,"request":s.prediction_request(),"config":s.config().prediction,"root":s.model_store_path(),"personal":s.config().personal,"personal_root":s.personal_store_path(),"right":s.personal_right()})
+                json!({"expired":expired,"remaining_ms":s.prediction_remaining_ms(),"request":s.prediction_request(),"config":s.config().prediction,"root":s.model_store_path(),"personal":s.config().personal,"personal_root":s.personal_store_path(),"right":s.personal_right()})
             }
             Request::PredictionResult {
                 session,

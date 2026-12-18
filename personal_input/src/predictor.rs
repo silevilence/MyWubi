@@ -4,20 +4,156 @@ use core_engine::assistance::{
     PredictionResponse, ProposalResponse, RequestKey, ScoreRequest, Unavailable, PROTOCOL_VERSION,
 };
 use std::{
-    path::PathBuf,
-    sync::{Arc, Condvar, Mutex},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    time::{Instant, SystemTime},
 };
+#[derive(Default, Clone, serde::Serialize)]
+pub struct Timing {
+    pub cached: bool,
+    pub queue_us: u64,
+    pub check_us: u64,
+    pub lock_us: u64,
+    pub load_us: u64,
+    pub validate_us: u64,
+    pub index_us: u64,
+    pub lookup_us: u64,
+}
+
+fn micros(start: Instant) -> u64 {
+    start.elapsed().as_micros() as u64
+}
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    model: (SystemTime, u64),
+    snapshot: Option<(SystemTime, u64)>,
+    revision: Option<[u8; 32]>,
+}
+impl Stamp {
+    fn read(root: &Path) -> std::io::Result<Self> {
+        use std::io::{ErrorKind, Read};
+        let metadata = |name: &str| -> std::io::Result<_> {
+            let meta = root.join(name).metadata()?;
+            Ok((meta.modified()?, meta.len()))
+        };
+        let model = metadata("model.json")?;
+        let snapshot = match metadata("snapshot.json") {
+            Ok(s) => Some(s),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let revision = match std::fs::File::open(root.join("prediction.rev")) {
+            Ok(mut file) => {
+                let mut bytes = [0; 32];
+                file.read_exact(&mut bytes)?;
+                Some(bytes)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Self {
+            model,
+            snapshot,
+            revision,
+        })
+    }
+}
+struct Resident {
+    retired: AtomicBool,
+    root: PathBuf,
+    stamp: Stamp,
+    index: learning::IndexedModel,
+}
+/// Preview and keyboard share immutable knowledge, never requests or results.
+/// Only one profile is retained. No filesystem work runs under this mutex.
+static RESIDENT: Mutex<Option<Arc<Resident>>> = Mutex::new(None);
+pub(crate) fn evict(root: &Path) {
+    if let Ok(mut slot) = RESIDENT.lock() {
+        if let Some(model) = slot.as_ref().filter(|m| m.root == root) {
+            model.retired.store(true, Ordering::Release);
+            *slot = None;
+        }
+    }
+}
+fn cached(root: &Path, stamp: &Stamp) -> Option<Arc<Resident>> {
+    RESIDENT
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|m| m.root == root && m.stamp == *stamp)
+        .cloned()
+}
+
+fn resident(store: &Store, timing: &mut Timing) -> crate::Result<Arc<Resident>> {
+    let start = Instant::now();
+    let probe = Stamp::read(&store.root);
+    timing.check_us = micros(start);
+    let stamp = probe.inspect_err(|_| evict(&store.root))?;
+    if let Some(model) = cached(&store.root, &stamp) {
+        timing.cached = true;
+        return Ok(model);
+    }
+    let start = Instant::now();
+    let _guard = store.lock()?;
+    timing.lock_us = micros(start);
+    // A concurrent warmup, training run or rollback may have finished while waiting.
+    let stamp = Stamp::read(&store.root)?;
+    if let Some(model) = cached(&store.root, &stamp) {
+        timing.cached = true;
+        return Ok(model);
+    }
+    evict(&store.root);
+    let start = Instant::now();
+    let loaded = learning::read_model(&store.root.join("model.json"));
+    timing.load_us = micros(start);
+    let model = loaded?;
+    let start = Instant::now();
+    let validated = store
+        .load_locked()
+        .and_then(|snapshot| learning::validate(model, &snapshot));
+    timing.validate_us = micros(start);
+    let model = validated?;
+    let start = Instant::now();
+    let index = learning::IndexedModel::new(model);
+    timing.index_us = micros(start);
+    let value = Arc::new(Resident {
+        retired: AtomicBool::new(false),
+        root: store.root.clone(),
+        stamp,
+        index,
+    });
+    *RESIDENT
+        .lock()
+        .map_err(|_| crate::Error::Invalid("个人模型缓存不可用"))? = Some(value.clone());
+    Ok(value)
+}
+
+pub fn warm(root: PathBuf) -> crate::Result<()> {
+    resident(&Store::new(root), &mut Timing::default()).map(drop)
+}
+
 struct Job {
+    submitted: Instant,
     root: PathBuf,
     request: ScoreRequest,
     right: Option<String>,
     minimum: u8,
 }
+pub struct Completed {
+    key: RequestKey,
+    model: Option<std::sync::Weak<Resident>>,
+    pub result: Result<PredictionResponse, Unavailable>,
+    pub timing: Timing,
+}
 #[derive(Default)]
 struct State {
     job: Option<Job>,
     key: Option<RequestKey>,
-    result: Option<(RequestKey, Result<PredictionResponse, Unavailable>)>,
+    result: Option<Completed>,
     closed: bool,
     version: Option<String>,
 }
@@ -44,22 +180,21 @@ impl Predictor {
                     s.job.take()
                 };
                 let Some(job) = job else { continue };
-                let mut version = None;
+                let mut timing = Timing {
+                    queue_us: micros(job.submitted),
+                    ..Timing::default()
+                };
+                let mut current = None;
                 let result = (|| {
                     let right = job.right.ok_or(Unavailable::Capability)?;
-                    let model = learning::load(&Store::new(job.root))
+                    let model = resident(&Store::new(job.root), &mut timing)
                         .map_err(|_| Unavailable::MissingModel)?;
-                    version = Some(model.version.clone());
+                    current = Some(Arc::downgrade(&model));
+                    let start = Instant::now();
                     let words = model
-                        .predict_filtered(&job.request.prefix, &right, 16, job.minimum)
-                        .into_iter()
-                        .filter(|word| {
-                            core_engine::assistance::prediction::valid_proposal(
-                                &job.request.prefix,
-                                word,
-                            )
-                        })
-                        .collect();
+                        .index
+                        .predict(&job.request.prefix, &right, job.minimum);
+                    timing.lookup_us = micros(start);
                     Ok(PredictionResponse::Proposed(ProposalResponse {
                         protocol: PROTOCOL_VERSION,
                         key: job.request.key,
@@ -68,8 +203,12 @@ impl Predictor {
                 })();
                 if let Ok(mut s) = worker.0.lock() {
                     if s.key == Some(job.request.key) {
-                        s.version = version;
-                        s.result = Some((job.request.key, result));
+                        s.result = Some(Completed {
+                            key: job.request.key,
+                            result,
+                            timing,
+                            model: current,
+                        });
                     }
                 }
             })?;
@@ -94,7 +233,9 @@ impl Predictor {
             }
             s.key = Some(request.key);
             s.result = None;
+            s.version = None;
             s.job = Some(Job {
+                submitted: Instant::now(),
                 root,
                 request,
                 right,
@@ -104,12 +245,25 @@ impl Predictor {
         }
     }
     pub fn take(&self, key: RequestKey) -> Option<Result<PredictionResponse, Unavailable>> {
+        self.take_timed(key).map(|done| done.result)
+    }
+    pub fn take_timed(&self, key: RequestKey) -> Option<Completed> {
         let mut s = self.shared.0.lock().ok()?;
-        if s.result.as_ref().is_some_and(|(k, _)| *k == key) {
-            s.result.take().map(|(_, v)| v)
-        } else {
-            None
+        if s.result.as_ref()?.key != key {
+            return None;
         }
+        let mut done = s.result.take()?;
+        if let Some(model) = done.model.as_ref() {
+            if let Some(active) = model
+                .upgrade()
+                .filter(|m| !m.retired.load(Ordering::Acquire))
+            {
+                s.version = Some(active.index.0.version.clone());
+            } else {
+                done.result = Err(Unavailable::Cancelled);
+            }
+        }
+        Some(done)
     }
     pub fn invalidate(&self) {
         if let Ok(mut s) = self.shared.0.lock() {

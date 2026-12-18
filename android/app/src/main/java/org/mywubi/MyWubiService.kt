@@ -202,6 +202,13 @@ class MyWubiService : InputMethodService() {
                         } finally { previous?.close(); refresh() }
                     }
                 }
+                // The loader thread can warm the shared index after posting the
+                // keyboard. Failure here must not undo an otherwise valid runtime.
+                if (nextConfig.optJSONObject("personal")?.optBoolean("predict") == true) {
+                    runCatching {
+                        if (!predictionLimited(this)) PredictionWorkers().personal("Warm", "config" to path.absolutePath)
+                    }
+                }
             } catch (_: Exception) {
                 loaded?.close()
                 main.post {

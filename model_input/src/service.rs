@@ -56,6 +56,9 @@ pub enum Command {
     Submit {
         request: ScoreRequest,
     },
+    PollTimed {
+        key: RequestKey,
+    },
     Poll {
         key: RequestKey,
     },
@@ -150,6 +153,11 @@ impl Endpoint {
                         Command::Submit { request } => {
                             worker.submit(request).map_err(|e| e.to_string())?;
                             Ok(serde_json::Value::Null)
+                        }
+                        Command::PollTimed { key } => {
+                            Ok(serde_json::json!(worker.take_timed(key).map(
+                            |(result,timing)|serde_json::json!({"result":result,"timing":timing})
+                        )))
                         }
                         Command::Poll { key } => Ok(serde_json::json!(worker.take(key))),
                         Command::Invalidate => {

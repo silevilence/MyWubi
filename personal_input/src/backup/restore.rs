@@ -593,6 +593,16 @@ pub(super) fn execute(
                     .contains_key(c["key"].as_str().unwrap_or(""))),
             "请先选择旧记录的取值并重新预览"
         );
+        if data.contains_key("prediction") {
+            let store = crate::store::Store::beside_config(path)?;
+            if plan
+                .changes
+                .iter()
+                .any(|change| change.target == store.root.join("snapshot.json"))
+            {
+                store.invalidate_predictions()?;
+            }
+        }
         plan.apply()?;
     }
     let confirmation = if plan.warnings.is_empty() {

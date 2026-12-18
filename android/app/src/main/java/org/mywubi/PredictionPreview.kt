@@ -6,9 +6,51 @@ import java.io.File
 
 /** Caller runs on the settings worker. No live session, editor, capture or saved config changes. */
 internal object PredictionPreview {
+    private fun duration(us: Long) = when {
+        us == 0L -> "<1 µs"
+        us < 1000 -> "$us µs"
+        else -> "${us / 1000}.${us / 100 % 10} ms"
+    }
+
+    private fun JSONObject.time(key: String) = duration(getLong(key))
+
+    private fun JSONObject.delivery(): String {
+        val measured = keys().asSequence().filter { it.endsWith("_us") && it != "observed_us" }
+            .sumOf { getLong(it) }
+        return duration((getLong("observed_us") - measured).coerceAtLeast(0))
+    }
+
+    private fun StringBuilder.details(outcome: PredictionOutcome?) {
+        outcome?.personalTiming?.let { t ->
+            val hit = t.optBoolean("cached")
+            appendLine()
+            appendLine(when {
+                hit -> "个人预测 · 复用内存索引"
+                t.optLong("load_us") > 0 -> "个人预测 · 重新加载"
+                else -> "个人预测"
+            })
+            appendLine("排队 ${t.time("queue_us")}　版本检查 ${t.time("check_us")}")
+            if (t.optLong("lock_us") > 0) appendLine("等待数据锁 ${t.time("lock_us")}")
+            if (t.optLong("load_us") > 0) appendLine("模型加载 ${t.time("load_us")}")
+            if (t.optLong("validate_us") > 0) appendLine("记录读取与校验 ${t.time("validate_us")}")
+            if (t.optLong("index_us") > 0) appendLine("建立索引 ${t.time("index_us")}")
+            if (hit || t.optLong("index_us") > 0) appendLine("查询与排序 ${t.time("lookup_us")}")
+            appendLine("传递与轮询 ${t.delivery()}")
+        }
+        outcome?.modelTiming?.let { t ->
+            appendLine()
+            appendLine("通用模型")
+            appendLine("排队 ${t.time("queue_us")}")
+            if (t.optLong("load_us") > 0) appendLine("模型加载 ${t.time("load_us")}")
+            if (t.optLong("warmup_us") > 0) appendLine("预热 ${t.time("warmup_us")}")
+            if (t.optLong("inference_us") > 0) appendLine("推理与筛选 ${t.time("inference_us")}")
+            appendLine("传递与轮询 ${t.delivery()}")
+        }
+    }
+
     @Synchronized
     fun run(file: File, config: JSONObject, prefix: String, right: String, limited: Boolean): String {
-        val start = SystemClock.elapsedRealtime()
+        val start = SystemClock.elapsedRealtimeNanos()
         val general = config.getJSONObject("prediction")
         val hasModel = general.optBoolean("enabled") && !general.isNull("model")
         val workers = PredictionWorkers(preview = true)
@@ -18,6 +60,7 @@ internal object PredictionPreview {
                 workers.model("Configure", "root" to File(file.parentFile, "models").absolutePath,
                     "config" to general).getBoolean("ok")
             }.getOrDefault(false)
+            val configuredAt = SystemClock.elapsedRealtimeNanos()
             var preparation = ""
             if (preload && ready) {
                 var phase: Any?
@@ -25,43 +68,64 @@ internal object PredictionPreview {
                     phase = workers.model("Status").opt("value")
                     if (phase == "Ready" || phase is JSONObject) break
                     Thread.sleep(16)
-                } while (SystemClock.elapsedRealtime() - start < 30_000)
+                } while (SystemClock.elapsedRealtimeNanos() - configuredAt < 30_000_000_000L)
                 val status = when (phase) {
                     "Ready" -> "完成"
                     is JSONObject -> "失败"
                     else -> "超时"
                 }
-                preparation = "模型预加载$status ${SystemClock.elapsedRealtime() - start} ms\n"
+                preparation = "模型预加载$status ${duration((SystemClock.elapsedRealtimeNanos() - configuredAt) / 1000)}\n"
             }
+            val setup = SystemClock.elapsedRealtimeNanos()
             val sample = NativeBridge.objectCall("PredictionPreview", "path" to file.path,
                 "config" to config, "prefix" to prefix, "right" to right)
             NativeHandle(sample.getLong("handle")).use { owner ->
                 val session = owner.value
-                val begin = SystemClock.elapsedRealtime()
+                val begin = SystemClock.elapsedRealtimeNanos()
                 var work = predictionWork(session)
+                val requested = SystemClock.elapsedRealtimeNanos()
                 val outcome = if (work.isNull("request")) null else {
                     val route = PredictionRoute(session, work, workers)
                     var result: PredictionOutcome?
                     do {
                         result = route.poll(work, limited, ready)
                         if (result == null) {
-                            Thread.sleep(16)
+                            Thread.sleep(route.nextPollMs)
                             work = predictionWork(session)
                         }
                     } while (result == null)
                     result
                 }
+                val resolved = SystemClock.elapsedRealtimeNanos()
                 val list = NativeBridge.objectCall("Candidates", "session" to session,
                     "offset" to 0, "count" to 64).getJSONArray("candidates")
                 val words = (0 until list.length()).joinToString("、") { list.getJSONObject(it).getString("text") }
                 val path = outcome?.path ?: if (words.isEmpty()) dictionaryMiss(general) else "词典 · 命中"
-                val end = SystemClock.elapsedRealtime()
+                val end = SystemClock.elapsedRealtimeNanos()
                 val recall = sample.getLong("recall_us")
-                val duration = (end - begin) + recall / 1000
-                val timing = if (duration == 0L) "不到 1 ms" else "$duration ms"
-                return "候选　${words.ifEmpty { "无" }}\n$path\n" +
-                    "预测 $timing（初次召回 $recall µs）\n" +
-                    "${preparation}总计 ${end - start} ms（含准备时间）"
+                val predictionUs = (end - begin) / 1000 + recall
+                val setupUs = ((begin - setup) / 1000 - recall).coerceAtLeast(0)
+                val parallel = ready && config.optJSONObject("personal")?.optBoolean("predict") == true
+                return buildString {
+                    appendLine("候选　${words.ifEmpty { "无" }}")
+                    appendLine(path.replace(" ∥ ", "\n").replace(" → ", "\n→ "))
+                    appendLine("预测 ${duration(predictionUs)}　总计 ${duration((end - start) / 1000)}")
+                    appendLine()
+                    appendLine("各阶段耗时")
+                    if (hasModel && !limited) appendLine("模型配置 ${duration((configuredAt - start) / 1000)}")
+                    append(preparation)
+                    appendLine("准备测试环境 ${duration(setupUs)}")
+                    appendLine("词典初次召回 ${duration(recall)}")
+                    appendLine("准备预测请求 ${duration((requested - begin) / 1000)}")
+                    if (outcome != null) appendLine("结果校验与回退 ${duration(outcome.finishUs)}")
+                    appendLine("读取候选 ${duration((end - resolved) / 1000)}")
+                    details(outcome)
+                    if (outcome != null) {
+                        appendLine()
+                        if (parallel && (outcome.personalTiming != null || outcome.modelTiming != null)) appendLine("两路同时运行，耗时不相加。")
+                        append("预测用时包含等待结果的时间，分项仅列已完成的步骤。")
+                    }
+                }.trimEnd()
             }
         } finally {
             workers.invalidate()

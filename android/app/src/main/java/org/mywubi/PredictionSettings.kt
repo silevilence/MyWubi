@@ -30,7 +30,7 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
         containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(if (model.dirty) "草稿 · 保存后生效" else "已保存的预测顺序",
+            Text(if (model.dirty) "草稿 · 保存后生效" else "已保存的预测方式",
                 style = MaterialTheme.typography.labelLarge)
             Text(path, style = MaterialTheme.typography.titleMedium)
             if (model.dirty) Text("已保存　${model.savedPredictionPath}")
@@ -53,6 +53,7 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
     }
     SettingToggle("通用预测（含词典）", enabled, !model.busy) { model.change("prediction", "enabled", it) }
     Text(when {
+        personal && enabled && selected != null -> "个人预测和模型同时运行，优先用个人结果。两边都没有合适的词时，再用词典。"
         personal && enabled -> "先查个人习惯。没有合适的词时，按上方顺序继续。"
         personal -> "只查个人习惯。未学到相关用法时，候选栏会留空。"
         enabled -> "上屏后按顺序预测。空格选第一项，继续打码会收起预测。"
@@ -129,8 +130,17 @@ private fun PredictionSample(model: SettingsModel, personal: Boolean, enabled: B
             style = MaterialTheme.typography.bodySmall)
         if (model.predictionReport.isNotEmpty()) {
             OutlinedCard(Modifier.fillMaxWidth()) {
-                Text(model.predictionReport, Modifier.padding(16.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite })
+                val report = model.predictionReport
+                val summary = report.substringBefore("\n\n各阶段耗时\n")
+                val details = report.substringAfter("\n\n各阶段耗时\n", "")
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(summary, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    if (details.isNotBlank()) {
+                        HorizontalDivider()
+                        Text("各阶段耗时", style = MaterialTheme.typography.titleSmall)
+                        Text(details, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
         }
     }

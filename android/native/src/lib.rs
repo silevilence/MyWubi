@@ -27,7 +27,15 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
         } else {
             &PERSONAL_PREDICTOR
         };
+        let mut timing = None;
         let value = match request["op"].as_str()? {
+            "Warm" => {
+                let store = personal_input::store::Store::beside_config(std::path::Path::new(
+                    request["config"].as_str()?,
+                ))
+                .ok()?;
+                serde_json::json!(personal_input::predictor::warm(store.root).is_ok())
+            }
             "Learning" => {
                 let worker = PERSONAL_LEARNING
                     .get_or_init(|| personal_input::background::Worker::new().ok())
@@ -55,9 +63,11 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
                 let worker = predictor
                     .get_or_init(|| personal_input::predictor::Predictor::new().ok())
                     .as_ref()?;
-                serde_json::to_value(
-                    worker.take(serde_json::from_value(request["key"].clone()).ok()?),
-                )
+                let done = worker.take_timed(serde_json::from_value(request["key"].clone()).ok()?);
+                serde_json::to_value(done.map(|d| {
+                    timing = Some(d.timing);
+                    d.result
+                }))
                 .ok()?
             }
             "Invalidate" => {
@@ -74,7 +84,7 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
             .and_then(|p| p.version());
         env.byte_array_from_slice(
             &serde_json::to_vec(
-                &serde_json::json!({"ok":true,"value":value,"model_version":version}),
+                &serde_json::json!({"ok":true,"value":value,"model_version":version,"timing":timing}),
             )
             .ok()?,
         )

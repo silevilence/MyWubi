@@ -112,8 +112,19 @@ impl Store {
             generation: state.generation,
         })
     }
+    /// Rotate before a potentially invalidating write under store.lock. A cache
+    /// miss waits for that writer, ordinary new commits need no invalidation.
+    pub(crate) fn invalidate_predictions(&self) -> Result<()> {
+        core_engine::data::atomic_write(
+            &self.root.join("prediction.rev"),
+            crate::identity()?.as_bytes(),
+        )?;
+        crate::predictor::evict(&self.root);
+        Ok(())
+    }
     /// A new snapshot selects a new journal generation in one atomic replace.
     pub(crate) fn replace_locked(&self, mut state: Snapshot) -> Result<()> {
+        self.invalidate_predictions()?;
         state.generation += 1;
         core_engine::data::atomic_write(
             &self.root.join("snapshot.json"),
@@ -185,6 +196,12 @@ impl Store {
                 self.prune(&mut state, config)?;
                 return self.replace_locked(state);
             }
+        }
+        if events
+            .iter()
+            .any(|e| crate::learning::withdrawal(e).is_some())
+        {
+            self.invalidate_predictions()?;
         }
         file.write_all(&bytes)?;
         file.sync_data()?;

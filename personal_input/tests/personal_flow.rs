@@ -567,3 +567,69 @@ fn personal_confidence_precedes_truncation_and_requires_matching_right_context()
     assert!(model.predict_filtered("北京", "", 1, 76).is_empty());
     assert!(model.predict_filtered("北京", "东", 1, 0).is_empty());
 }
+
+#[test]
+fn resident_index_reuses_ordinary_commits_and_revalidates_knowledge_changes() {
+    use core_engine::assistance::{PredictionResponse, ScoreRequest};
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    fill(&store, 40);
+    let cancel = AtomicBool::new(false);
+    let first = learning::train(&store, &cancel).unwrap();
+    let keyboard = predictor::Predictor::new().unwrap();
+    let preview = predictor::Predictor::new().unwrap();
+    let predict = |worker: &predictor::Predictor, id: u64, right: &str| {
+        let request:ScoreRequest=serde_json::from_value(serde_json::json!({
+            "protocol":1,"task":"Predict","language":"zh","prefix":"明天去","code":"","candidates":[],
+            "key":{"edit":{"session":1,"generation":1,"editor":1,"epoch":1,"runtime":1},
+                "query":{"engine":1,"version":1},"view":1,"context":1,"model":1,"config":1,"request":id}
+        })).unwrap();
+        let key = request.key;
+        worker.submit(store.root.clone(), request, Some(right.into()));
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(done) = worker.take_timed(key) {
+                break done;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let cold = predict(&keyboard, 1, "");
+    assert!(!cold.timing.cached);
+    assert!(matches!(cold.result,Ok(PredictionResponse::Proposed(p)) if p.words == ["图书馆"]));
+    store
+        .append((41..=60).map(event).collect(), 0, &config())
+        .unwrap();
+    // The hot path can run even when a normal recorder holds the store lock.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(store.root.join("store.lock"))
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&file).unwrap();
+    let warm = predict(&preview, 2, "出差");
+    assert!(warm.timing.cached);
+    assert_eq!(
+        warm.timing.load_us + warm.timing.validate_us + warm.timing.index_us,
+        0
+    );
+    assert!(matches!(warm.result, Ok(PredictionResponse::Proposed(p)) if p.words.is_empty()));
+    drop(file);
+    let second = learning::train(&store, &cancel).unwrap();
+    assert!(!predict(&keyboard, 3, "").timing.cached);
+    assert_eq!(keyboard.version(), Some(second.version));
+    learning::rollback(&store).unwrap();
+    predictor::warm(store.root.clone()).unwrap();
+    assert!(predict(&preview, 4, "").timing.cached);
+    assert_eq!(preview.version(), Some(first.version));
+    let mut edit = event(61);
+    edit.change = Change::Edit {
+        operation: EditKind::Undo,
+        related: Some(event(1).id),
+    };
+    store.append(vec![edit], 0, &config()).unwrap();
+    assert!(predict(&keyboard, 5, "").result.is_err());
+    store.clear(true).unwrap();
+    assert!(predict(&preview, 6, "").result.is_err());
+}

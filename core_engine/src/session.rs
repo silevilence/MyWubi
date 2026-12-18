@@ -710,6 +710,13 @@ impl Session {
         }
         self.personal_right = right.map(str::to_owned);
     }
+    pub fn prediction_remaining_ms(&self) -> Option<u64> {
+        self.prediction_wait.as_ref().map(|(_, deadline)| {
+            deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis() as u64
+        })
+    }
     pub fn prediction_overdue(&self) -> bool {
         self.prediction_wait
             .as_ref()

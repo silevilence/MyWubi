@@ -65,6 +65,11 @@ class PredictionRouteTest {
                 assertTrue(report.text, report.text.contains("当前草稿") && report.text.contains("个人预测") &&
                     report.text.contains("ms") && report.text.contains("候选"))
                 device.takeScreenshot(File(app.filesDir, "prediction-report.png"))
+                findSettingsControl(device, By.text("各阶段耗时"))
+                val stages = findSettingsControl(device, By.textContains("词典初次召回"))
+                assertTrue(stages.text, stages.text.contains("版本检查") && stages.text.contains("结果校验与回退") &&
+                    stages.text.contains("准备预测请求") && stages.text.contains("读取候选"))
+                device.takeScreenshot(File(app.filesDir, "prediction-stages.png"))
                 expandSettingsControl(device, "候选筛选")
                 findSettingsControl(device, By.textStartsWith("最低置信度"))
                 device.dumpWindowHierarchy(File(app.filesDir, "prediction-controls.xml"))
@@ -113,6 +118,62 @@ class PredictionRouteTest {
         }
     }
 
+    @Test fun simultaneousSubmissionPreservesPriorityAndReadyFallback() {
+        val loaded = store.readConfig()
+        NativeHandle(loaded.getLong("version")).use {
+            val config = loaded.getJSONObject("config")
+            config.getJSONObject("personal").put("predict", true)
+            config.getJSONObject("prediction").put("enabled", true).put("wait_ms", 1000)
+                .put("model", JSONObject().put("id","test-model").put("version","v1"))
+            for (scenario in listOf("slow personal", "personal pending", "slow model")) {
+                val sample = NativeBridge.objectCall("PredictionPreview", "path" to store.configFile.path,
+                    "config" to config, "prefix" to "北京", "right" to "")
+                NativeHandle(sample.getLong("handle")).use { owner ->
+                    val work = predictionWork(owner.value)
+                    val key = work.getJSONObject("request").getJSONObject("key")
+                    val calls = mutableListOf<String>()
+                    var personalReady = scenario == "slow model"
+                    fun answer(word: String) = JSONObject().put("Ok", JSONObject().put("key", key)
+                        .put("protocol", 1).put("words", org.json.JSONArray().put(word)))
+                    val backend = object : PredictionBackend {
+                        override fun personal(op: String, vararg fields: Pair<String, Any?>): JSONObject {
+                            calls.add("personal/$op")
+                            val reply = JSONObject().put("ok", true)
+                            if (op == "Poll" && personalReady) reply.put("value", answer("市"))
+                            return reply
+                        }
+                        override fun model(op: String, vararg fields: Pair<String, Any>): JSONObject {
+                            calls.add("model/$op")
+                            val reply = JSONObject().put("ok", true)
+                            if (op == "PollTimed" && scenario != "slow model")
+                                reply.put("value", JSONObject().put("result", answer("大学")))
+                            return reply
+                        }
+                    }
+                    val route = PredictionRoute(owner.value, work, backend)
+                    val first = route.poll(work, false, true)
+                    assertEquals(listOf("personal/Submit", "model/Submit"), calls.take(2))
+                    if (scenario == "slow model") {
+                        assertEquals("Personal", first?.source)
+                        assertTrue(calls.contains("model/Invalidate"))
+                    } else {
+                        assertNull(first)
+                        android.os.SystemClock.sleep(85)
+                        val next = predictionWork(owner.value)
+                        assertNull(route.poll(next, false, true))
+                        personalReady = scenario == "slow personal"
+                        if (!personalReady) next.put("remaining_ms", 12)
+                        val result = route.poll(next, false, true)
+                        assertEquals(if (personalReady) "Personal" else "Model", result?.source)
+                        assertEquals(1, calls.count { it == "model/PollTimed" })
+                        if (!personalReady) assertTrue(calls.contains("personal/Invalidate"))
+                    }
+                    assertTrue(predictionWork(owner.value).isNull("request"))
+                }
+            }
+        }
+    }
+
     @Test fun personalMissUsesPreloadedQwenInPreview() {
         val root = File(store.configFile.parentFile,"models/qwen25-words--q4km-v1")
         org.junit.Assume.assumeTrue(File(root, "manifest.json").isFile)
@@ -127,6 +188,8 @@ class PredictionRouteTest {
             val output = PredictionPreview.run(store.configFile, config, "北京", "", false)
             assertTrue(output, output.contains("个人预测") && output.contains("qwen25-words · CPU · 命中"))
             assertTrue(output, output.contains("候选　市"))
+            assertTrue(output, output.contains("推理与筛选") && output.contains("两路同时运行"))
+            File(app.filesDir, "parallel-qwen.txt").writeText(output)
         }
     }
 }

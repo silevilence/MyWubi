@@ -92,33 +92,68 @@ impl Model {
             return Vec::new();
         }
         let right = prefix(right, 8);
-        let mut scored: BTreeMap<&str, u64> = BTreeMap::new();
-        for phrase in &self.entries {
-            if !left.ends_with(&phrase.left)
-                || phrase.left.is_empty()
-                || phrase.right != right
-                || !core_engine::assistance::prediction::valid_proposal(left, &phrase.text)
-                || !fits_right(&phrase.text, &right)
-            {
-                continue;
-            }
-            let n = phrase.left.chars().count() as u64;
-            let score = u64::from(phrase.count) * n * n;
-            let value = scored.entry(&phrase.text).or_default();
-            *value = (*value).max(score);
-        }
-        if minimum > 0 {
-            let total: u128 = scored.values().copied().map(u128::from).sum();
-            scored.retain(|_, score| u128::from(*score) * 100 >= total * u128::from(minimum));
-        }
-        let mut scored: Vec<_> = scored.into_iter().collect();
-        scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        scored
-            .into_iter()
-            .take(limit.min(16))
-            .map(|(s, _)| s.to_owned())
-            .collect()
+        rank(&self.entries, left, &right, limit, minimum)
     }
+}
+fn rank<'a>(
+    phrases: impl IntoIterator<Item = &'a Phrase>,
+    left: &str,
+    right: &str,
+    limit: usize,
+    minimum: u8,
+) -> Vec<String> {
+    let mut scored: BTreeMap<&str, u64> = BTreeMap::new();
+    for phrase in phrases {
+        if !left.ends_with(&phrase.left)
+            || phrase.left.is_empty()
+            || phrase.right != right
+            || !core_engine::assistance::prediction::valid_proposal(left, &phrase.text)
+            || !fits_right(&phrase.text, right)
+        {
+            continue;
+        }
+        let n = phrase.left.chars().count() as u64;
+        let score = u64::from(phrase.count) * n * n;
+        let value = scored.entry(&phrase.text).or_default();
+        *value = (*value).max(score);
+    }
+    if minimum > 0 {
+        let total: u128 = scored.values().copied().map(u128::from).sum();
+        scored.retain(|_, score| u128::from(*score) * 100 >= total * u128::from(minimum));
+    }
+    let mut scored: Vec<_> = scored.into_iter().collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    scored
+        .into_iter()
+        .take(limit.min(16))
+        .map(|(s, _)| s.to_owned())
+        .collect()
+}
+
+/// Entries form a compact sorted index. Only matching (left suffix, right
+/// prefix) ranges enter ranking. The on-disk model stays backward compatible.
+pub(crate) struct IndexedModel(pub Model);
+impl IndexedModel {
+    pub fn new(mut model: Model) -> Self {
+        model
+            .entries
+            .sort_unstable_by(|a, b| (&a.left, &a.right).cmp(&(&b.left, &b.right)));
+        Self(model)
+    }
+    pub fn predict(&self, left: &str, right: &str, minimum: u8) -> Vec<String> {
+        let right = prefix(right, 8);
+        let entries = &self.0.entries;
+        let matches = left.char_indices().rev().take(8).flat_map(|(i, _)| {
+            let key = (&left[i..], right.as_str());
+            let first = entries.partition_point(|p| (p.left.as_str(), p.right.as_str()) < key);
+            entries[first..]
+                .iter()
+                .take_while(move |p| (p.left.as_str(), p.right.as_str()) == key)
+        });
+        rank(matches, left, &right, 16, minimum)
+    }
+}
+impl Model {
     pub fn valid(&self) -> bool {
         self.format == 1
             && self.tokenizer == "unicode-scalar-v1"
@@ -294,6 +329,9 @@ pub fn compare(samples: &[Sample], cancel: &AtomicBool, deadline: Instant) -> Re
     })
 }
 fn validated_model(path: &std::path::Path, state: &crate::store::Snapshot) -> Result<Model> {
+    validate(read_model(path)?, state)
+}
+pub(crate) fn read_model(path: &std::path::Path) -> Result<Model> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
@@ -302,13 +340,23 @@ fn validated_model(path: &std::path::Path, state: &crate::store::Snapshot) -> Re
     if bytes.len() > MAX_MODEL_BYTES {
         return Err(Error::Invalid("个人模型超过资源上限"));
     }
-    let model: Model = serde_json::from_slice(&bytes)?;
-    let withdrawn = state.events.values().any(|e| {
-        e.evidence == crate::Evidence::Observed
-            && matches!(&e.change, crate::Change::Edit {related: Some(id), operation:
-            crate::EditKind::Delete | crate::EditKind::Replace | crate::EditKind::Undo
-        } if model.trained_events.contains(id))
-    });
+    Ok(serde_json::from_slice(&bytes)?)
+}
+pub(crate) fn withdrawal(event: &crate::Event) -> Option<&String> {
+    match &event.change {
+        crate::Change::Edit {
+            related: Some(id),
+            operation: crate::EditKind::Delete | crate::EditKind::Replace | crate::EditKind::Undo,
+        } if event.evidence == crate::Evidence::Observed => Some(id),
+        _ => None,
+    }
+}
+pub(crate) fn validate(model: Model, state: &crate::store::Snapshot) -> Result<Model> {
+    let withdrawn = state
+        .events
+        .values()
+        .filter_map(withdrawal)
+        .any(|id| model.trained_events.contains(id));
     if !model.valid() || model.data_epoch != state.data_epoch || withdrawn {
         return Err(Error::Invalid("个人模型失效，需要重新训练"));
     }
@@ -414,6 +462,7 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
         &store.root.join("training.json"),
         &serde_json::to_vec(&samples)?,
     )?;
+    store.invalidate_predictions()?;
     core_engine::data::atomic_write(&store.root.join("model.json"), &bytes)?;
     Ok(model)
 }
@@ -423,6 +472,66 @@ pub fn rollback(store: &Store) -> Result<()> {
         &store.root.join("previous-model.json"),
         &store.load_locked()?,
     )?;
+    store.invalidate_predictions()?;
     core_engine::data::atomic_write(&store.root.join("model.json"), &serde_json::to_vec(&model)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    #[test]
+    fn sorted_index_matches_full_scan_for_suffixes_right_context_and_thresholds() {
+        let mut entries = Vec::new();
+        for (left, right, text, count) in [
+            ("北京", "", "大学", 2),
+            ("京", "", "市", 18),
+            ("北京", "", "市", 9),
+            ("在北京", "开会", "工作", 8),
+            ("北京", "开会", "开会", 5),
+            ("😀在北京", "", "天气", 3),
+            ("重庆", "", "市", 8),
+            ("甲乙丙丁戊己庚辛", "明天还有很多重要", "事", 4),
+        ] {
+            entries.push(Phrase {
+                left: left.into(),
+                right: right.into(),
+                text: text.into(),
+                count,
+            });
+        }
+        let model = Model {
+            trained_events: Default::default(),
+            format: 1,
+            version: "test".into(),
+            created_ms: 0,
+            data_epoch: 0,
+            data_hash: String::new(),
+            sample_count: 20,
+            algorithm: Algorithm::Backoff,
+            tokenizer: "unicode-scalar-v1".into(),
+            entries,
+            evaluation: Default::default(),
+        };
+        let index = IndexedModel::new(model.clone());
+        for left in [
+            "",
+            "京",
+            "北京",
+            "人在北京",
+            "😀在北京",
+            "重庆",
+            "去甲乙丙丁戊己庚辛",
+        ] {
+            for right in ["", "开会", "明天还有很多重要内容"] {
+                for minimum in [0, 1, 10, 50, 100] {
+                    assert_eq!(
+                        index.predict(left, right, minimum),
+                        model.predict_filtered(left, right, 16, minimum)
+                    );
+                }
+            }
+        }
+    }
 }
