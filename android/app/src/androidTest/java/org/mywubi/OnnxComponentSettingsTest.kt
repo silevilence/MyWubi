@@ -48,7 +48,7 @@ class OnnxComponentSettingsTest {
             assertTrue(savedPrediction().isNull("model"))
             assertFalse(savedPrediction().getBoolean("enabled"))
             clickSetting(device, choice, description = true)
-            clickSetting(device, "上屏后显示字词预测（实验性）", description = true)
+            clickSetting(device, "通用预测（含词典）", description = true)
             clickSetting(device, "保存设置")
             findSettingsControl(device, By.text("没有未保存更改"))
             val saved = savedPrediction()

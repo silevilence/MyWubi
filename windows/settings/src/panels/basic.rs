@@ -2,7 +2,7 @@
 
 use crate::state::AppState;
 use core_engine::config::{CommitMode, PunctuationMode, SwitchKey};
-use eframe::egui::Ui;
+use eframe::egui::{self, Ui};
 
 const HOTKEY_OPTIONS: [(&str, &str); 11] = [
     ("comma", "逗号 (, )"),
@@ -247,6 +247,24 @@ pub fn intelligence(ui: &mut Ui, state: &mut AppState) {
         ui.small(
         "使用本地词典续接与常用搭配；空格选第一项，数字键或点击选词，继续编码即忽略。默认关闭，不改变编码候选排序。",
     );
+        let mut count = state.config.prediction_limit() as u8;
+        if ui
+            .add(egui::Slider::new(&mut count, 1..=10).text("最多显示的预测词数"))
+            .changed()
+        {
+            state.config.prediction.display_limit = count;
+            state.mark_dirty();
+        }
+        if ui
+            .add(
+                egui::Slider::new(&mut state.config.prediction.min_confidence, 0..=100)
+                    .text("最低置信度"),
+            )
+            .changed()
+        {
+            state.mark_dirty();
+        }
+        ui.small("0 不额外筛选。分数由各预测来源独立估算，不代表正确率。");
         if state.models.show(ui, &state.config_path, &mut state.config) {
             state.mark_dirty();
         }

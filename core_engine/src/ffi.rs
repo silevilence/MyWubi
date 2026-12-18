@@ -96,6 +96,20 @@ enum Request {
     },
     PredictionWork {
         session: u64,
+        #[serde(default)]
+        routed: bool,
+    },
+    FinishPrediction {
+        session: u64,
+        key: crate::assistance::RequestKey,
+        response: Option<crate::assistance::PredictionResponse>,
+        personal: bool,
+    },
+    PredictionPreview {
+        path: PathBuf,
+        config: Box<Config>,
+        prefix: String,
+        right: String,
     },
     PredictionResult {
         session: u64,
@@ -369,7 +383,9 @@ impl Registry {
     ) -> Result<Value, ProtocolError> {
         Ok(match request {
             // Resource construction is dispatched before taking the registry lock.
-            Request::BuildRuntime { .. } | Request::RefreshRankedPrefixes { .. } => {
+            Request::BuildRuntime { .. }
+            | Request::PredictionPreview { .. }
+            | Request::RefreshRankedPrefixes { .. } => {
                 return Err(err(8, "invalid build dispatch"))
             }
             Request::CreateSession { runtime, context } => {
@@ -449,9 +465,25 @@ impl Registry {
                 }
                 json!(null)
             }
-            Request::PredictionWork { session } => {
+            Request::FinishPrediction {
+                session,
+                key,
+                response,
+                personal,
+            } => {
                 let s = self.session(session)?;
-                let expired = s.expire_prediction();
+                let expired = s.prediction_overdue();
+                let source = s.finish_routed_prediction(key, response, personal);
+                json!({"source":source,"expired":expired})
+            }
+            Request::PredictionWork { session, routed } => {
+                let s = self.session(session)?;
+                // Routed callers finish expired requests with dictionary recall.
+                let expired = if routed {
+                    s.prediction_overdue()
+                } else {
+                    s.expire_prediction()
+                };
                 json!({"expired":expired,"request":s.prediction_request(),"config":s.config().prediction,"root":s.model_store_path(),"personal":s.config().personal,"personal_root":s.personal_store_path(),"right":s.personal_right()})
             }
             Request::PredictionResult {
@@ -789,6 +821,22 @@ pub fn call_with_clock(bytes: &[u8], clock: Arc<dyn crate::shortcut_time::Clock>
                 let snapshot = REGISTRY.lock().runtime(runtime)?;
                 snapshot.refresh_ranked_prefixes().map_err(|error| err(5, error))?;
                 Ok(Value::Null)
+            }
+            Request::PredictionPreview {path, config, prefix, right} => {
+                if prefix.trim().is_empty() || prefix.chars().count() > 256 || right.chars().count() > 256 {
+                    return Err(err(2, "invalid prediction sample"));
+                }
+                config.validate_for(ValidationContext::Read).map_err(|e| err(5,e.to_string()))?;
+                let runtime = RuntimeBuilder::build(path, *config, BehaviorProfile::TouchV1, LoadPolicy::Reload)
+                    .map_err(|e| err(5,e.message))?;
+                let mut sample = Session::new(&runtime,BehaviorProfile::TouchV1,HostContext::default());
+                sample.observe_personal_right(Some(&right));
+                sample.observe_prefix(0,0,Some(&prefix));
+                let start = std::time::Instant::now();
+                sample.publish_predictions();
+                let recall_us = start.elapsed().as_micros();
+                let handle = REGISTRY.lock().insert(Object::Session(Box::new(sample)))?;
+                Ok(json!({"handle":handle,"recall_us":recall_us}))
             }
             Request::BuildRuntime { path } => {
                 let config = Config::load(&path).map_err(|e| err(5, e.to_string()))?;

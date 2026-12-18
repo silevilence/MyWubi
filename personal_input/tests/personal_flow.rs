@@ -537,3 +537,33 @@ fn middle_insert_rejects_partial_duplication_of_the_existing_right_context() {
     assert!(learning::fits_right("图书馆", "出发"));
     assert!(learning::fits_right("图书馆", ""));
 }
+
+#[test]
+fn personal_confidence_precedes_truncation_and_requires_matching_right_context() {
+    use learning::*;
+    let model = Model {
+        trained_events: Default::default(),
+        format: 1,
+        version: "test".into(),
+        created_ms: 0,
+        data_epoch: 0,
+        data_hash: String::new(),
+        sample_count: 20,
+        algorithm: Algorithm::ExactSuffix,
+        tokenizer: "unicode-scalar-v1".into(),
+        evaluation: Default::default(),
+        entries: [("市", 15), ("大学", 5)]
+            .into_iter()
+            .map(|(text, count)| Phrase {
+                left: "北京".into(),
+                right: String::new(),
+                text: text.into(),
+                count,
+            })
+            .collect(),
+    };
+    assert_eq!(model.predict_filtered("北京", "", 2, 25), ["市", "大学"]);
+    assert_eq!(model.predict_filtered("北京", "", 2, 75), ["市"]);
+    assert!(model.predict_filtered("北京", "", 1, 76).is_empty());
+    assert!(model.predict_filtered("北京", "东", 1, 0).is_empty());
+}

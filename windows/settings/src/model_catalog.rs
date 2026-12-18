@@ -317,7 +317,7 @@ impl ModelCatalog {
                     });
                 ui.add(eframe::egui::Slider::new(&mut config.prediction.wait_ms,50..=1000).text("最长等待（毫秒）"));
                 ui.add(eframe::egui::Slider::new(&mut config.prediction.threads,1..=4).text("CPU 线程"));
-                ui.add(eframe::egui::Slider::new(&mut config.prediction.max_candidates,1..=64).text("预测候选上限"));
+                ui.add(eframe::egui::Slider::new(&mut config.prediction.max_candidates,1..=64).text("模型处理候选上限"));
                 ui.add_enabled(config.prediction.loading == core_engine::config::ModelLoading::OnDemand, eframe::egui::Slider::new(&mut config.prediction.idle_seconds,10..=600).text("空闲卸载（秒）"));
                 use core_engine::config::ModelDevice;
                 eframe::egui::ComboBox::from_id_source("model-device")

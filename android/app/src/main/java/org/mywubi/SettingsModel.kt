@@ -29,6 +29,33 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
     private var closed = false
     var config by mutableStateOf<JSONObject?>(null); private set
     var dirty by mutableStateOf(false); private set
+    var savedPredictionPath by mutableStateOf(""); private set
+    var samplePrefix by mutableStateOf("北京")
+    var sampleRight by mutableStateOf("")
+    var previewRunning by mutableStateOf(false); private set
+    var predictionReport by mutableStateOf(""); private set
+
+    fun clearPredictionReport() { predictionReport = "" }
+
+    fun previewPrediction(prefix: String, right: String) {
+        if (busy) return
+        val sample = JSONObject(config?.toString() ?: return)
+        val label = if (dirty) "当前草稿" else "已保存设置"
+        previewRunning = true
+        predictionReport = ""
+        work(onError = {
+            previewRunning = false
+            predictionReport = "测试失败，请检查码表和预测配置"
+        }) {
+            val report = PredictionPreview.run(store.configFile, sample, prefix, right, predictionLimited(app))
+            val publish: () -> Unit = {
+                previewRunning = false
+                predictionReport = "$label · ${predictionPath(sample)}\n$report"
+            }
+            publish
+        }
+    }
+
     var savedAndroidSkin by mutableStateOf<JSONObject?>(null); private set
     var busy by mutableStateOf(false); private set
     var message by mutableStateOf(""); private set
@@ -55,6 +82,21 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
         publish
     }
     var personalStatus by mutableStateOf(""); private set
+    var personalReadiness by mutableStateOf(""); private set
+
+    private fun readiness(result: JSONObject): String {
+        val current = result.optJSONObject("model")
+        return if (current == null) "个人模型尚未就绪 · 已记录 ${result.getJSONObject("data").optInt("records")} 条"
+        else "个人模型已就绪 · 学习样本 ${current.optInt("samples")} 条"
+    }
+
+    fun refreshPersonalReadiness() {
+        if (closed) return
+        worker.execute {
+            val status = runCatching { readiness(personalRequest("Status")) }.getOrDefault("无法读取个人模型状态")
+            main.post { if (!closed) personalReadiness = status }
+        }
+    }
     var personalPreview by mutableStateOf<JSONObject?>(null); private set
     private var personalImport: File? = null
     private var personalImportPassword: String? = null
@@ -80,7 +122,15 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
                 (if(model==null) "个人模型待积累/未就绪" else "版本 ${model.optString("version")}，样本 ${model.optInt("samples")}，模型 ${model.optLong("bytes")} 字节，更新时间 ${model.optLong("updated")}") +
                 (if(learning==null) "；等待输入法启动" else "；学习：${learning.optString("phase")} ${learning.optString("reason")}，上一批 ${learning.optLong("elapsed_ms")} ms；1 线程 / 2 秒批次 / 8 MB 模型")
         } else result.optString("message","操作完成")
-        val publish:()->Unit={personalStatus=text;personalPreview=null};publish
+        val publish: () -> Unit = {
+            personalStatus = text
+            personalPreview = null
+            if (op == "Status") personalReadiness = readiness(result) else {
+                clearPredictionReport()
+                refreshPersonalReadiness()
+            }
+        }
+        publish
     }
     fun exportPersonal(uri: Uri, password: String?) = work {
         val temporary=File.createTempFile("personal-export-",".mwp",app.cacheDir)
@@ -112,7 +162,7 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
         work {
             personalRequest("Import","path" to file.absolutePath,"password" to password,"mode" to mode,"revision" to revision)
             file.delete()
-            val publish:()->Unit={personalPreview=null;personalImport=null;personalImportPassword=null;personalStatus="个人数据已导入"};publish
+            val publish:()->Unit={personalPreview=null;personalImport=null;personalImportPassword=null;personalStatus="个人数据已导入";clearPredictionReport();refreshPersonalReadiness()};publish
         }
     }
 
@@ -333,6 +383,8 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
             expected?.close(); expected = version
             baseline = saved?.optString("baseline") ?: disk
             savedAndroidSkin = loaded.getJSONObject("config").getJSONObject("skins").getJSONObject("android")
+            savedPredictionPath = predictionPath(loaded.getJSONObject("config"))
+            clearPredictionReport()
             config = restored; dirty = saved != null; pack = imported
             tables = available
             expressionResources = expressions.getOrDefault(emptyMap())
@@ -355,6 +407,7 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
         val copy = JSONObject(config?.toString() ?: return)
         val target = copy.optJSONObject(section) ?: JSONObject().also { copy.put(section, it) }
         fields.forEach { (key, value) -> target.put(key, value) }
+        clearPredictionReport()
         config = copy; dirty = true
         shortcutError = null
         persistDraft()
@@ -423,6 +476,8 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
                     config = JSONObject(it.toString())
                     savedAndroidSkin = it.getJSONObject("skins").getJSONObject("android")
                 }
+                savedPredictionPath = predictionPath(config ?: draft)
+                clearPredictionReport()
                 dirty = false; pack = null; draftFile.delete()
                 message = "已保存；输入法启动或重载后应用"
                 main.post { if (!closed) afterSave() }

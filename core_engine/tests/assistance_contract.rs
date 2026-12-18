@@ -217,6 +217,7 @@ fn score_only_backend_supports_prediction_reranking_without_proposal() {
     assert_eq!(
         backend.propose(
             &ProposalRequest {
+                min_confidence: 0,
                 key: request().key,
                 language: "zh".into(),
                 prefix: "北京".into(),

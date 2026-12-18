@@ -28,6 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut key = template.key;
         key.request = id as u64;
         let request = ProposalRequest {
+            min_confidence: 0,
             key,
             prefix,
             language: "zh".into(),

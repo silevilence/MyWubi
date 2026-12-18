@@ -79,6 +79,15 @@ pub fn fits_right(word: &str, right: &str) -> bool {
 }
 impl Model {
     pub fn predict(&self, left: &str, right: &str, limit: usize) -> Vec<String> {
+        self.predict_filtered(left, right, limit, 0)
+    }
+    pub fn predict_filtered(
+        &self,
+        left: &str,
+        right: &str,
+        limit: usize,
+        minimum: u8,
+    ) -> Vec<String> {
         if left.is_empty() {
             return Vec::new();
         }
@@ -97,6 +106,10 @@ impl Model {
             let score = u64::from(phrase.count) * n * n;
             let value = scored.entry(&phrase.text).or_default();
             *value = (*value).max(score);
+        }
+        if minimum > 0 {
+            let total: u128 = scored.values().copied().map(u128::from).sum();
+            scored.retain(|_, score| u128::from(*score) * 100 >= total * u128::from(minimum));
         }
         let mut scored: Vec<_> = scored.into_iter().collect();
         scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));

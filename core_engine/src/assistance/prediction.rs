@@ -39,6 +39,10 @@ impl Lexicon {
     /// Lookup is bounded to sixteen suffixes and at most 1024 rows each. The index
     /// is built off the input path and shared by all sessions using a dictionary.
     pub fn recall(&self, prefix: &str, limit: usize) -> Vec<Candidate> {
+        self.recall_filtered(prefix, limit, 0)
+    }
+
+    pub fn recall_filtered(&self, prefix: &str, limit: usize, minimum: u8) -> Vec<Candidate> {
         if limit == 0 {
             return Vec::new();
         }
@@ -99,6 +103,14 @@ impl Lexicon {
                 }
             }
         }
+        if minimum > 0 {
+            // Compare support before truncation, so the display count cannot
+            // inflate confidence. Shorter suffixes have weaker evidence.
+            let support =
+                |length: usize, weight: i64| weight.max(1) as u128 * (length * length) as u128;
+            let total: u128 = found.values().map(|&(n, w)| support(n, w)).sum();
+            found.retain(|_, (n, w)| support(*n, *w) * 100 >= total * u128::from(minimum));
+        }
         let mut items: Vec<_> = found.into_iter().collect();
         items.sort_by(|a, b| {
             b.1 .0
@@ -120,6 +132,24 @@ impl Lexicon {
             .collect()
     }
 }
+/// Combine ranks, never raw model scores. Only personal matches can be
+/// promoted. A dictionary-only word must wait for fallback.
+pub(crate) fn rank_personal(words: &mut Vec<String>, dictionary: &[super::ScoringCandidate]) {
+    let mut ranked: Vec<_> = words
+        .drain(..)
+        .enumerate()
+        .map(|(index, word)| {
+            let support = dictionary
+                .iter()
+                .position(|item| item.text == word)
+                .map_or(0, |rank| 1000 / (4 + rank));
+            (2000 / (4 + index) + support, word)
+        })
+        .collect();
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    words.extend(ranked.into_iter().map(|(_, word)| word));
+}
+
 fn word(value: &str) -> bool {
     (1..=16).contains(&value.chars().count())
         && value

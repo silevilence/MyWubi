@@ -16,6 +16,7 @@ object NativeBridge {
     @JvmStatic external fun npuTrial(request: ByteArray): ByteArray
     @JvmStatic external fun modelTrial(request: ByteArray): ByteArray
     @JvmStatic external fun modelGuide(): String
+    @JvmStatic external fun previewInference(request: ByteArray): ByteArray
     @JvmStatic external fun inference(request: ByteArray): ByteArray
     @JvmStatic external fun hasNnapiProvider(): Boolean
     @JvmStatic external fun nnapiDevices(): String

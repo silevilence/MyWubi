@@ -11,6 +11,7 @@ struct Job {
     root: PathBuf,
     request: ScoreRequest,
     right: Option<String>,
+    minimum: u8,
 }
 #[derive(Default)]
 struct State {
@@ -50,7 +51,7 @@ impl Predictor {
                         .map_err(|_| Unavailable::MissingModel)?;
                     version = Some(model.version.clone());
                     let words = model
-                        .predict(&job.request.prefix, &right, 16)
+                        .predict_filtered(&job.request.prefix, &right, 16, job.minimum)
                         .into_iter()
                         .filter(|word| {
                             core_engine::assistance::prediction::valid_proposal(
@@ -78,6 +79,15 @@ impl Predictor {
         })
     }
     pub fn submit(&self, root: PathBuf, request: ScoreRequest, right: Option<String>) {
+        self.submit_filtered(root, request, right, 0);
+    }
+    pub fn submit_filtered(
+        &self,
+        root: PathBuf,
+        request: ScoreRequest,
+        right: Option<String>,
+        minimum: u8,
+    ) {
         if let Ok(mut s) = self.shared.0.lock() {
             if s.key == Some(request.key) {
                 return;
@@ -88,6 +98,7 @@ impl Predictor {
                 root,
                 request,
                 right,
+                minimum,
             });
             self.shared.1.notify_one();
         }

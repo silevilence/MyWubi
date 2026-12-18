@@ -41,6 +41,9 @@ internal fun npuReason(reason: String): String = when (reason.substringBefore(':
 }
 
 internal object LastPredictionDevice {
+    // Source and timing only. Keep typed words and test samples out of history.
+    var activePath by mutableStateOf<String?>(null)
+    var path by mutableStateOf<String?>(null)
     var entry by mutableStateOf<JSONObject?>(null)
         private set
 
@@ -80,10 +83,10 @@ internal fun PredictionDeviceChoice(model: SettingsModel, prediction: JSONObject
         it.optString("version") == selection.optString("version") }
     val hexagon = canSelectHexagon(LocalContext.current, manifest)
     PredictionDeviceOptions(model, prediction.optString("device", "cpu"), hexagon)
-    Text("最近一次键盘预测：${LastPredictionDevice.summary(selection)}")
+    Text("最近一次模型请求：${LastPredictionDevice.summary(selection)}")
     if (hexagon) Text("选择骁龙 NPU 并保存后，键盘会尝试用 CPU 和 NPU 一起预测。")
     if (prediction.optBoolean("enabled"))
-        Text("模型最多等待 ${prediction.optInt("wait_ms", 200)} 毫秒。超时会跳过本次预测，可在「运行状态与性能」调整。")
+        Text("模型最多等待 ${prediction.optInt("wait_ms", 200)} 毫秒。超时会回退到词典，可在「运行状态与性能」调整。")
     if (manifest?.optString("id") == "qwen25-words" &&
         (!prediction.optBoolean("enabled") || prediction.optString("loading") != "preload_keep" ||
             prediction.optInt("wait_ms") != 1000 || prediction.optInt("max_candidates") != 1)) {

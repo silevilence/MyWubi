@@ -5,6 +5,8 @@ static PERSONAL_CAPTURE: std::sync::OnceLock<personal_input::capture_endpoint::E
     std::sync::OnceLock::new();
 static PERSONAL_PREDICTOR: std::sync::OnceLock<Option<personal_input::predictor::Predictor>> =
     std::sync::OnceLock::new();
+static SAMPLE_PREDICTOR: std::sync::OnceLock<Option<personal_input::predictor::Predictor>> =
+    std::sync::OnceLock::new();
 static PERSONAL_LEARNING: std::sync::OnceLock<Option<personal_input::background::Worker>> =
     std::sync::OnceLock::new();
 
@@ -20,6 +22,11 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
         }
         let bytes = env.convert_byte_array(&request).ok()?;
         let request: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let predictor = if request["preview"].as_bool() == Some(true) {
+            &SAMPLE_PREDICTOR
+        } else {
+            &PERSONAL_PREDICTOR
+        };
         let value = match request["op"].as_str()? {
             "Learning" => {
                 let worker = PERSONAL_LEARNING
@@ -33,18 +40,19 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
                 serde_json::to_value(worker.status()).ok()?
             }
             "Submit" => {
-                let worker = PERSONAL_PREDICTOR
+                let worker = predictor
                     .get_or_init(|| personal_input::predictor::Predictor::new().ok())
                     .as_ref()?;
-                worker.submit(
+                worker.submit_filtered(
                     std::path::PathBuf::from(request["root"].as_str()?),
                     serde_json::from_value(request["request"].clone()).ok()?,
                     request["right"].as_str().map(str::to_owned),
+                    request["minimum"].as_u64().unwrap_or_default().min(100) as u8,
                 );
                 serde_json::Value::Null
             }
             "Poll" => {
-                let worker = PERSONAL_PREDICTOR
+                let worker = predictor
                     .get_or_init(|| personal_input::predictor::Predictor::new().ok())
                     .as_ref()?;
                 serde_json::to_value(
@@ -53,14 +61,14 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
                 .ok()?
             }
             "Invalidate" => {
-                if let Some(Some(worker)) = PERSONAL_PREDICTOR.get() {
+                if let Some(Some(worker)) = predictor.get() {
                     worker.invalidate();
                 }
                 serde_json::Value::Null
             }
             _ => return None,
         };
-        let version = PERSONAL_PREDICTOR
+        let version = predictor
             .get()
             .and_then(|p| p.as_ref())
             .and_then(|p| p.version());
@@ -263,12 +271,31 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_inference(
     _class: JClass,
     request: JByteArray,
 ) -> jbyteArray {
+    inference_exchange(&mut env, request, &INFERENCE)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_mywubi_NativeBridge_previewInference(
+    mut env: JNIEnv,
+    _class: JClass,
+    request: JByteArray,
+) -> jbyteArray {
+    static PREVIEW: std::sync::OnceLock<model_input::service::Endpoint> =
+        std::sync::OnceLock::new();
+    inference_exchange(&mut env, request, &PREVIEW)
+}
+
+fn inference_exchange(
+    env: &mut JNIEnv,
+    request: JByteArray,
+    endpoint: &std::sync::OnceLock<model_input::service::Endpoint>,
+) -> jbyteArray {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if env.get_array_length(&request).ok()? > 65536 {
             return None;
         }
         let bytes = env.convert_byte_array(&request).ok()?;
-        let response = INFERENCE.get_or_init(Default::default).exchange(&bytes);
+        let response = endpoint.get_or_init(Default::default).exchange(&bytes);
         env.byte_array_from_slice(&response)
             .ok()
             .map(|a| a.into_raw())

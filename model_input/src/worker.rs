@@ -221,6 +221,36 @@ impl Drop for Worker {
         }
     }
 }
+/// A relative score share across the whole pool, including rejected items.
+/// The package policy has final veto: this filter can only remove IDs.
+fn filter_scores(response: &mut ScoreResponse, minimum: u8) -> Result<(), Unavailable> {
+    if minimum == 0 {
+        return Ok(());
+    }
+    let peak = response
+        .scores
+        .iter()
+        .map(|s| s.value)
+        .reduce(f32::max)
+        .ok_or(Unavailable::Empty)?;
+    let total: f32 = response.scores.iter().map(|s| (s.value - peak).exp()).sum();
+    let accepted = response
+        .prediction_accepted
+        .as_mut()
+        .ok_or(Unavailable::LowConfidence)?;
+    accepted.retain(|id| {
+        response
+            .scores
+            .iter()
+            .any(|s| s.id == *id && (s.value - peak).exp() * 100.0 >= total * f32::from(minimum))
+    });
+    if accepted.is_empty() {
+        Err(Unavailable::LowConfidence)
+    } else {
+        Ok(())
+    }
+}
+
 fn invalidate(s: &mut State) {
     s.pending = None;
     s.result = None;
@@ -361,6 +391,7 @@ fn run(
                 session
                     .propose(
                         &ProposalRequest {
+                            min_confidence: config.min_confidence,
                             key: job.request.key,
                             language: job.request.language.clone(),
                             prefix: job.request.prefix.clone(),
@@ -373,7 +404,10 @@ fn run(
             } else {
                 session
                     .score(&job.request, &control)
-                    .map(PredictionResponse::Scored)
+                    .and_then(|mut result| {
+                        filter_scores(&mut result, config.min_confidence)?;
+                        Ok(PredictionResponse::Scored(result))
+                    })
                     .map(Some)
             }
         })();
@@ -414,6 +448,32 @@ fn run(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[test]
+    fn confidence_uses_the_full_pool_without_reviving_rejected_ids() {
+        use core_engine::candidates::CandidateId;
+        let request: ScoreRequest =
+            serde_json::from_str(include_str!("../evaluation/request.json")).unwrap();
+        let mut response = ScoreResponse {
+            protocol: 1,
+            key: request.key,
+            scores: [2.0, 1.0, 0.0]
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| CandidateScore {
+                    id: CandidateId(i),
+                    value,
+                })
+                .collect(),
+            prediction_accepted: Some(vec![CandidateId(1), CandidateId(2)]),
+        };
+        filter_scores(&mut response, 20).unwrap();
+        assert_eq!(response.prediction_accepted, Some(vec![CandidateId(1)]));
+        assert_eq!(
+            filter_scores(&mut response, 30),
+            Err(Unavailable::LowConfidence)
+        );
+    }
+
     static LOADS: AtomicUsize = AtomicUsize::new(0);
     static DROPS: AtomicUsize = AtomicUsize::new(0);
     static WARMUPS: AtomicUsize = AtomicUsize::new(0);

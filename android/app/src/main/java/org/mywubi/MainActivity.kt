@@ -193,7 +193,7 @@ private fun SettingsScreen(model: SettingsModel, diagnostics: DiagnosticViewMode
                             }) { Text("确认写入用户词典") } },
                             dismissButton = { TextButton(onClick = model::dismissFrequencyPreview) { Text("取消") } })
                     }
-                    PersonalSettings(model, config)
+                    TextButton(onClick = { section = 3 }) { Text("前往字词预测与个人学习设置") }
                 }
                 OutlinedButton(onClick = { model.getApplication<android.app.Application>().startActivity(Intent(model.getApplication(), UpdateActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text("应用更新") }
             }
@@ -230,24 +230,7 @@ private fun SettingsScreen(model: SettingsModel, diagnostics: DiagnosticViewMode
                 Text("字词预测", style = MaterialTheme.typography.titleLarge)
                 if (config == null) Text("正在读取设置…") else {
                     val prediction = config.optJSONObject("prediction") ?: JSONObject().put("enabled", false)
-                    SettingToggle("上屏后显示字词预测（实验性）", prediction.optBoolean("enabled"), !model.busy) { model.change("prediction", "enabled", it) }
-                    Text("在普通文本框用中文主码表选词上屏，稍停一下，候选栏会显示可用的续接词。空格选第一项，继续打码会收起预测。")
-                    if (prediction.optJSONObject("model") != null) {
-                        PredictionDeviceChoice(model, prediction)
-                        if (config.optJSONObject("personal")?.optBoolean("predict") == true)
-                            Text("当前优先使用个人预测。关闭个人预测后，键盘才会使用所选模型。")
-                    }
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("先用词典预测", style = MaterialTheme.typography.titleMedium)
-                            Text("无需下载模型。开启后，输入并上屏一个词，候选栏会显示可用的续接词。")
-                            Button(onClick = {
-                                model.change("prediction", "model", JSONObject.NULL)
-                                model.change("prediction", "enabled", true)
-                            }, enabled = !model.busy) { Text("选用词典预测") }
-                            Text("选用后点击底部「保存设置」。", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                    PredictionSettings(model, config, prediction)
                     PredictionModels(model, prediction) { modelPicker.launch(null) }
                 }
             }
@@ -394,8 +377,8 @@ private fun PredictionModels(model:SettingsModel, prediction:JSONObject, import:
     if (!model.modelBackends.optBoolean("llama") && !model.modelBackends.optBoolean("onnx")) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("当前版本仅支持词典预测", style = MaterialTheme.typography.titleMedium)
-                Text("你没有漏掉操作。这个安装包未包含模型运行组件，下载模型也无法启用。可先使用上方的词典预测；如需测试模型，需安装自行构建的实验性模型版。")
+                Text("当前版本不含通用模型运行组件", style = MaterialTheme.typography.titleMedium)
+                Text("仍可使用词典和个人预测。要使用通用模型，请安装包含运行组件的版本。")
                 ModelBuildGuide()
             }
         }
@@ -411,8 +394,11 @@ private fun PredictionModels(model:SettingsModel, prediction:JSONObject, import:
             model.ensureModelsLoaded()
         }
         val selected=prediction.optJSONObject("model")
-        Text("当前选择："+(selected?.let {"${it.getString("id")} @ ${it.getString("version")}"} ?: "仅词典预测"))
-        OutlinedButton(onClick={model.change("prediction","model",JSONObject.NULL)},enabled=!model.busy) {Text("使用词典预测")}
+        Text("当前选择："+(selected?.let {"${it.getString("id")} @ ${it.getString("version")}"} ?: "未选择通用模型"))
+        if (!prediction.optBoolean("enabled")) Text("通用预测已关闭。选择模型后，请在本页上方打开「通用预测」并保存。")
+        OutlinedButton(onClick={
+            model.changeSettings("prediction", "model" to JSONObject.NULL, "enabled" to true)
+        },enabled=!model.busy) {Text("使用词典预测")}
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button(onClick=import,enabled=!model.busy) {Text("导入模型包目录")}
             OutlinedButton(onClick=model::refreshModels,enabled=!model.busy) {Text("刷新模型")}
@@ -459,7 +445,7 @@ private fun PredictionModels(model:SettingsModel, prediction:JSONObject, import:
         for((key,label,range,default) in listOf(
             Budget("wait_ms","最长等待（毫秒）",50..1000,200),
             Budget("threads","CPU 线程",1..4,2),
-            Budget("max_candidates","预测候选上限",1..64,16),
+            Budget("max_candidates","模型处理候选上限",1..64,16),
             Budget("idle_seconds","空闲卸载（秒）",10..600,60))) {
             val value=prediction.optInt(key,default)
             Text("$label：$value")
@@ -468,8 +454,9 @@ private fun PredictionModels(model:SettingsModel, prediction:JSONObject, import:
         }
         PredictionDeviceSettings(model, prediction)
         Text("提前加载仅在输入法前台允许时生效，不能常驻后台。")
-        Text("选择与预算需保存后生效。已保存不代表模型已加载；不可用或超时隐藏本轮预测。支持的包规范见项目文档。")
+        Text("选择与预算需保存后生效。模型不可用或超时时，通用预测会回退到词典。")
     }
+    Text("下方仅检查单个模型包。要验证个人预测和回退顺序，请使用上方的「测试预测」。")
     ModelTrial(model)
 }
 

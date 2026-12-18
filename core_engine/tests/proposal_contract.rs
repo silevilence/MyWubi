@@ -5,6 +5,7 @@ fn request() -> ProposalRequest {
     let score: ScoreRequest =
         serde_json::from_str(include_str!("../../model_input/evaluation/request.json")).unwrap();
     ProposalRequest {
+        min_confidence: 0,
         key: score.key,
         language: "zh".into(),
         prefix: "研究量子".into(),

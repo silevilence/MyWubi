@@ -20,26 +20,22 @@ class PredictionController(
 ) {
     private var reportedConfiguration: Pair<String, Boolean>? = null
     private val main=Handler(Looper.getMainLooper())
-    private var activeKey:String?=null
+    private val workers = PredictionWorkers()
+    private var route: PredictionRoute? = null
+    internal var published: PredictionOutcome? = null
+        private set
     private var currentSession:Long?=null
     private var configured=false
     private var configuredFor=""
     private var pressureChecked=0L
     private var pressure=false
     private var lifecycleAllowed=false
-    private var awaiting=false
-    private var personal=false
-    var personalVersion:String?=null; private set
     private var personalConfig:java.io.File?=null
     private var learningVisible=false
     private val learningPoll=Runnable { if(learningVisible)learning(false,true) }
     fun configurePersonal(file:java.io.File, learningEnabled:Boolean) {
         if (!learningEnabled && personalConfig != null) learning(false, false)
         personalConfig = file.takeIf { learningEnabled }
-    }
-    private fun personalCommand(op:String,vararg fields:Pair<String,Any?>):JSONObject {
-        val request=JSONObject().put("op",op);fields.forEach{(k,v)->request.put(k,v ?: JSONObject.NULL)}
-        return JSONObject(NativeBridge.personalRuntime(request.toString().toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8))
     }
     fun learning(busy:Boolean,visible:Boolean) {
         learningVisible=visible
@@ -50,42 +46,28 @@ class PredictionController(
         val allowed = visible && !busy && !resourcePressure() &&
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)?.let { it != 0 } == true
-        runCatching{personalCommand("Learning","config" to file.absolutePath,"allowed" to allowed,"busy" to busy)}
+        runCatching{workers.personal("Learning","config" to file.absolutePath,"allowed" to allowed,"busy" to busy)}
         if(visible)main.postDelayed(learningPoll,1000)
     }
     private val poll=Runnable { currentSession?.let { update(it,lifecycleAllowed) } }
-    private fun command(op:String,vararg fields:Pair<String,Any>):JSONObject {
-        val request=JSONObject().put("op",op);fields.forEach { (k,v)->request.put(k,v) }
-        return JSONObject(NativeBridge.inference(request.toString().toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8))
-    }
     private fun resourcePressure():Boolean {
         val now=android.os.SystemClock.elapsedRealtime()
         if(now-pressureChecked<1000) return pressure
         pressureChecked=now
-        pressure=readPressure()
+        pressure=predictionLimited(context)
         return pressure
     }
-    private fun readPressure():Boolean {
-        val memory=ActivityManager.MemoryInfo()
-        context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
-        if(memory.lowMemory) return true
-        val power=context.getSystemService(PowerManager::class.java)
-        if(power.isPowerSaveMode || (Build.VERSION.SDK_INT>=29 && power.currentThermalStatus>=PowerManager.THERMAL_STATUS_SEVERE)) return true
-        val battery=context.registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return false
-        val level=battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1)
-        val scale=battery.getIntExtra(BatteryManager.EXTRA_SCALE,100)
-        return battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)==0 && level>=0 && scale>0 && level*100/scale<=15
-    }
     fun cancel() {
-        runCatching { personalCommand("Invalidate") }
-        activeKey=null;main.removeCallbacks(poll)
-        if(configured) runCatching { command("Invalidate") }
+        if (route != null) workers.invalidate()
+        route = null
+        published = null
+        main.removeCallbacks(poll)
     }
     fun pause() {
         learning(false,false)
         lifecycleAllowed=false
         cancel()
-        if(configured) runCatching { command("Pause","paused" to true) }
+        if(configured) runCatching { workers.model("Pause","paused" to true) }
     }
     fun update(session:Long,allowed:Boolean) {
         lifecycleAllowed=allowed
@@ -101,106 +83,81 @@ class PredictionController(
         if(currentSession!=null && currentSession!=session) cancel()
         currentSession=session
         if(!allowed) {pause();return}
-        val work=NativeBridge.objectCall("PredictionWork","session" to session)
-        val config=work.getJSONObject("config")
-        personal=work.optJSONObject("personal")?.optBoolean("predict")==true
-        if(personal){
-            if(configured){command("Close");configured=false;configuredFor=""}
-            val request=work.optJSONObject("request")
-            if(request==null){activeKey=null;return}
-            val key=request.getJSONObject("key")
-            if(resourcePressure()) {NativeBridge.call("PredictionResult","session" to session,"key" to key,"response" to null);changed();return}
-            if(activeKey!=key.toString()){
-                personalCommand("Submit","root" to work.getString("personal_root"),"request" to request,"right" to work.opt("right"))
-                activeKey=key.toString()
-            }
-            val reply=personalCommand("Poll","key" to key)
-            val value=reply.optJSONObject("value")
-            if(value!=null)personalVersion=reply.opt("model_version") as? String
-            if(value!=null){NativeBridge.call("PredictionResult","session" to session,"key" to key,"response" to value.optJSONObject("Ok"));activeKey=null;changed()}
-            else{main.removeCallbacks(poll);main.postDelayed(poll,16)}
+        val work = predictionWork(session)
+        val config = work.getJSONObject("config")
+        val request = work.optJSONObject("request")
+        val hasModel = config.optBoolean("enabled") && !config.isNull("model")
+        val preload = hasModel && config.optString("loading") == "preload_keep"
+        main.removeCallbacks(poll)
+        if (!hasModel) closeModel()
+        if (request == null && route != null) cancel()
+        if (request == null && !preload) return
+
+        val limited = resourcePressure()
+        if (limited && configured) runCatching { workers.model("Pause", "paused" to true) }
+        val ready = hasModel && !limited && runCatching { configure(work.getString("root"), config) }.getOrDefault(false)
+        if (request == null) {
+            main.postDelayed(poll, 1000)
             return
         }
-        if(!config.optBoolean("enabled") || config.isNull("model")) {
-            awaiting=false;cancel();if(configured) {command("Close");configured=false;configuredFor=""};return
+        val identity = request.getJSONObject("key").toString()
+        val current = route?.takeIf { it.identity == identity } ?: run {
+            if (route != null) cancel()
+            PredictionRoute(session, work, workers).also { route = it }
         }
-        val request=work.optJSONObject("request")
-        val model=config.getJSONObject("model")
-        val timeout="超过 ${config.optInt("wait_ms", 200)} 毫秒，已跳过本次预测"
-        if (work.optBoolean("expired")) LastPredictionDevice.record(model, timeout)
-        if(resourcePressure()) {
-            pause()
-            if(request!=null) {
-                NativeBridge.call("PredictionResult","session" to session,"key" to request.getJSONObject("key"),"response" to null)
-                LastPredictionDevice.record(model, "因省电、温度或内存限制暂停预测")
+        val outcome = current.poll(work, limited, ready)
+        if (outcome == null) {
+            main.postDelayed(poll, 16)
+            return
+        }
+        route = null
+        published = outcome
+        if (outcome.source != "Stale") {
+            LastPredictionDevice.path = outcome.path
+            current.model?.let { model ->
+                outcome.modelOutcome?.let { LastPredictionDevice.record(model, it, outcome.execution) }
             }
-            val notify = request != null || awaiting
-            awaiting=false; lifecycleAllowed=true
-            main.postDelayed(poll,1000);if(notify)changed();return
         }
-        val preload=config.optString("loading","on_demand")=="preload_keep"
-        if(request==null && !preload) {val notify=awaiting;awaiting=false;cancel();if(notify)changed();return}
-        val identity=work.getString("root")+config.toString()+OnnxRuntime.status.value.name+NpuValidation.revision.get()
-        if(configuredFor!=identity) {
-            cancel()
-            if (configured) command("Close")
-            configured=false
-            configuredFor=""
-            val result=command("Configure","root" to work.getString("root"),"config" to config)
-            val ok = result.getBoolean("ok")
-            // A failed configuration may be retried on every poll.
-            if (reportedConfiguration?.first != identity || reportedConfiguration?.second != ok) {
+        changed()
+    }
+
+    private fun configure(root: String, config: JSONObject): Boolean {
+        val identity = root + config.toString() + OnnxRuntime.status.value.name + NpuValidation.revision.get()
+        if (configuredFor != identity) {
+            closeModel()
+            val ok = workers.model("Configure", "root" to root, "config" to config).getBoolean("ok")
+            if (reportedConfiguration != (identity to ok)) {
                 reportedConfiguration = identity to ok
                 modelConfigured(ok)
             }
-            if(ok){configured=true;configuredFor=identity}
+            if (!ok) return false
+            configured = true
+            configuredFor = identity
         }
-        check(configured)
-        command("Pause","paused" to false)
-        if(request==null) {
-            val notify=awaiting;awaiting=false
-            if(activeKey!=null) cancel()
-            main.removeCallbacks(poll);main.postDelayed(poll,1000)
-            if(notify)changed()
-            return
-        }
-        awaiting=true
-        val key=request.getJSONObject("key")
-        fun fallback() { NativeBridge.call("PredictionResult","session" to session,"key" to key,"response" to null);activeKey=null;awaiting=false }
-        try {
-            if(activeKey!=key.toString()) {
-                cancel()
-                check(configured);command("Pause","paused" to false)
-                check(command("Submit","request" to request).getBoolean("ok"))
-                activeKey=key.toString()
-            }
-            val result=command("Poll","key" to key)
-            check(result.getBoolean("ok"))
-            val value=result.optJSONObject("value")
-            if(value!=null) {
-                val applied = NativeBridge.call("PredictionResult","session" to session,"key" to key,
-                    "response" to value.optJSONObject("Ok"),"report" to true)
-                activeKey=null;awaiting=false
-                val error = value.opt("Err") as? String
-                val outcome = when {
-                    applied == "Stale" -> "输入位置已改变，本次预测已取消"
-                    applied == "Timeout" || error == "Timeout" -> timeout
-                    applied == "Published" -> "已显示预测候选"
-                    error == "LowConfidence" -> "置信度不足，已跳过本次预测"
-                    error == null || error == "Empty" -> "模型未给出可显示的词"
-                    else -> "预测未完成（$error）"
-                }
-                val execution = runCatching { command("Execution").optJSONObject("value") }.getOrNull()
-                // Loading a backend does not prove that the DSP ran this request.
-                val evidence = if (value.has("Ok")) execution else execution?.let { JSONObject().put("reason", it.opt("reason")) }
-                LastPredictionDevice.record(model, outcome, evidence)
-                changed()
-            } else {main.removeCallbacks(poll);main.postDelayed(poll,16)}
-        } catch (_:RuntimeException) {
-            fallback()
-            LastPredictionDevice.record(model, "模型请求失败，已跳过本次预测")
-            changed()
-        }
+        return workers.model("Pause", "paused" to false).getBoolean("ok")
     }
-    fun close() {pause();if(configured)runCatching { command("Close") };configured=false;currentSession=null}
+
+    private fun closeModel() {
+        if (configured) runCatching { workers.model("Close") }
+        configured = false
+        configuredFor = ""
+    }
+
+    fun close() {
+        pause()
+        closeModel()
+        currentSession = null
+    }
+}
+
+internal fun predictionLimited(context: Context):Boolean {
+    val memory=ActivityManager.MemoryInfo()
+    context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+    if(memory.lowMemory) return true
+    val power=context.getSystemService(PowerManager::class.java)
+    if(power.isPowerSaveMode || (Build.VERSION.SDK_INT>=29 && power.currentThermalStatus>=PowerManager.THERMAL_STATUS_SEVERE)) return true
+    val battery=context.registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return false
+    val level=battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1)
+    val scale=battery.getIntExtra(BatteryManager.EXTRA_SCALE,100)
+    return battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)==0 && level>=0 && scale>0 && level*100/scale<=15
 }

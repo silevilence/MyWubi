@@ -8,6 +8,14 @@ static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub use crate::candidates::PreeditKind as DisplayAttrKind;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum PredictionSource {
+    Personal,
+    Model,
+    Dictionary,
+    Empty,
+}
+
 /// One operation remains one synchronous TSF edit session, including overflow.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EditSessionOp {
@@ -613,7 +621,7 @@ impl Session {
             }
         }
     }
-    fn publish_predictions(&mut self) {
+    pub(crate) fn publish_predictions(&mut self) {
         if !(self.config.prediction.enabled || self.config.personal.predict)
             || !self.gate
             || self.context.purpose != InputPurpose::Text
@@ -628,22 +636,20 @@ impl Session {
         let Some(lexicon) = self.prediction_dict.prediction_for_input() else {
             return;
         };
-        let items = lexicon.recall(
-            self.prefix.prefix(),
-            usize::from(
-                if self.config.prediction.model.is_some() || self.config.personal.predict {
-                    self.config.prediction.max_candidates
-                } else {
-                    self.config.basic.candidate_count
-                },
-            ),
-        );
-        if !items.is_empty()
-            || ((self.config.prediction.model.is_some() || self.config.personal.predict)
-                && !self.prefix.prefix().trim().is_empty())
-        {
+        let settings = &self.config.prediction;
+        let asynchronous = settings.model.is_some() || self.config.personal.predict;
+        let items = if asynchronous {
+            lexicon.recall(self.prefix.prefix(), usize::from(settings.max_candidates))
+        } else {
+            lexicon.recall_filtered(
+                self.prefix.prefix(),
+                self.config.prediction_limit(),
+                settings.min_confidence,
+            )
+        };
+        if !items.is_empty() || (asynchronous && !self.prefix.prefix().trim().is_empty()) {
             let prediction = crate::assistance::prediction::Prediction::new(items);
-            if self.config.prediction.model.is_some() || self.config.personal.predict {
+            if asynchronous {
                 use crate::assistance::*;
                 let request = ScoreRequest {
                     protocol: PROTOCOL_VERSION,
@@ -704,12 +710,13 @@ impl Session {
         }
         self.personal_right = right.map(str::to_owned);
     }
-    pub fn expire_prediction(&mut self) -> bool {
-        if self
-            .prediction_wait
+    pub fn prediction_overdue(&self) -> bool {
+        self.prediction_wait
             .as_ref()
             .is_some_and(|(_, deadline)| std::time::Instant::now() >= *deadline)
-        {
+    }
+    pub fn expire_prediction(&mut self) -> bool {
+        if self.prediction_overdue() {
             let key = self.prediction_wait.as_ref().unwrap().0.key;
             self.complete_prediction(key, Err(crate::assistance::Unavailable::Timeout))
         } else {
@@ -733,42 +740,81 @@ impl Session {
         key: crate::assistance::RequestKey,
         result: Result<crate::assistance::PredictionResponse, crate::assistance::Unavailable>,
     ) -> bool {
+        self.resolve_prediction(key, result, false, false).is_some()
+    }
+
+    /// A routed request may use the original dictionary recall when all
+    /// higher-priority sources miss. None means stale, never retry or publish.
+    pub fn finish_routed_prediction(
+        &mut self,
+        key: assistance::RequestKey,
+        response: Option<assistance::PredictionResponse>,
+        personal: bool,
+    ) -> Option<PredictionSource> {
+        self.resolve_prediction(
+            key,
+            response.ok_or(assistance::Unavailable::Empty),
+            true,
+            personal,
+        )
+    }
+
+    fn resolve_prediction(
+        &mut self,
+        key: assistance::RequestKey,
+        result: Result<assistance::PredictionResponse, assistance::Unavailable>,
+        routed: bool,
+        personal: bool,
+    ) -> Option<PredictionSource> {
         if self
             .prediction_wait
             .as_ref()
             .is_none_or(|(r, _)| r.key != key)
         {
-            return false;
+            return None;
         }
-        let Some((mut request, deadline)) = self.prediction_wait.take() else {
-            return false;
-        };
+        let (mut request, deadline) = self.prediction_wait.take()?;
         if self.token() != request.key.edit || self.prefix.generation() != request.key.context {
             self.prediction = None;
-            return false;
+            return None;
         }
-        let Some(prediction) = &mut self.prediction else {
-            return false;
-        };
+        let prediction = self.prediction.as_mut()?;
         if prediction.query != request.key.query {
-            return false;
+            return None;
         }
         // Generated words enter only this post-commit view, never the code
         // dictionary. The entire result is checked before replacing any items.
+        let limit = usize::from(self.config.prediction.max_candidates);
         let response = result.and_then(|response| {
+            if routed
+                && (if personal {
+                    !self.config.personal.predict
+                } else {
+                    !self.config.prediction.enabled || self.config.prediction.model.is_none()
+                })
+            {
+                return Err(assistance::Unavailable::Capability);
+            }
             use crate::assistance::*;
             match response {
                 PredictionResponse::Scored(response) => Ok(response),
-                PredictionResponse::Proposed(response) => {
+                PredictionResponse::Proposed(mut response) => {
                     response.validate(
                         &ProposalRequest {
                             key: request.key,
                             prefix: request.prefix.clone(),
                             language: request.language.clone(),
-                            limit: usize::from(self.config.prediction.max_candidates),
+                            limit: if personal { 16 } else { limit },
+                            min_confidence: self.config.prediction.min_confidence,
                         },
                         request.key,
                     )?;
+                    if personal {
+                        if self.config.prediction.enabled {
+                            prediction::rank_personal(&mut response.words, &request.candidates);
+                        }
+                        response.words.truncate(self.config.prediction_limit());
+                    }
                     prediction.items = response
                         .words
                         .into_iter()
@@ -817,9 +863,28 @@ impl Session {
                     .is_some_and(|ids| !ids.is_empty())
         });
         let Some(response) = response else {
+            if routed && self.config.prediction.enabled {
+                // Re-query the immutable lexicon, never the expired proposal.
+                // The model's inference budget is independent of the display limit.
+                prediction.items = self
+                    .prediction_dict
+                    .prediction_for_input()
+                    .map(|lexicon| {
+                        lexicon.recall_filtered(
+                            &request.prefix,
+                            self.config.prediction_limit(),
+                            self.config.prediction.min_confidence,
+                        )
+                    })
+                    .unwrap_or_default();
+                if !prediction.items.is_empty() {
+                    self.view = prediction.view();
+                    return Some(PredictionSource::Dictionary);
+                }
+            }
             self.prediction = None;
             self.view = SessionView::default();
-            return true;
+            return Some(PredictionSource::Empty);
         };
         prediction.items.retain(|candidate| {
             response
@@ -837,11 +902,13 @@ impl Session {
             };
             score(b.id).total_cmp(&score(a.id))
         });
-        prediction
-            .items
-            .truncate(usize::from(self.config.basic.candidate_count));
+        prediction.items.truncate(self.config.prediction_limit());
         self.view = prediction.view();
-        true
+        Some(if personal {
+            PredictionSource::Personal
+        } else {
+            PredictionSource::Model
+        })
     }
     pub fn status(&self) -> SessionStatus {
         if self.closed {

@@ -165,13 +165,19 @@ impl LlamaScorer {
         control: &ComputeControl,
     ) -> Result<Vec<String>, Unavailable> {
         request.validate(&self.capabilities)?;
-        self.generate_words(&request.prefix, request.limit, control)
+        self.generate_words(
+            &request.prefix,
+            request.limit,
+            request.min_confidence,
+            control,
+        )
     }
 
     fn generate_words(
         &mut self,
         prefix: &str,
         limit: usize,
+        min_confidence: u8,
         control: &ComputeControl,
     ) -> Result<Vec<String>, Unavailable> {
         control.check()?;
@@ -255,7 +261,11 @@ impl LlamaScorer {
                 }
                 if bytes.last() == Some(&b']') {
                     control.check()?;
-                    return policy.finish(prefix, &bytes, sum / (step + 1) as f32, limit);
+                    let mean = sum / (step + 1) as f32;
+                    if mean.exp() * 100.0 < f32::from(min_confidence) {
+                        return Err(Unavailable::LowConfidence);
+                    }
+                    return policy.finish(prefix, &bytes, mean, limit);
                 }
                 let mut batch = LlamaBatch::new(1, 1);
                 batch
@@ -390,7 +400,7 @@ impl ModelBackend for LlamaScorer {
         if self.generation.is_some() {
             // Exercise the actual grammar, output projection and both decode
             // shapes using fixed public text. Never preload a host's context.
-            let result = self.generate_words("预热完成", 1, control);
+            let result = self.generate_words("预热完成", 1, 0, control);
             self.reset();
             match result {
                 Ok(_) | Err(Unavailable::Empty | Unavailable::LowConfidence) => control.check(),

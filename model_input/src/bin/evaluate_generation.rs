@@ -114,6 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let score_ms = start.elapsed().as_secs_f64() * 1000.;
         let score_rows:Vec<_>=scores.as_ref().map(|r| r.scores.iter().map(|s| serde_json::json!({"text":request.candidates.iter().find(|c| c.id==s.id).map(|c| c.text.as_str()),"score":s.value})).collect()).unwrap_or_default();
         let proposal = ProposalRequest {
+            min_confidence: 0,
             key: request.key,
             language: "zh".into(),
             prefix: request.prefix.clone(),

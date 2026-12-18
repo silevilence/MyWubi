@@ -55,6 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let prefix = ["北京", "明天去", "我想喝"][index % 3];
         let (event, result) = if manifest.capabilities.proposes_words {
             let request = ProposalRequest {
+                min_confidence: 0,
                 key,
                 language: "zh".into(),
                 prefix: prefix.into(),

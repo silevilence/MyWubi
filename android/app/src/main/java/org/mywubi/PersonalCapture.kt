@@ -84,11 +84,15 @@ class PersonalCapture {
         lastDisplay="";context=JSONObject()
         send(JSONObject().put("op","NonLearningCommit").put("outcome",if(outcome=="Applied")"CommandAccepted" else "Unknown"))
     }
-    fun display(state: JSONObject, window: JSONObject, personalVersion: String? = null) {
+    fun display(state: JSONObject, window: JSONObject, personalVersion: String? = null, predictionSource: String? = null) {
         if (!enabled) return
         val list = window.optJSONArray("candidates") ?: return
         val source = if(state.optJSONObject("view")?.optBoolean("prediction") == true) {
-            if(settings.optBoolean("predict")) "PersonalPrediction" else if(modelId!=null) "ModelPrediction" else "DictionaryPrediction"
+            when (predictionSource) {
+                "Personal" -> "PersonalPrediction"
+                "Model" -> "ModelPrediction"
+                else -> "DictionaryPrediction"
+            }
         } else "Code"
         val candidates = JSONArray()
         for(i in 0 until list.length()) {
@@ -98,7 +102,11 @@ class PersonalCapture {
             candidates.put(JSONObject().put("id",item.get("id").toString()).put("text",item.getString("text")).put("source",source))
         }
         val display = JSONObject().put("request",window.optJSONObject("query_revision")?.toString() ?: "unknown")
-            .put("model",(if(source=="PersonalPrediction")personalVersion else modelId) ?: JSONObject.NULL).put("policy","v1").put("candidates",candidates)
+            .put("model",(when (source) {
+                "PersonalPrediction" -> personalVersion
+                "ModelPrediction" -> modelId
+                else -> null
+            }) ?: JSONObject.NULL).put("policy","v1").put("candidates",candidates)
         if(display.toString() == lastDisplay) return
         lastDisplay = display.toString()
         send(JSONObject().put("op","Display").put("mode",state.optJSONObject("view")?.optString("mode") ?: "android").put("display",display))

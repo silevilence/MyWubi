@@ -5,12 +5,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import org.json.JSONObject
 
 @Composable
 fun PersonalSettings(model:SettingsModel,config:JSONObject) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var encrypted by remember { mutableStateOf(false) }
     var replace by remember { mutableStateOf(false) }
@@ -18,7 +19,10 @@ fun PersonalSettings(model:SettingsModel,config:JSONObject) {
     var clearing by remember { mutableStateOf(false) }
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){ uri->uri?.let {model.exportPersonal(it,if(encrypted)password else null)} }
     val import=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->uri?.let {model.previewPersonal(it,password.takeIf{it.isNotEmpty()},replace)} }
-    TextButton(onClick={expanded=!expanded}){Text("个人用预测模型（实验性）")}
+    OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+        Text("个人学习与数据管理", Modifier.weight(1f))
+        Text(if (expanded) "收起" else "展开")
+    }
     if(!expanded)return
     val personal=config.optJSONObject("personal") ?: JSONObject()
     Text("数据收集、学习与预测均在本地。只记录宿主能可靠提供的输入与编辑信息，不收集密码及禁止个性化学习的字段。")
@@ -26,8 +30,8 @@ fun PersonalSettings(model:SettingsModel,config:JSONObject) {
     @Composable fun toggle(label:String,value:Boolean,update:(Boolean)->Unit){Row{Switch(value,update,enabled=!model.busy);Text(label)}}
     toggle("个人输入数据收集",personal.optBoolean("collect")){change("collect",it)}
     toggle("后台学习",personal.optBoolean("learn")){change("learn",it)}
-    toggle("使用个人用预测模型",personal.optBoolean("predict")){change("predict",it)}
-    Text("三个开关独立，保存后生效。停止收集仍可使用已有模型；算法尚未通过真实个人数据的质量验收。")
+    Text("收集、学习和预测可以分别开关。停止收集后仍可使用已有模型。")
+    Text("初次学习至少需要 20 条有完整上下文的有效记录。请在充电时打开键盘并暂停输入，等待后台学习。")
     Text("记录容量 ${personal.optInt("max_mb",64)} MB")
     Slider(personal.optInt("max_mb",64).toFloat(),{change("max_mb",it.toInt())},valueRange=1f..128f,enabled=!model.busy)
     Text("保留 ${personal.optInt("retention_days",90)} 天")

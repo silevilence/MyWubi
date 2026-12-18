@@ -245,6 +245,8 @@ pub struct ProposalRequest {
     pub language: String,
     pub prefix: String,
     pub limit: usize,
+    #[serde(default)]
+    pub min_confidence: u8,
 }
 
 impl ProposalRequest {
@@ -258,7 +260,8 @@ impl ProposalRequest {
         {
             return Err(Unavailable::Capability);
         }
-        if self.limit == 0
+        if self.min_confidence > 100
+            || self.limit == 0
             || self.limit > caps.max_candidates.min(64)
             || self.prefix.chars().count() > caps.max_context_chars.min(256)
         {

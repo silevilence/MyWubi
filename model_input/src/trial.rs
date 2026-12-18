@@ -92,6 +92,7 @@ pub(crate) fn predict_sample(
         session
             .propose(
                 &ProposalRequest {
+                    min_confidence: 0,
                     key,
                     language: "zh".into(),
                     prefix,

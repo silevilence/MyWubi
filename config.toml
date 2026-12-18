@@ -69,6 +69,9 @@ enabled = false
 wait_ms = 200
 threads = 2
 max_candidates = 16
+# 显示上限 1～10，0 跟随普通候选数。最低置信度 0～100，0 不额外筛选。
+display_limit = 0
+min_confidence = 0
 idle_seconds = 60
 # on_demand：首次请求时加载；preload_keep：后台预热并保持，资源压力时可释放。
 loading = "on_demand"

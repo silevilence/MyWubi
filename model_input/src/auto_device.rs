@@ -19,6 +19,7 @@ fn measure(backend: &mut dyn ModelBackend, limit: usize) -> Result<Vec<Sample>, 
     let mut samples = Vec::new();
     for prefix in ["北京", "明天去", "我想喝", "北京", "明天去", "我想喝"] {
         let request = ProposalRequest {
+            min_confidence: 0,
             key: template.key,
             language: "zh".into(),
             prefix: prefix.into(),

@@ -17,9 +17,10 @@ class PredictionHostTest {
     @Test fun preloadedModelRecoversAfterImeHideAndMemoryTrim() = runHost(true, lifecycle=true)
     @Test fun confirmedWordsPredictAndNewCodesOrExternalEditsDiscardSuggestions() = runHost(false)
     @Test fun modelScoredPredictionsUseTheConfirmedHostCommitPath() = runHost(true)
-    @Test fun lowConfidenceModelPredictionsStayHiddenAndSpaceRemainsLiteral() = runHost(true,true)
+    @Test fun lowConfidenceModelFallsBackToDictionary() = runHost(true,true)
+    @Test fun missingPersonalAndGeneralModelsFallBackToSelectableDictionary() = runHost(false, missing = true)
     @Test fun automaticDeviceFallbackCommitsAndDiscardsStalePredictions() = runHost(true, deviceFallback=true)
-    private fun runHost(withModel:Boolean,rejectModel:Boolean=false,generated:Boolean=false,lifecycle:Boolean=false,deviceFallback:Boolean=false,coldDeadline:Boolean=false,verifyDevice:Boolean=false) {
+    private fun runHost(withModel:Boolean,rejectModel:Boolean=false,generated:Boolean=false,lifecycle:Boolean=false,deviceFallback:Boolean=false,coldDeadline:Boolean=false,verifyDevice:Boolean=false,missing:Boolean=false) {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val context=instrumentation.targetContext
         if (deviceFallback) org.junit.Assume.assumeTrue(context.packageName == "org.mywubi.npuaccept")
@@ -35,6 +36,10 @@ class PredictionHostTest {
         config.getJSONObject("dictionary").put("system_table",fixture.absolutePath).put("enable_user_dict",false)
         config.getJSONObject("basic").put("auto_commit_unique",false)
         config.put("prediction",JSONObject().put("enabled",true))
+        config.getJSONObject("personal").put("predict", missing || verifyDevice)
+        if (missing) config.getJSONObject("prediction")
+            .put("model", JSONObject().put("id","absent-test-model").put("version","v1"))
+            .put("wait_ms",1000).put("display_limit",1)
         var selection: JSONObject? = null
         var imported = false
         if(withModel) {
@@ -115,8 +120,9 @@ class PredictionHostTest {
         }
         try {
             save(config,loaded.getLong("version"))
-            device.executeShellCommand("ime enable ${context.packageName}/org.mywubi.MyWubiService")
-            device.executeShellCommand("ime set ${context.packageName}/org.mywubi.MyWubiService")
+            val ime = android.content.ComponentName(context, MyWubiService::class.java).flattenToShortString()
+            device.executeShellCommand("ime enable $ime")
+            device.executeShellCommand("ime set $ime")
             if(externalHost) {
                 device.executeShellCommand("am force-stop org.mywubi.acceptancehost")
                 device.executeShellCommand("am start -n org.mywubi.acceptancehost/.EditorActivity")
@@ -139,7 +145,9 @@ class PredictionHostTest {
                     android.os.SystemClock.sleep(25)
                 assertTrue(LastPredictionDevice.entry.toString(),
                     LastPredictionDevice.entry?.optString("outcome")?.contains("超过 200 毫秒") == true)
-                expectPrediction(false)
+                expectPrediction(true)
+                assertTrue(LastPredictionDevice.path.orEmpty().contains("词典 · 命中"))
+                candidate("市");expect("北京市")
                 return
             }
             if(generated) {
@@ -160,6 +168,7 @@ class PredictionHostTest {
                 }
                 expectPrediction(true)
                 if (verifyDevice) {
+                    assertTrue(LastPredictionDevice.path.orEmpty().contains("个人预测"))
                     val last = requireNotNull(LastPredictionDevice.entry)
                     assertEquals("CPU", last.getString("actual"))
                     assertEquals("已显示预测候选", last.getString("outcome"))
@@ -190,13 +199,36 @@ class PredictionHostTest {
                 return
             }
             key("b"); candidate("北"); expect("北")
-            if(rejectModel) {
-                android.os.SystemClock.sleep(1500)
-                expectPrediction(false)
-                val status=JSONObject(NativeBridge.inference("{\"op\":\"Status\"}".toByteArray()).toString(Charsets.UTF_8))
-                assertEquals("Ready",status.getString("value"))
-                key("空格");key("b");expect("北 b");candidate("北");expect("北 北")
-                android.os.SystemClock.sleep(1100);expectPrediction(false)
+            if (rejectModel || missing) {
+                expectPrediction(true)
+                val path = LastPredictionDevice.path.orEmpty()
+                assertTrue(path, path.endsWith("词典 · 命中"))
+                if (missing) {
+                    assertTrue(path, path.contains("个人预测") && path.contains("absent-test-model"))
+                    assertEquals(1, device.findObjects(By.descStartsWith("候选 ").pkg(context.packageName)).size)
+                }
+                if (rejectModel) assertTrue(path, path.contains("置信度不足"))
+                key("空格");expect("北京")
+                val editor = requireNotNull(findFresh(device, editorSelector, 5000))
+                assertTrue(editor.isFocused)
+                if (externalHost) {
+                    instrumentation.uiAutomation.clearCache()
+                    val focused = requireNotNull(instrumentation.uiAutomation.rootInActiveWindow
+                        ?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT))
+                    assertEquals("北京", focused.text.toString())
+                    assertEquals(2, focused.textSelectionStart)
+                    assertEquals(2, focused.textSelectionEnd)
+                    device.takeScreenshot(File(context.filesDir, "prediction-fallback.png"))
+                }
+                expectPrediction(true)
+                if (missing) {
+                    val next = requireNotNull(findFresh(device, By.descStartsWith("候选 ").pkg(context.packageName), 5000))
+                    val text = next.contentDescription.removePrefix("候选 ").substringBefore("，")
+                    next.click()
+                    expect("北京$text")
+                } else {
+                    candidate("天气");expect("北京天气")
+                }
                 return
             }
             // Cold loading can exceed the input budget. A later fresh commit can
@@ -259,6 +291,7 @@ class PredictionHostTest {
                 rotatedField.text="";rotatedField.click()
                 key("m");candidate("分钟");expect("分钟")
                 expectPrediction(false)
+                assertEquals("词典 · 未命中", LastPredictionDevice.path)
             }
         } finally {
             device.setOrientationNatural();device.unfreezeRotation()

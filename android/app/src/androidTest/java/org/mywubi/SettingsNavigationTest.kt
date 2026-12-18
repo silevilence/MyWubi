@@ -179,7 +179,7 @@ class SettingsNavigationTest {
             scrollToText("预测模型与资源（实验性）").click()
             val features = org.json.JSONObject(NativeBridge.inference("""{"op":"Features"}""".toByteArray()).toString(Charsets.UTF_8))
             val explanation = if (features.getJSONObject("value").getBoolean("llama"))
-                "GGUF 运行组件随应用提供，模型可从下方下载或导入。" else "当前版本仅支持词典预测"
+                "GGUF 运行组件随应用提供，模型可从下方下载或导入。" else "当前版本不含通用模型运行组件"
             scrollToText(explanation)
             assertTrue(device.hasObject(By.text(explanation)))
             assertTrue(device.hasObject(By.text("保存设置")))

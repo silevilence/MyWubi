@@ -207,7 +207,7 @@ impl RuntimeBuilder {
             && (config.prediction.enabled || config.personal.predict)
         {
             dict.prepare_prediction_in_background();
-        } else if config.prediction.enabled {
+        } else if config.prediction.enabled || config.personal.predict {
             dict.prediction_lexicon();
         }
         Ok((

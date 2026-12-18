@@ -53,6 +53,10 @@ pub struct PredictionConfig {
     pub wait_ms: u16,
     pub threads: u8,
     pub max_candidates: u8,
+    /// Zero follows the ordinary candidate count for older configurations.
+    pub display_limit: u8,
+    /// Optional per-source confidence floor, expressed in hundredths.
+    pub min_confidence: u8,
     pub idle_seconds: u16,
     pub loading: ModelLoading,
     pub device: ModelDevice,
@@ -84,6 +88,8 @@ impl Default for PredictionConfig {
             wait_ms: 200,
             threads: 2,
             max_candidates: 16,
+            display_limit: 0,
+            min_confidence: 0,
             idle_seconds: 60,
             loading: ModelLoading::OnDemand,
             device: ModelDevice::Cpu,
@@ -396,6 +402,13 @@ impl Config {
         }
     }
 
+    pub fn prediction_limit(&self) -> usize {
+        match self.prediction.display_limit {
+            0 => usize::from(self.basic.candidate_count),
+            limit => usize::from(limit),
+        }
+    }
+
     /// Validation depends on the operation, not the calling operating system.
     pub fn validate_for(&self, context: ValidationContext) -> Result<(), Error> {
         self.validate()?;
@@ -520,6 +533,8 @@ impl Config {
         if !(50..=1000).contains(&p.wait_ms)
             || !(1..=4).contains(&p.threads)
             || !(1..=64).contains(&p.max_candidates)
+            || p.display_limit > 10
+            || p.min_confidence > 100
             || !(10..=600).contains(&p.idle_seconds)
             || p.device_name.len() > 64
             || !p
@@ -683,6 +698,8 @@ mod prediction_config_tests {
             "wait_ms=0",
             "threads=255",
             "max_candidates=65",
+            "display_limit=11",
+            "min_confidence=101",
             "idle_seconds=0",
             "device='directml'",
             "device_name='../plugin'",

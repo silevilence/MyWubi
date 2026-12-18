@@ -213,10 +213,11 @@ impl InputSession {
                 if let (Some(predictor), Some(root)) =
                     (personal.as_ref(), core.personal_store_path())
                 {
-                    predictor.submit(
+                    predictor.submit_filtered(
                         root,
                         request.clone(),
                         core.personal_right().map(str::to_owned),
+                        core.config().prediction.min_confidence,
                     );
                     if let Some(result) = predictor.take(request.key) {
                         changed |= core.complete_model_prediction(request.key, result);

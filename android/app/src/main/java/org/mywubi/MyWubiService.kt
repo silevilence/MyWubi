@@ -73,6 +73,7 @@ class MyWubiService : InputMethodService() {
     private var boundMapping: String? = null
     private var skinAppearance: JSONObject? = null
     private var lastConfig: JSONObject? = null
+    private var checkDictionaryResult = false
     private var error: String? = null
     private var state = JSONObject()
     private var candidates = JSONObject()
@@ -188,6 +189,7 @@ class MyWubiService : InputMethodService() {
                             }
                             updates.edit().putString("applied", requested).putString("error", null).apply()
                             skin.exceptionOrNull()?.let { updates.edit().putString("error", "皮肤加载失败，保留原外观：${it.message}").apply() }
+                            LastPredictionDevice.activePath = predictionPath(nextConfig)
                             finishQuickReload()
                             tableLabel = label
                             pinyinMode = KeyMode.Off
@@ -275,6 +277,7 @@ class MyWubiService : InputMethodService() {
         val nextTrial = SkinTrials.forEditor(attribute, packageName)
         val restartingEditor = restarting && active && trial === nextTrial && attribute != null &&
             editorInfo?.packageName == attribute.packageName && editorInfo?.fieldId == attribute.fieldId &&
+            editorInfo?.privateImeOptions == attribute.privateImeOptions &&
             editorInfo?.inputType == attribute.inputType && editorInfo?.imeOptions == attribute.imeOptions
         if (restartingEditor) {
             // A host replacing the document may retain the cursor offset but hand
@@ -292,6 +295,9 @@ class MyWubiService : InputMethodService() {
         supportsPreedit = attribute?.inputType != android.text.InputType.TYPE_NULL &&
             !getSharedPreferences("android-ui", 0).getBoolean("local_preedit", false)
         inputPolicy = InputPolicy.from(attribute?.inputType ?: 0, attribute?.imeOptions ?: 0)
+        if (attribute?.packageName == packageName && attribute.privateImeOptions == PREDICTION_SAMPLE_FIELD) {
+            inputPolicy = inputPolicy.copy(allowsAssistance = false)
+        }
         hasSelection = attribute != null && attribute.initialSelStart >= 0 && attribute.initialSelStart != attribute.initialSelEnd
         projectedSelection = minOf(attribute?.initialSelStart ?: 0, attribute?.initialSelEnd ?: 0).coerceAtLeast(0)
         projectedSelectionEnd = maxOf(attribute?.initialSelStart ?: -1, attribute?.initialSelEnd ?: -1)
@@ -742,7 +748,10 @@ class MyWubiService : InputMethodService() {
             if (outcome != "Applied") { ownSelections.clear(); projectedPreedit = null }
             if (!current()) return false
             val ack = NativeBridge.objectCall("Ack", "session" to s.value, "token" to token, "outcome" to outcome, "owns_preedit" to editor.ownsPreedit)
-            if (outcome == "Applied" && operation?.has("CommitAndReplace") == true) observeFrequency(projectedSelection, projectedSelectionEnd)
+            if (outcome == "Applied" && operation?.has("CommitAndReplace") == true) {
+                observeFrequency(projectedSelection, projectedSelectionEnd)
+                checkDictionaryResult = inputPolicy.allowsAssistance && plan.optBoolean("learnable", true)
+            }
             if (outcome != "Applied") error = "编辑结果未确认，已停止本次输入；请检查正文后继续"
             plan = ack.optJSONObject("follow_up")
             if (outcome != "Applied" && plan == null) return false
@@ -871,7 +880,20 @@ class MyWubiService : InputMethodService() {
             fetchCandidates(it.value, if (full) FULL_CANDIDATE_WINDOW else COMPACT_CANDIDATE_WINDOW)
         }
         render()
-        personalCapture.display(state, candidates, predictionController.personalVersion)
+        val published = predictionController.published
+        // Dictionary-only commits finish synchronously and have no worker callback.
+        // Record misses too, so the last successful hit cannot mask an empty result.
+        if (checkDictionaryResult) {
+            checkDictionaryResult = false
+            val config = lastConfig
+            val general = config?.optJSONObject("prediction")
+            if (general?.optBoolean("enabled") == true && general.isNull("model") &&
+                config.optJSONObject("personal")?.optBoolean("predict") != true) {
+                LastPredictionDevice.path = if (state.optJSONObject("view")?.optBoolean("prediction") == true)
+                    "词典 · 命中" else dictionaryMiss(general)
+            }
+        }
+        personalCapture.display(state, candidates, published?.personalVersion, published?.source)
         session?.let { predictionController.update(it.value,active && viewVisible && inputPolicy.allowsAssistance) }
     }
     private fun invalidatePrediction() {

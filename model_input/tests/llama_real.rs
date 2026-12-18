@@ -24,6 +24,7 @@ fn real_generation_proposes_dictionary_external_words_and_stops_without_late_res
     let template: ScoreRequest =
         serde_json::from_str(include_str!("../evaluation/request.json")).unwrap();
     let mut request = ProposalRequest {
+        min_confidence: 0,
         key: template.key,
         language: "zh".into(),
         prefix: "明天去".into(),

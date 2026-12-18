@@ -603,3 +603,103 @@ fn prediction_commit_keeps_the_entire_confirmed_prefix() {
         }
     }
 }
+
+fn routed_session(general: bool, minimum: u8) -> Session {
+    let mut r = runtime(general, 1);
+    r.config.personal.predict = true;
+    r.config.prediction.model = Some(config::ModelSelection {
+        id: "fixture".into(),
+        version: "v1".into(),
+    });
+    r.config.prediction.display_limit = 2;
+    r.config.prediction.max_candidates = 1;
+    r.config.prediction.min_confidence = minimum;
+    let mut s = Session::new(&r, BehaviorProfile::TouchV1, HostContext::default());
+    s.observe_personal_right(Some(""));
+    apply(&mut s, Action::InsertLiteral("北京".into()));
+    s
+}
+
+#[test]
+fn routed_dictionary_fallback_is_selectable_once_and_independent_of_model_budget() {
+    let mut s = routed_session(true, 0);
+    let key = s.prediction_request().unwrap().key;
+    assert_eq!(
+        s.finish_routed_prediction(key, None, false),
+        Some(PredictionSource::Dictionary)
+    );
+    assert_eq!(s.finish_routed_prediction(key, None, false), None);
+    let window = s.candidate_window(0, 64);
+    assert_eq!(window.candidates.len(), 2);
+    let first = window.candidates[0].text.clone();
+    assert!(
+        matches!(apply(&mut s, Action::Space), EditSessionOp::CommitAndReplace {text, ..} if text == first)
+    );
+    assert_eq!(
+        s.prediction_request().unwrap().prefix,
+        format!("北京{first}")
+    );
+}
+
+#[test]
+fn routed_personal_fuses_dictionary_rank_then_caps_and_keeps_model_only_words() {
+    use core_engine::assistance::*;
+    let mut s = routed_session(true, 0);
+    let req = s.prediction_request().unwrap();
+    let supported = req.candidates[0].text.clone();
+    let proposal = PredictionResponse::Proposed(ProposalResponse {
+        protocol: 1,
+        key: req.key,
+        words: vec!["晴空".into(), supported.clone(), "晚霞".into()],
+    });
+    assert_eq!(
+        s.finish_routed_prediction(req.key, Some(proposal), true),
+        Some(PredictionSource::Personal)
+    );
+    let items = s.candidate_window(0, 64).candidates;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].text, supported);
+    assert_eq!(items[1].text, "晴空");
+}
+
+#[test]
+fn routed_timeout_cannot_publish_late_proposal_or_replace_new_input() {
+    use core_engine::assistance::*;
+    let mut s = routed_session(true, 0);
+    let req = s.prediction_request().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(215));
+    assert!(s.prediction_overdue());
+    let late = PredictionResponse::Proposed(ProposalResponse {
+        protocol: 1,
+        key: req.key,
+        words: vec!["晴空".into()],
+    });
+    assert_eq!(
+        s.finish_routed_prediction(req.key, Some(late), false),
+        Some(PredictionSource::Dictionary)
+    );
+    assert!(!s
+        .candidate_window(0, 64)
+        .candidates
+        .iter()
+        .any(|c| c.text == "晴空"));
+    let mut s = routed_session(true, 0);
+    let key = s.prediction_request().unwrap().key;
+    apply(&mut s, Action::InputCode('b'));
+    assert_eq!(s.finish_routed_prediction(key, None, false), None);
+    assert_eq!(s.snapshot().spelling, "b");
+}
+
+#[test]
+fn routed_fallback_respects_disabled_general_and_confidence_floor() {
+    for (general, minimum) in [(false, 0), (true, 100)] {
+        let mut s = routed_session(general, minimum);
+        let key = s.prediction_request().unwrap().key;
+        assert_eq!(
+            s.finish_routed_prediction(key, None, false),
+            Some(PredictionSource::Empty)
+        );
+        assert!(!s.has_prediction());
+        assert!(!s.would_handle(&Action::Space));
+    }
+}
