@@ -2409,6 +2409,44 @@ mod tests {
     }
 
     #[test]
+    fn rank_menu_keeps_first_place_when_learning_already_promoted_the_word() {
+        let dir = tempfile::tempdir_in(dirs::data_local_dir().unwrap()).unwrap();
+        let path = dir.path().join("config.toml");
+        let table = dir.path().join("main.dict");
+        std::fs::write(&table, "ab\t甲\t10\nab\t乙\t9\n").unwrap();
+        let mut config = Config::default();
+        config.dictionary.system_table = table.clone();
+        config.dictionary.user_table = "user.dict".into();
+        config.dictionary.enable_user_dict = true;
+        config.frequency.rank = true;
+        config.frequency.algorithm = core_engine::frequency::Algorithm::Bayesian;
+        let snapshot = RuntimeSnapshot::initial_from_config(path.clone(), config).unwrap();
+        snapshot.refresh_ranked_prefixes().unwrap();
+        let data = Arc::new(ArcSwap::from_pointee(CandidateData::default()));
+        let session = InputSession::from_snapshot(&snapshot, data.clone());
+        let mut editor = Editor::default();
+        type_text(&session, &mut editor, "ab");
+        let page = data.load_full();
+        assert_eq!(page.items[1].text, "乙");
+        assert!(session.open_rank_menu(page.selection_token.unwrap(), page.selection_ids[1], true));
+        let stats = core_engine::frequency::store_path(&path, &table).unwrap();
+        std::fs::create_dir_all(stats.parent().unwrap()).unwrap();
+        std::fs::write(stats, r#"{"id":"test","counts":{"ab":{"乙":1}}}"#).unwrap();
+        let token = data.load().selection_token.unwrap();
+        session.choose_candidate(token, crate::candidate_data::RANK_SLOT, |op| {
+            editor.apply(op)
+        });
+        assert!(data.load().rank_menu.is_none());
+        assert_eq!(data.load().items[0].text, "乙");
+        assert_eq!(editor.spelling, "ab");
+        assert!(session.handle(InputEvent::Esc, false, None, |op| editor.apply(op)));
+        type_text(&session, &mut editor, "ab");
+        assert_eq!(data.load().items[0].text, "乙");
+        assert!(session.handle(InputEvent::Space, false, None, |op| editor.apply(op)));
+        assert_eq!(editor.committed, "乙");
+    }
+
+    #[test]
     fn rank_menu_keeps_preedit_and_rejects_clicks_from_previous_pages() {
         let text = (1..=12)
             .map(|rank| format!("ab\t词{rank}\n"))

@@ -294,8 +294,12 @@ pub fn merge_dictionary(
     }
     let user = UserDictionary::load(user_path)
         .map_err(|e| format!("加载用户词库失败 ({}): {e}", user_path.display()))?;
+    Ok(merge_loaded(system, &user))
+}
+
+pub(crate) fn merge_loaded(system: Arc<Dictionary>, user: &UserDictionary) -> Arc<Dictionary> {
     if user.entries().is_empty() {
-        return Ok(system);
+        return system;
     }
     let keys: HashSet<(&str, &str)> = user
         .entries()
@@ -317,10 +321,7 @@ pub fn merge_dictionary(
             .filter(|e| !keys.contains(&(e.code.as_str(), e.word.as_str())))
             .cloned(),
     );
-    user.order_ties(&mut entries);
-    system
-        .rebuild_with_entries(entries, Default::default())
-        .map_err(|e| format!("合并用户词库失败: {e}"))
+    system.with_user_entries(entries, user)
 }
 
 /// Reserve request order before background work. Failed newer requests also invalidate older work.

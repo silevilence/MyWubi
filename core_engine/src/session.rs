@@ -489,24 +489,58 @@ impl Session {
             Some(&self.resources.system_table_path),
         )
         .map_err(|e| e.to_string())?;
-        user.move_ranked(
-            &self.resources.dict,
-            &code,
-            &candidate.text,
-            rank,
-            &self.state_machine().frequency,
-        )
-        .map_err(|e| e.to_string())?;
-        let dict = runtime::load_dictionary(
-            &self.resources.system_table_path,
-            &self.resources.user_table_path,
-            &self.config,
-        )?;
+        // Another editor may have saved adjustments while this menu was open.
+        let current = &self.resources.dict;
+        let visible = if current.user_baseline == user.baseline {
+            Arc::clone(current)
+        } else {
+            let system =
+                Dictionary::load(&self.resources.system_table_path).map_err(|e| e.to_string())?;
+            runtime::merge_loaded(system, &user)
+        };
+        // The prefix index deliberately lags behind learning. Use one fresh set of
+        // counts for both the adjustment and its preview, bypassing the old index.
+        let cached = self.resources.cached_ranking();
+        let stats = if self.config.frequency.rank && self.context.allows_assistance {
+            let path = frequency::store_path(
+                &self.resources.config_path,
+                &self.resources.system_table_path,
+            )
+            .ok_or("词频目录不可用")?;
+            Some(frequency::statistics(&path).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let ranking = |user: &UserDictionary| {
+            stats
+                .as_ref()
+                .map_or_else(frequency::Ranking::default, |data| {
+                    frequency::Ranking::build(&self.config.frequency, data, Some(user))
+                })
+        };
+        let before = ranking(&user);
+        let weight = user
+            .move_ranked(&visible, &code, &candidate.text, rank, &before)
+            .map_err(|e| e.to_string())?;
+        let (dict, after) = match weight {
+            Some(weight) => (
+                visible.with_moved_word(&user, &code, &candidate.text, weight),
+                ranking(&user),
+            ),
+            None => {
+                // Learning already put the word there. No save will trigger a reload,
+                // so don't re-adopt a stale index on the next keystroke.
+                if let Some(old) =
+                    cached.filter(|old| stats.is_some() && !old.same_weights(&before))
+                {
+                    current.ranked.compare_and_swap(&Some(old), None);
+                }
+                (visible, before)
+            }
+        };
         Arc::make_mut(&mut self.resources).dict = dict.clone();
         self.prediction_dict = dict.clone();
-        if self.config.frequency.rank {
-            self.load_frequency();
-        }
+        self.engine.set_frequency(Arc::new(after));
         let transition = self.engine.refresh_ranked_dictionary(dict);
         self.view = plan(
             self.engine.state_machine(),

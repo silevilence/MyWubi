@@ -241,6 +241,8 @@ impl Default for LoadOptions {
 /// 不可变、可被多线程共享的码表。
 #[derive(Debug)]
 pub struct Dictionary {
+    /// Identifies the adjustments already included in these immutable weights.
+    pub(crate) user_baseline: Option<[u8; 32]>,
     pub(crate) ranked: arc_swap::ArcSwapOption<crate::frequency::Ranking>,
     pub(crate) rank_builder: parking_lot::Mutex<()>,
     pub(crate) reverse: OnceLock<crate::ReverseLookup>,
@@ -274,6 +276,7 @@ impl Dictionary {
     /// Empty startup fallback without filesystem access or a fallible parser.
     pub fn empty() -> Arc<Self> {
         Arc::new(Self {
+            user_baseline: None,
             ranked: Default::default(),
             rank_builder: Default::default(),
             reverse: OnceLock::new(),
@@ -356,12 +359,30 @@ impl Dictionary {
         opts: LoadOptions,
         table_config: TableConfig,
     ) -> Result<Arc<Self>, DictError> {
-        // 排序：先按编码字典序，再按 weight 倒序（保证同编码高频在前）。
+        Self::sort_entries(&mut entries);
+        Ok(Self::from_sorted_entries(
+            entries,
+            source,
+            opts,
+            table_config,
+            None,
+        ))
+    }
+
+    fn sort_entries(entries: &mut [Entry]) {
         entries.sort_by(|a, b| match a.code.cmp(&b.code) {
             Ordering::Equal => b.weight.cmp(&a.weight),
             other => other,
         });
+    }
 
+    fn from_sorted_entries(
+        entries: Vec<Entry>,
+        source: Option<PathBuf>,
+        opts: LoadOptions,
+        table_config: TableConfig,
+        user_baseline: Option<[u8; 32]>,
+    ) -> Arc<Self> {
         // 单独维护同编码 word 去重的稳定视图（保留 weight 最大者）。
         let trie = if table_config.table_type != TableType::Pinyin
             && entries.len() < opts.trie_threshold
@@ -371,7 +392,8 @@ impl Dictionary {
             None
         };
 
-        Ok(Arc::new(Self {
+        Arc::new(Self {
+            user_baseline,
             ranked: Default::default(),
             rank_builder: Default::default(),
             reverse: OnceLock::new(),
@@ -384,7 +406,59 @@ impl Dictionary {
             trie,
             source,
             table_config,
-        }))
+        })
+    }
+
+    pub(crate) fn with_user_entries(
+        &self,
+        mut entries: Vec<Entry>,
+        user: &crate::UserDictionary,
+    ) -> Arc<Self> {
+        user.order_ties(&mut entries);
+        Self::sort_entries(&mut entries);
+        Self::from_sorted_entries(
+            entries,
+            self.source.clone(),
+            LoadOptions::default(),
+            self.table_config.clone(),
+            user.baseline,
+        )
+    }
+
+    /// A manual move changes one weight and the tie order of one exact code.
+    /// Keep older sessions immutable and discard indices tied to their row IDs.
+    pub(crate) fn with_moved_word(
+        &self,
+        user: &crate::UserDictionary,
+        code: &str,
+        word: &str,
+        weight: i64,
+    ) -> Arc<Self> {
+        let start = self.entries.partition_point(|row| row.code.as_str() < code);
+        let end = self
+            .entries
+            .partition_point(|row| row.code.as_str() <= code);
+        let mut group = self.entries[start..end].to_vec();
+        // A user entry replaces all system duplicates of the same word.
+        group.retain(|row| row.word != word);
+        group.push(Entry {
+            code: code.into(),
+            word: word.into(),
+            weight,
+        });
+        user.order_ties(&mut group);
+        Self::sort_entries(&mut group);
+        let mut entries = Vec::with_capacity(self.len());
+        entries.extend_from_slice(&self.entries[..start]);
+        entries.extend(group);
+        entries.extend_from_slice(&self.entries[end..]);
+        Self::from_sorted_entries(
+            entries,
+            self.source.clone(),
+            LoadOptions::default(),
+            self.table_config.clone(),
+            user.baseline,
+        )
     }
 
     /// 使用当前码表配置重建条目视图。

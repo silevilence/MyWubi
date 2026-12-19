@@ -347,7 +347,7 @@ impl Ranking {
         }
     }
 
-    fn build(
+    pub(crate) fn build(
         config: &FrequencyConfig,
         data: &Statistics,
         user: Option<&crate::UserDictionary>,

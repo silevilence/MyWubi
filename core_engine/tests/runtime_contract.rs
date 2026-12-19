@@ -239,6 +239,83 @@ fn a_candidate_from_the_second_page_can_move_to_each_requested_rank() {
 }
 
 #[test]
+fn moving_to_first_uses_frequency_changes_since_the_query_started() {
+    use core_engine::{frequency::Algorithm, session::*};
+    for algorithm in [Algorithm::Bayesian, Algorithm::GapWeighted] {
+        let dir = tempfile::tempdir_in(dirs::data_local_dir().unwrap()).unwrap();
+        let path = dir.path().join("config.toml");
+        let table = dir.path().join("main.dict");
+        std::fs::write(&table, "a\t甲\t10\na\t乙\t8\n").unwrap();
+        let mut config = Config::default();
+        config.dictionary.system_table = table.clone();
+        config.dictionary.user_table = "user.dict".into();
+        config.dictionary.enable_user_dict = true;
+        config.frequency.rank = true;
+        config.frequency.algorithm = algorithm;
+        let build = || {
+            RuntimeBuilder::build(
+                path.clone(),
+                config.clone(),
+                BehaviorProfile::LegacyV1,
+                LoadPolicy::Reload,
+            )
+            .unwrap()
+        };
+        let snapshot = build();
+        snapshot.refresh_ranked_prefixes().unwrap();
+        let mut session =
+            Session::new(&snapshot, BehaviorProfile::LegacyV1, HostContext::default());
+        let input = session.prepare(Action::InputCode('a')).unwrap();
+        session.acknowledge(input.token, HostOutcome::Applied);
+        let before = session.candidate_window(0, 2);
+        assert_eq!(before.candidates[1].text, "乙");
+        let stats = frequency::store_path(&path, &table).unwrap();
+        std::fs::create_dir_all(stats.parent().unwrap()).unwrap();
+        std::fs::write(
+            stats,
+            r#"{"id":"test","scales":{},"counts":{"a":{"甲":1}}}"#,
+        )
+        .unwrap();
+        session
+            .move_candidate(before.query_revision, before.candidates[1].id, 1)
+            .unwrap();
+        assert_eq!(session.snapshot().items[0].text, "乙");
+        let mut reopened =
+            Session::new(&build(), BehaviorProfile::LegacyV1, HostContext::default());
+        let input = reopened.prepare(Action::InputCode('a')).unwrap();
+        reopened.acknowledge(input.token, HostOutcome::Applied);
+        assert_eq!(reopened.snapshot().items[0].text, "乙");
+    }
+}
+
+#[test]
+fn moving_again_after_another_session_uses_the_saved_adjustment() {
+    use core_engine::session::*;
+    let f = Files::new();
+    f.write("main.dict", "a\t甲\t10\na\t乙\t8\na\t丙\t5\n");
+    let snapshot = f.build(LoadPolicy::Reload).unwrap();
+    let open = |runtime: &RuntimeSnapshot| {
+        let mut s = Session::new(runtime, BehaviorProfile::TouchV1, HostContext::default());
+        let p = s.prepare(Action::InputCode('a')).unwrap();
+        s.acknowledge(p.token, HostOutcome::Applied);
+        s
+    };
+    let mut another = open(&snapshot);
+    let mut current = open(&snapshot);
+    for (session, rank) in [(&mut another, 1), (&mut current, 3)] {
+        let w = session.candidate_window(0, 3);
+        session
+            .move_candidate(w.query_revision, w.candidates[1].id, rank)
+            .unwrap();
+        assert_eq!(session.snapshot().items[rank - 1].text, "乙");
+    }
+    assert_eq!(
+        open(&f.build(LoadPolicy::Reload).unwrap()).snapshot().items[2].text,
+        "乙"
+    );
+}
+
+#[test]
 fn moving_by_query_keeps_preedit_and_invalidates_old_clicks() {
     use core_engine::session::*;
     let f = Files::new();

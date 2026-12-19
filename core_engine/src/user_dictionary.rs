@@ -33,7 +33,7 @@ pub struct UserDictionary {
     entries: Vec<Entry>,
     pub(crate) learned: BTreeMap<String, crate::frequency::Counts>,
     pub(crate) contributions: crate::frequency::Contributions,
-    baseline: Option<[u8; 32]>,
+    pub(crate) baseline: Option<[u8; 32]>,
     pub(crate) order: BTreeMap<String, Vec<String>>,
 }
 
@@ -109,6 +109,7 @@ impl UserDictionary {
         rank: usize,
     ) -> Result<(), UserDictionaryError> {
         self.move_ranked(visible, code, word, rank, &Default::default())
+            .map(|_| ())
     }
 
     pub(crate) fn move_ranked(
@@ -118,7 +119,7 @@ impl UserDictionary {
         word: &str,
         rank: usize,
         ranking: &crate::frequency::Ranking,
-    ) -> Result<(), UserDictionaryError> {
+    ) -> Result<Option<i64>, UserDictionaryError> {
         let invalid = |message: &str| UserDictionaryError::InvalidEntry(message.into());
         if !self.additive {
             return Err(invalid("请先按当前码表载入用户词典"));
@@ -138,7 +139,7 @@ impl UserDictionary {
             .position(|row| row.word == word)
             .ok_or_else(|| invalid("当前编码没有该候选"))?;
         if from == rank - 1 {
-            return Ok(());
+            return Ok(None);
         }
         let target = rows[rank - 1];
         let mut parts = self.contributions.clone();
@@ -188,7 +189,10 @@ impl UserDictionary {
             code.into(),
             rows.iter().map(|row| row.word.clone()).collect(),
         );
-        self.replace_all(entries, order, self.learned.clone(), parts)
+        let merged = i64::try_from(i128::from(source.weight) + delta)
+            .map_err(|_| invalid("调整后权重超出范围"))?;
+        self.replace_all(entries, order, self.learned.clone(), parts)?;
+        Ok(Some(merged))
     }
 
     /// Stable input to the dictionary's weight sort, used only to break ties.
