@@ -69,28 +69,53 @@ pub(crate) use core_engine::runtime::RuntimeSnapshot;
 #[cfg(test)]
 use core_engine::{runtime::load_dictionary, UserDictionary};
 
-pub(crate) fn load_runtime_snapshot() -> Result<RuntimeSnapshot, String> {
-    load_with_policy(core_engine::runtime::LoadPolicy::Startup)
-}
-
-fn load_with_policy(policy: core_engine::runtime::LoadPolicy) -> Result<RuntimeSnapshot, String> {
-    load_with_system(policy).map(|(snapshot, _)| snapshot)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputHost {
+    DesktopService,
+    Restricted,
+    Standalone,
 }
 
 fn load_with_system(
     policy: core_engine::runtime::LoadPolicy,
+    host: InputHost,
 ) -> Result<(RuntimeSnapshot, Arc<Dictionary>), String> {
     let exe_dir = dll_directory()
         .map(PathBuf::from)
         .ok_or_else(|| "无法定位 DLL 目录".to_string())?;
     let app = tip_manager::runtime_package::application_directory(&exe_dir);
-    let path = if policy == core_engine::runtime::LoadPolicy::StartupMain {
+    let path = if host == InputHost::Restricted {
+        // The desktop owns provisioning. A package token must never try to
+        // create a second configuration when the real one is not yet readable.
+        config_path::frontend_path(&app)?
+    } else if policy == core_engine::runtime::LoadPolicy::StartupMain {
         config_path::resolve_main(&app)?
     } else {
         config_path::resolve(&app)?
     };
     let config =
         Config::load(&path).map_err(|e| format!("加载配置失败 ({}): {e}", path.display()))?;
+    build_input(path, config, policy, host)
+}
+
+fn build_input(
+    path: PathBuf,
+    mut config: Config,
+    policy: core_engine::runtime::LoadPolicy,
+    host: InputHost,
+) -> Result<(RuntimeSnapshot, Arc<Dictionary>), String> {
+    // SearchHost reads its own tables. During an atomic replacement the new
+    // user file can be private until the desktop watcher restores read access.
+    if host == InputHost::Restricted && config.dictionary.enable_user_dict {
+        let user =
+            core_engine::config_path::resolve_resource_path(&path, &config.dictionary.user_table);
+        if std::fs::File::open(&user)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            log::warn!("搜索宿主暂时无法读取用户词库，继续使用系统码表");
+            config.dictionary.enable_user_dict = false;
+        }
+    }
     let (snapshot, system) = core_engine::runtime::RuntimeBuilder::build_with_system(
         path,
         config,
@@ -98,14 +123,18 @@ fn load_with_system(
         policy,
     )
     .map_err(|err| err.message)?;
+    if host == InputHost::DesktopService {
+        config_path::prepare_search_access(&snapshot);
+    }
     if policy != core_engine::runtime::LoadPolicy::StartupMain {
-        snapshot.refresh_ranked_prefixes()?;
+        if let Err(error) = snapshot.refresh_ranked_prefixes() {
+            if host != InputHost::Restricted {
+                return Err(error);
+            }
+            log::warn!("搜索宿主无法读取词频，保留基础输入: {error}");
+        }
     }
     Ok((snapshot, system))
-}
-
-fn load_initial_runtime_snapshot(policy: core_engine::runtime::LoadPolicy) -> RuntimeSnapshot {
-    load_with_policy(policy).unwrap_or_else(fallback_runtime_snapshot)
 }
 
 fn fallback_runtime_snapshot(err: String) -> RuntimeSnapshot {
@@ -114,7 +143,7 @@ fn fallback_runtime_snapshot(err: String) -> RuntimeSnapshot {
     let resolved_path = exe_dir
         .as_ref()
         .and_then(|exe_dir| {
-            config_path::resolve(&tip_manager::runtime_package::application_directory(
+            config_path::frontend_path(&tip_manager::runtime_package::application_directory(
                 exe_dir,
             ))
             .ok()
@@ -154,10 +183,15 @@ pub extern "C" fn im_engine_init() -> i32 {
     });
 
     ENGINE.get_or_init(|| {
-        let snapshot = load_initial_runtime_snapshot(core_engine::runtime::LoadPolicy::Startup);
+        let snapshot = load_with_system(
+            core_engine::runtime::LoadPolicy::Startup,
+            InputHost::Standalone,
+        )
+        .map(|(snapshot, _)| snapshot)
+        .unwrap_or_else(fallback_runtime_snapshot);
         skin_runtime::start(snapshot.config_path.clone(), &snapshot.config);
         let runtime = Arc::new(ArcSwap::from_pointee(snapshot));
-        reload::spawn(runtime.clone());
+        reload::spawn(runtime.clone(), InputHost::Standalone);
         runtime
     });
     0
@@ -383,6 +417,39 @@ mod runtime_tests {
     use core_engine::Entry;
 
     use super::*;
+
+    #[test]
+    fn search_keeps_system_words_when_user_dictionary_access_is_denied() {
+        use core_engine::runtime::LoadPolicy;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        config.dictionary.system_table = "main.dict".into();
+        config.dictionary.enable_user_dict = true;
+        config.dictionary.user_table = "user.dict".into();
+        std::fs::write(dir.path().join("main.dict"), "ab\t系统词\t1\n").unwrap();
+        // On Windows opening a directory as a data file yields ERROR_ACCESS_DENIED.
+        let user = dir.path().join("user.dict");
+        std::fs::create_dir(&user).unwrap();
+        assert_eq!(
+            std::fs::File::open(&user).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(build_input(
+            path.clone(),
+            config.clone(),
+            LoadPolicy::StartupMain,
+            InputHost::DesktopService
+        )
+        .is_err());
+        for policy in [LoadPolicy::StartupMain, LoadPolicy::Startup] {
+            let (snapshot, _) =
+                build_input(path.clone(), config.clone(), policy, InputHost::Restricted).unwrap();
+            assert_eq!(snapshot.dict.exact("ab")[0].word, "系统词");
+            assert!(!snapshot.config.dictionary.enable_user_dict);
+            assert_eq!(snapshot.user_table_path, user);
+        }
+    }
 
     #[test]
     fn user_dictionary_is_merged_without_duplicate_candidates() {

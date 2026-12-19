@@ -449,7 +449,8 @@ impl Adapter {
             let result = thread::Builder::new()
                 .name("MyWubi restricted input".into())
                 .spawn(move || {
-                    let runtime = RUNTIME.get_or_init(super::server::start_runtime);
+                    let runtime = RUNTIME
+                        .get_or_init(|| super::server::start_runtime(crate::InputHost::Restricted));
                     let session = InputSession::from_snapshot(&runtime.load(), view);
                     let _ = target.set((session, runtime.clone()));
                 });

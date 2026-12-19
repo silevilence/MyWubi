@@ -47,8 +47,10 @@ pub fn debug_profile(generation: &Path) -> Option<PathBuf> {
         .ok()?;
         let path = PathBuf::from(std::ffi::OsString::from_wide(local.as_wide()));
         CoTaskMemFree(Some(local.0.cast()));
-        let profile = path.join("MyWubi/test-builds").join(name);
-        profile.join("config.toml").is_file().then_some(profile)
+        // The protected marker selects the profile. SearchHost may start before
+        // the desktop grants file access, so probing config.toml here can select
+        // an unrelated roaming dictionary for the lifetime of that process.
+        Some(path.join("MyWubi/test-builds").join(name))
     }
 }
 pub fn machine_root() -> io::Result<PathBuf> {
@@ -268,6 +270,21 @@ pub fn application_directory(engine: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn debug_profile_does_not_switch_to_roaming_before_config_is_readable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(DEBUG_DIRECTORY);
+        let generation = root.join("versions/1.0.1");
+        let name = format!("pending-profile-{}", std::process::id());
+        fs::create_dir_all(root.join("entry")).unwrap();
+        fs::write(root.join("entry/profile-name"), &name).unwrap();
+        let profile = debug_profile(&generation).unwrap();
+        assert!(profile.ends_with(Path::new("MyWubi/test-builds").join(name)));
+        fs::write(root.join("entry/profile-name"), "../invalid").unwrap();
+        assert!(debug_profile(&generation).is_none());
+    }
+
     fn request(signer: &Ed25519KeyPair, version: &str, data: &[u8]) -> Vec<u8> {
         let assets = FILES.map(|name| serde_json::json!({"name":name,"bytes":data.len(),"sha256":format!("{:x}",Sha256::digest(data))}));
         let header =

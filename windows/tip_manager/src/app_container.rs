@@ -7,6 +7,18 @@ pub fn grant_read(path: &Path) -> Result<(), String> {
     grant_access(path, path.is_dir())
 }
 
+/// Watch the containing directory even before the first user dictionary save.
+/// A replacement file needs its own read grant, never an inheritable directory ACL.
+pub fn prepare_data_file(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+        grant_read(parent)?;
+    }
+    if path.is_file() {
+        grant_read(path)?;
+    }
+    Ok(())
+}
+
 fn grant_access(path: &Path, executable: bool) -> Result<(), String> {
     #[cfg(windows)]
     return windows_acl::grant_access(path, executable)
@@ -185,6 +197,38 @@ mod windows_acl {
             let new_file = dir.path().join("new-private.txt");
             std::fs::write(&new_file, b"private").unwrap();
             assert_eq!(rights(&new_file, sids[0]), private_before[0]);
+        }
+
+        #[test]
+        fn newly_created_and_replaced_user_dictionary_remain_read_only_for_search() {
+            let dir = tempfile::tempdir().unwrap();
+            let user = dir.path().join("user.dict");
+            let private = dir.path().join("frequency.json");
+            let sids = [w!("S-1-15-2-1"), w!("S-1-15-2-2")];
+            std::fs::write(&private, b"private").unwrap();
+            let original = sids.map(|sid| rights(&private, sid));
+            super::super::prepare_data_file(&user).unwrap();
+            assert!(!user.exists());
+            for contents in ["first", "reordered"] {
+                let temp = dir.path().join("user.tmp");
+                std::fs::write(&temp, contents).unwrap();
+                std::fs::rename(&temp, &user).unwrap();
+                for sid in sids {
+                    assert_eq!(rights(&user, sid) & 1, 0);
+                }
+                super::super::prepare_data_file(&user).unwrap();
+                for (i, sid) in sids.into_iter().enumerate() {
+                    assert_eq!(
+                        rights(&user, sid) & FILE_GENERIC_READ.0,
+                        FILE_GENERIC_READ.0
+                    );
+                    assert_eq!(
+                        rights(&user, sid) & (FILE_GENERIC_WRITE.0 & !FILE_GENERIC_READ.0),
+                        0
+                    );
+                    assert_eq!(rights(&private, sid), original[i]);
+                }
+            }
         }
 
         #[test]

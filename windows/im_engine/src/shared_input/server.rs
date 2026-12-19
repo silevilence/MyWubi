@@ -122,17 +122,17 @@ impl Peer {
     }
 }
 
-pub(super) fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
+pub(super) fn start_runtime(host: crate::InputHost) -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
     use core_engine::runtime::LoadPolicy;
     let started = Instant::now();
-    let (main, system) = match crate::load_with_system(LoadPolicy::StartupMain) {
+    let (main, system) = match crate::load_with_system(LoadPolicy::StartupMain, host) {
         Ok((main, system)) => (main, Some(system)),
         Err(err) => (crate::fallback_runtime_snapshot(err), None),
     };
     let runtime = Arc::new(ArcSwap::from_pointee(main));
     log::info!("[input service] main ready after {:?}", started.elapsed());
     let initial = runtime.load_full();
-    crate::reload::spawn(runtime.clone());
+    crate::reload::spawn(runtime.clone(), host);
     let weak_runtime = Arc::downgrade(&runtime);
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(30));
@@ -152,7 +152,9 @@ pub(super) fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
             if let Err(error) = initial.refresh_ranked_prefixes() {
                 log::warn!("初次构建词频索引失败：{error}");
             }
-            if let Some(dir) = crate::dll_directory() {
+            if let Some(dir) =
+                crate::dll_directory().filter(|_| host == crate::InputHost::DesktopService)
+            {
                 let app =
                     tip_manager::runtime_package::application_directory(std::path::Path::new(&dir));
                 if initial.config_path != app.join("config.toml") {
@@ -197,6 +199,7 @@ fn reload_runtime(
             core_engine::runtime::LoadPolicy::Reload,
         )
         .map_err(|error| error.message)?;
+        crate::config_path::prepare_search_access(&new);
         new.refresh_ranked_prefixes()?;
         // A settings save during the build takes priority. Read the new files before retrying.
         let mut generation = restarts.lock();
@@ -217,7 +220,7 @@ fn reload_runtime(
 pub fn serve() -> io::Result<()> {
     let endpoint = Endpoint::new(&std::env::current_exe()?)?;
     let mut listener = endpoint.listen(true)?;
-    let runtime = start_runtime();
+    let runtime = start_runtime(crate::InputHost::DesktopService);
     log::info!(
         "[input service] ready pid={} revision={}",
         std::process::id(),
