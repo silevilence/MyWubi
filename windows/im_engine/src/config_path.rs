@@ -1,4 +1,4 @@
-//! TSF 宿主中的配置路径：包进程也必须读取桌面设置程序的同一份配置。
+//! Desktop runtime configuration and appearance paths.
 
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -9,27 +9,7 @@ use windows::Win32::UI::Shell::{
     KF_FLAG_NO_PACKAGE_REDIRECTION,
 };
 
-/// Only the normal desktop service prepares data for the separate SearchHost
-/// runtime. Do not expose learning history, logs, backups or unrelated tables.
-pub(crate) fn prepare_search_access(snapshot: &crate::RuntimeSnapshot) {
-    let user = snapshot
-        .config
-        .dictionary
-        .enable_user_dict
-        .then_some(&snapshot.user_table_path);
-    for path in [&snapshot.config_path, &snapshot.system_table_path]
-        .into_iter()
-        .chain(user)
-    {
-        if let Err(error) = tip_manager::app_container::prepare_data_file(path) {
-            log::warn!("{error}");
-        }
-    }
-}
-
 fn roaming_app_data() -> Result<PathBuf, String> {
-    // SearchApp 等 AppContainer 无权枚举 Roaming 根目录；默认验证会失败。
-    // 不重定向到包私有目录，实际文件读取仍由 Windows ACL 检查。
     unsafe {
         let path = SHGetKnownFolderPath(
             &FOLDERID_RoamingAppData,

@@ -3,8 +3,11 @@ use arc_swap::ArcSwap;
 use model_ipc::session_pipe::Endpoint;
 use std::{sync::Arc, thread};
 
+static PIPE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn nested_preflight_and_failed_edit_round_trip_on_one_connection() {
+    let _guard = PIPE.lock().unwrap();
     let endpoint = Endpoint::new(&std::env::current_exe().unwrap()).unwrap();
     let listener = endpoint.listen(true).unwrap();
     let channel = endpoint.connect().unwrap();
@@ -83,4 +86,96 @@ fn nested_preflight_and_failed_edit_round_trip_on_one_connection() {
     assert!(server.join().unwrap().is_err());
     client::check_connection_failure(&endpoint, false);
     client::check_connection_failure(&endpoint, true);
+}
+
+#[test]
+fn restricted_session_uses_shared_candidates_without_exposing_desktop_data() {
+    let _guard = PIPE.lock().unwrap();
+    let endpoint = Endpoint::new(&std::env::current_exe().unwrap()).unwrap();
+    let listener = endpoint.listen(true).unwrap();
+    let channel = endpoint.connect().unwrap();
+    let peer = listener.accept(&endpoint).unwrap();
+    let mut config = Config::default();
+    config.personal.predict = true;
+    config.frequency.record = true;
+    config.frequency.rank = true;
+    config.dictionary.system_table = "private-location.dict".into();
+    config.basic.auto_commit_unique = false;
+    let runtime = crate::RuntimeSnapshot {
+        dict: core_engine::Dictionary::from_text("ab\t甲\nab\t乙\n").unwrap(),
+        config,
+        revision: 1,
+        expressions: Default::default(),
+        temporary: Default::default(),
+        config_path: Default::default(),
+        system_table_path: Default::default(),
+        user_table_path: Default::default(),
+    };
+    let server = thread::spawn(move || {
+        server::Peer::serve_managed(
+            peer,
+            Arc::new(ArcSwap::from_pointee(runtime)),
+            &parking_lot::Mutex::new(0),
+            model_ipc::session_pipe::Access::AppContainer,
+        )
+    });
+    let timeout = Duration::from_secs(3);
+    let Response::Done {
+        config: Some(config),
+        ..
+    } = receive(&channel, timeout).unwrap()
+    else {
+        panic!()
+    };
+    assert!(!config.personal.predict && !config.frequency.record);
+    assert!(config.frequency.rank);
+    assert_ne!(
+        config.dictionary.system_table,
+        std::path::Path::new("private-location.dict")
+    );
+    send(
+        &channel,
+        &Request::Command(Command::WordAvailable("ab".into(), "甲".into())),
+        timeout,
+    )
+    .unwrap();
+    assert!(matches!(
+        receive(&channel, timeout).unwrap(),
+        Response::Done { handled: false, .. }
+    ));
+    for key in ['a', 'b'] {
+        send(
+            &channel,
+            &Request::Command(Command::Key(1, InputEvent::Char(key), None)),
+            timeout,
+        )
+        .unwrap();
+        assert!(matches!(
+            receive(&channel, timeout).unwrap(),
+            Response::Edit(..)
+        ));
+        send(&channel, &Request::Edited(Ok(None)), timeout).unwrap();
+        let Response::Done {
+            candidates: Some(view),
+            ..
+        } = receive(&channel, timeout).unwrap()
+        else {
+            panic!()
+        };
+        if key == 'b' {
+            assert_eq!(view.items[0].text, "甲");
+            for cmd in [
+                Command::Rank(view.selection_token.unwrap(), view.selection_ids[0]),
+                Command::Palette(0x75, true),
+            ] {
+                send(&channel, &Request::Command(cmd), timeout).unwrap();
+                assert!(matches!(
+                    receive(&channel, timeout).unwrap(),
+                    Response::Done { handled: false, .. }
+                ));
+            }
+        }
+    }
+    drop(channel);
+    assert!(server.join().unwrap().is_err());
 }

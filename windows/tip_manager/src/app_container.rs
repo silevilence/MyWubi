@@ -1,31 +1,13 @@
-//! Minimal AppContainer access for TSF code and its active data files.
+//! Non-inheriting AppContainer access for the TSF DLL and its directory.
 use std::path::Path;
 
-/// Grant read access to a data file, or read/traverse access to a directory.
-/// Existing permissions are preserved; no permissions inherit to children.
-pub fn grant_read(path: &Path) -> Result<(), String> {
-    grant_access(path, path.is_dir())
-}
-
-/// Watch the containing directory even before the first user dictionary save.
-/// A replacement file needs its own read grant, never an inheritable directory ACL.
-pub fn prepare_data_file(path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
-        grant_read(parent)?;
-    }
-    if path.is_file() {
-        grant_read(path)?;
-    }
-    Ok(())
-}
-
-fn grant_access(path: &Path, executable: bool) -> Result<(), String> {
+fn grant_access(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
-    return windows_acl::grant_access(path, executable)
+    return windows_acl::grant_access(path)
         .map_err(|error| format!("无法设置搜索输入权限 {}: {error}", path.display()));
     #[cfg(not(windows))]
     {
-        let _ = (path, executable);
+        let _ = path;
         Ok(())
     }
 }
@@ -39,8 +21,8 @@ pub fn prepare_tip(dll_path: &Path) -> Result<(), String> {
     let directory = dll_path
         .parent()
         .ok_or_else(|| "无法定位 DLL 目录".to_string())?;
-    grant_access(directory, true)?;
-    grant_access(dll_path, true)
+    grant_access(directory)?;
+    grant_access(dll_path)
 }
 
 #[cfg(windows)]
@@ -62,15 +44,9 @@ mod windows_acl {
         }
     }
 
-    pub(super) fn grant_access(path: &Path, executable: bool) -> Result<()> {
+    pub(super) fn grant_access(path: &Path) -> Result<()> {
         let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // DLL 必须可执行，目录必须可遍历；数据文件仅允许读取。
-        let access = FILE_GENERIC_READ.0
-            | if executable {
-                FILE_GENERIC_EXECUTE.0
-            } else {
-                0
-            };
+        let access = FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0;
         unsafe {
             let mut descriptor = PSECURITY_DESCRIPTOR::default();
             let mut old_acl = std::ptr::null_mut::<ACL>();
@@ -134,7 +110,6 @@ mod windows_acl {
 
     #[cfg(test)]
     mod tests {
-        use super::super::grant_read;
         use super::*;
         use windows::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
 
@@ -200,38 +175,6 @@ mod windows_acl {
         }
 
         #[test]
-        fn newly_created_and_replaced_user_dictionary_remain_read_only_for_search() {
-            let dir = tempfile::tempdir().unwrap();
-            let user = dir.path().join("user.dict");
-            let private = dir.path().join("frequency.json");
-            let sids = [w!("S-1-15-2-1"), w!("S-1-15-2-2")];
-            std::fs::write(&private, b"private").unwrap();
-            let original = sids.map(|sid| rights(&private, sid));
-            super::super::prepare_data_file(&user).unwrap();
-            assert!(!user.exists());
-            for contents in ["first", "reordered"] {
-                let temp = dir.path().join("user.tmp");
-                std::fs::write(&temp, contents).unwrap();
-                std::fs::rename(&temp, &user).unwrap();
-                for sid in sids {
-                    assert_eq!(rights(&user, sid) & 1, 0);
-                }
-                super::super::prepare_data_file(&user).unwrap();
-                for (i, sid) in sids.into_iter().enumerate() {
-                    assert_eq!(
-                        rights(&user, sid) & FILE_GENERIC_READ.0,
-                        FILE_GENERIC_READ.0
-                    );
-                    assert_eq!(
-                        rights(&user, sid) & (FILE_GENERIC_WRITE.0 & !FILE_GENERIC_READ.0),
-                        0
-                    );
-                    assert_eq!(rights(&private, sid), original[i]);
-                }
-            }
-        }
-
-        #[test]
         fn replaced_tip_dll_regains_execute_access() {
             let dir = tempfile::tempdir().unwrap();
             let dll = dir.path().join("im_engine.dll");
@@ -258,35 +201,6 @@ mod windows_acl {
             assert!(super::super::prepare_tip(dir.path()).is_err());
             assert!(super::super::prepare_tip(Path::new("relative.dll")).is_err());
             assert_eq!(rights(dir.path(), w!("S-1-15-2-1")), before);
-        }
-        #[test]
-        fn grants_read_without_inheritance_or_removing_existing_access() {
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("config.toml");
-            let sibling = dir.path().join("private.txt");
-            std::fs::write(&file, "configuration").unwrap();
-            std::fs::write(&sibling, "private").unwrap();
-            let original = rights(&file, w!("S-1-5-18")); // SYSTEM
-            let sibling_before = rights(&sibling, w!("S-1-15-2-1"));
-            grant_read(dir.path()).unwrap();
-            grant_read(&file).unwrap();
-            grant_read(&file).unwrap();
-            for sid in [w!("S-1-15-2-1"), w!("S-1-15-2-2")] {
-                let allowed = rights(&file, sid);
-                assert_eq!(allowed & FILE_GENERIC_READ.0, FILE_GENERIC_READ.0);
-                // WRITE_DATA / APPEND_DATA / WRITE_EA / WRITE_ATTRIBUTES
-                assert_eq!(allowed & (FILE_GENERIC_WRITE.0 & !FILE_GENERIC_READ.0), 0);
-            }
-            assert_eq!(rights(&file, w!("S-1-5-18")), original);
-            assert_eq!(rights(&sibling, w!("S-1-15-2-1")), sibling_before);
-            let replacement = dir.path().join("config.tmp");
-            std::fs::write(&replacement, "replacement").unwrap();
-            std::fs::rename(&replacement, &file).unwrap();
-            grant_read(&file).unwrap();
-            assert_eq!(
-                rights(&file, w!("S-1-15-2-1")) & FILE_GENERIC_READ.0,
-                FILE_GENERIC_READ.0
-            );
         }
     }
 }

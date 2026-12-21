@@ -5,11 +5,11 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::{InputHost, RuntimeSnapshot};
+use crate::RuntimeSnapshot;
 
-pub(crate) fn spawn(runtime: Arc<ArcSwap<RuntimeSnapshot>>, host: InputHost) {
+pub(crate) fn spawn(runtime: Arc<ArcSwap<RuntimeSnapshot>>) {
     std::thread::spawn(move || {
-        if let Err(err) = watch_loop(runtime, host) {
+        if let Err(err) = watch_loop(runtime) {
             log::error!("[reload] watcher 退出: {err}");
         }
     });
@@ -29,22 +29,7 @@ fn paths(runtime: &RuntimeSnapshot) -> Vec<PathBuf> {
     paths
 }
 
-fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>, host: InputHost) -> notify::Result<()> {
-    // SearchHost can start before the login helper. Until its first successful
-    // load even the directory being watched can be inaccessible or incorrect.
-    if host == InputHost::Restricted && runtime.load().dict.is_empty() {
-        let mut delay = std::time::Duration::from_millis(250);
-        while runtime.load().dict.is_empty() {
-            std::thread::sleep(delay);
-            if let Ok((snapshot, _)) =
-                crate::load_with_system(core_engine::runtime::LoadPolicy::Startup, host)
-            {
-                runtime.store(Arc::new(snapshot));
-                break;
-            }
-            delay = (delay * 2).min(std::time::Duration::from_secs(30));
-        }
-    }
+fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>) -> notify::Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher: RecommendedWatcher = notify::recommended_watcher(move |result| {
         let _ = tx.send(result);
@@ -89,9 +74,6 @@ fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>, host: InputHost) -> notify
                 }
             };
             if core_engine::skin::runtime::same_input_configuration(&previous.config, &config) {
-                if host == InputHost::DesktopService {
-                    crate::config_path::prepare_search_access(&previous);
-                }
                 runtime.rcu(|current| {
                     let mut updated = (**current).clone();
                     updated.config = config.clone();
@@ -100,7 +82,7 @@ fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>, host: InputHost) -> notify
                 continue;
             }
         }
-        match crate::load_with_system(core_engine::runtime::LoadPolicy::Startup, host) {
+        match crate::load_with_system(core_engine::runtime::LoadPolicy::Startup) {
             Ok((snapshot, _)) => {
                 targets = publish_reload(&runtime, snapshot);
             }

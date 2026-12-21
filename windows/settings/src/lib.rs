@@ -4,7 +4,6 @@
 
 mod android_skin_preview;
 pub mod app;
-mod app_container;
 pub mod color_picker;
 pub mod config_path;
 pub mod elevation;

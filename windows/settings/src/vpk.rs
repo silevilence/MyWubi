@@ -158,16 +158,6 @@ fn prepare_tip_access_for_hook() {
     if let Err(error) = prepare_tip_access() {
         log::error!("安装/更新后准备搜索输入权限失败: {error}");
     }
-    if let Ok((path, _, _)) = crate::config_path::resolve_config_path() {
-        match core_engine::Config::load(&path) {
-            Ok(config) => {
-                if let Err(error) = crate::app_container::prepare(&path, &config) {
-                    log::warn!("安装/更新后准备搜索数据权限失败: {error}");
-                }
-            }
-            Err(error) => log::warn!("安装/更新后读取搜索配置失败: {error}"),
-        }
-    }
 }
 
 /// 启动后台更新检查线程，返回 worker 句柄。

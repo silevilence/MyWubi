@@ -21,12 +21,15 @@ pub(super) enum Event {
     Reload(Sender<Result<(), String>>),
 }
 
-pub(super) fn start() -> Option<Receiver<Event>> {
+pub(super) fn desktop_owner() -> Option<bool> {
     let mut shell_pid = 0;
     unsafe {
         GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell_pid));
     }
-    let elevated = model_ipc::session_pipe::desktop_owner(shell_pid).ok()??;
+    model_ipc::session_pipe::desktop_owner(shell_pid).ok()?
+}
+
+pub(super) fn start(elevated: bool) -> Option<Receiver<Event>> {
     let helper = std::env::current_exe().ok()?;
     let dir = helper.parent()?.to_owned();
     let (tx, rx) = mpsc::channel();

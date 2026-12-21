@@ -181,9 +181,6 @@ impl SkinApp {
                 if self.editor.actions(ui, &self.path) {
                     if let Ok(config) = core_engine::Config::load(&self.path) {
                         self.config = config;
-                        if let Err(e) = crate::app_container::prepare(&self.path, &self.config) {
-                            self.error = Some(e);
-                        }
                     }
                 }
                 if !self.editor.message().is_empty() {

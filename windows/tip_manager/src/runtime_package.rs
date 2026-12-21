@@ -47,9 +47,7 @@ pub fn debug_profile(generation: &Path) -> Option<PathBuf> {
         .ok()?;
         let path = PathBuf::from(std::ffi::OsString::from_wide(local.as_wide()));
         CoTaskMemFree(Some(local.0.cast()));
-        // The protected marker selects the profile. SearchHost may start before
-        // the desktop grants file access, so probing config.toml here can select
-        // an unrelated roaming dictionary for the lifetime of that process.
+        // The protected profile marker is authoritative even before provisioning.
         Some(path.join("MyWubi/test-builds").join(name))
     }
 }

@@ -330,7 +330,6 @@ mod tests {
 
     #[test]
     fn desktop_and_narrow_frames_keep_the_same_invalid_rule_draft_and_selection() {
-        // Missing config deliberately skips AppContainer ACL preparation. No window is created.
         let path = std::env::temp_dir()
             .join(format!("si-headless-{}", std::process::id()))
             .join("missing.toml");

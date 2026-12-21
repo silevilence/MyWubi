@@ -2092,6 +2092,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         if config.prediction.enabled
             || (config.personal.collect || config.frequency.record)
             || config.personal.predict
+            || config.frequency.rank
             || config.expressions.emoji.needed()
             || config.expressions.kaomoji.needed()
         {

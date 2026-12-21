@@ -23,6 +23,8 @@ impl Drop for OwnedHandle {
 
 #[derive(Debug, Eq, PartialEq)]
 struct Identity {
+    user: String,
+    packaged: bool,
     logon: u64,
     integrity: u32,
     session: u32,
@@ -65,6 +67,8 @@ fn identity(process: HANDLE) -> io::Result<Identity> {
             .ok_or_else(invalid)?;
         let integrity = *GetSidSubAuthority(sid, u32::from(last));
         Ok(Identity {
+            user: token_user_sid(token.0)?,
+            packaged: packaged(token.0)?,
             logon: ((stats.AuthenticationId.HighPart as u64) << 32)
                 | u64::from(stats.AuthenticationId.LowPart),
             integrity,
@@ -77,7 +81,7 @@ fn identity(process: HANDLE) -> io::Result<Identity> {
 /// not start a second tray; a desktop running entirely elevated still needs its icon.
 pub fn desktop_owner(shell_pid: u32) -> io::Result<Option<bool>> {
     let user = identity(unsafe { GetCurrentProcess() })?;
-    if user.session == 0 || !(0x2000..0x4000).contains(&user.integrity) || is_app_container()? {
+    if user.session == 0 || !(0x2000..0x4000).contains(&user.integrity) || user.packaged {
         return Ok(None);
     }
     let elevated = user.integrity >= 0x3000;
@@ -89,16 +93,21 @@ pub fn desktop_owner(shell_pid: u32) -> io::Result<Option<bool>> {
     Ok((identity(shell.0)? == user).then_some(elevated))
 }
 
-/// AppContainer clients cannot join the desktop user's named-pipe trust domain.
+/// Only a desktop process may start the helper.
 pub fn is_app_container() -> io::Result<bool> {
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
         let token = OwnedHandle(token);
+        packaged(token.0)
+    }
+}
+fn packaged(token: HANDLE) -> io::Result<bool> {
+    unsafe {
         let mut value = 0u32;
         let mut used = 0;
         GetTokenInformation(
-            token.0,
+            token,
             TokenIsAppContainer,
             Some((&raw mut value).cast()),
             4,
@@ -108,7 +117,28 @@ pub fn is_app_container() -> io::Result<bool> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    Desktop,
+    AppContainer,
+}
+
+// SetNamedPipeHandleState needs WRITE_ATTRIBUTES. GENERIC_WRITE would
+// additionally allow creating pipe instances, which is a server operation.
+const CLIENT_RIGHTS: u32 =
+    FILE_READ_DATA.0 | FILE_WRITE_DATA.0 | FILE_WRITE_ATTRIBUTES.0 | SYNCHRONIZE.0;
+
+// The DLL directory is traversable. The adjacent EXE need not be readable.
+fn package_helper(path: &Path) -> io::Result<PathBuf> {
+    Ok(path
+        .parent()
+        .ok_or_else(invalid)?
+        .canonicalize()?
+        .join(path.file_name().ok_or_else(invalid)?))
+}
+
 pub struct Endpoint {
+    access: Access,
     name: String,
     owner: Identity,
     helper: PathBuf,
@@ -117,18 +147,27 @@ impl Endpoint {
     /// Includes the verified package directory so parallel portable installs and
     /// in-flight upgrades never attach to a different resource set.
     pub fn new(helper: &Path) -> io::Result<Self> {
+        Self::build(helper.canonicalize()?, Access::Desktop)
+    }
+    pub fn for_packages(helper: &Path) -> io::Result<Self> {
+        Self::build(package_helper(helper)?, Access::AppContainer)
+    }
+    fn build(helper: PathBuf, access: Access) -> io::Result<Self> {
         use sha2::{Digest, Sha256};
-        let helper = helper.canonicalize()?;
         let owner = identity(unsafe { GetCurrentProcess() })?;
         let hash = Sha256::digest(helper.to_string_lossy().to_lowercase().as_bytes());
+        let scope = match access {
+            Access::Desktop => format!("{:x}", owner.integrity),
+            Access::AppContainer => "packages".to_owned(),
+        };
         let name = format!(
-            r"\\.\pipe\MyWubi-Input-v1-{:x}-{:x}-{}-{:016x}",
+            r"\\.\pipe\MyWubi-Input-v1-{:x}-{scope}-{}-{:016x}",
             owner.logon,
-            owner.integrity,
             owner.session,
             u64::from_le_bytes(hash[..8].try_into().map_err(|_| invalid())?)
         );
         Ok(Self {
+            access,
             name,
             owner,
             helper,
@@ -137,7 +176,22 @@ impl Endpoint {
     fn check_peer(&self, pid: u32, server: bool) -> io::Result<()> {
         unsafe {
             let process = OwnedHandle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
-            if identity(process.0)? != self.owner {
+            let peer = identity(process.0)?;
+            let permitted = match self.access {
+                Access::Desktop => !peer.packaged && peer == self.owner,
+                Access::AppContainer => {
+                    peer.user == self.owner.user
+                        && peer.logon == self.owner.logon
+                        && peer.session == self.owner.session
+                        && peer.session != 0
+                        && if server {
+                            !peer.packaged && (0x2000..0x4000).contains(&peer.integrity)
+                        } else {
+                            peer.packaged && peer.integrity < 0x2000
+                        }
+                }
+            };
+            if !permitted {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             if server {
@@ -149,7 +203,12 @@ impl Endpoint {
                     PWSTR(buf.as_mut_ptr()),
                     &mut n,
                 )?;
-                let path = PathBuf::from(OsString::from_wide(&buf[..n as usize])).canonicalize()?;
+                let path = PathBuf::from(OsString::from_wide(&buf[..n as usize]));
+                let path = if self.access == Access::AppContainer {
+                    package_helper(&path)?
+                } else {
+                    path.canonicalize()?
+                };
                 if path != self.helper {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
@@ -159,8 +218,7 @@ impl Endpoint {
     }
     pub fn connect(&self) -> io::Result<Channel> {
         let file = OpenOptions::new()
-            .read(true)
-            .write(true)
+            .access_mode(CLIENT_RIGHTS)
             .custom_flags(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0)
             .open(&self.name)?;
         let handle = HANDLE(file.as_raw_handle());
@@ -174,7 +232,13 @@ impl Endpoint {
     }
     pub fn listen(&self, first: bool) -> io::Result<Listener> {
         unsafe {
-            let sddl = wide(&format!("D:P(A;;GA;;;{})", user_sid()?));
+            let mut descriptor = format!("D:P(A;;GA;;;{})", self.owner.user);
+            if self.access == Access::AppContainer {
+                descriptor.push_str(&format!(
+                    "(A;;0x{CLIENT_RIGHTS:x};;;AC)(A;;0x{CLIENT_RIGHTS:x};;;S-1-15-2-2)S:(ML;;NW;;;LW)"
+                ));
+            }
+            let sddl = wide(&descriptor);
             let mut sd = PSECURITY_DESCRIPTOR::default();
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 PCWSTR(sddl.as_ptr()),
@@ -225,13 +289,16 @@ impl Listener {
         }
     }
     pub fn accept(self, endpoint: &Endpoint) -> io::Result<Channel> {
+        self.accept_with_pid(endpoint).map(|(channel, _)| channel)
+    }
+    pub fn accept_with_pid(self, endpoint: &Endpoint) -> io::Result<(Channel, u32)> {
         let handle = HANDLE(self.0.as_raw_handle());
         let mut pid = 0;
         unsafe {
             GetNamedPipeClientProcessId(handle, &mut pid)?;
         }
         endpoint.check_peer(pid, false)?;
-        Ok(Channel(self.0))
+        Ok((Channel(self.0), pid))
     }
 }
 pub struct Channel(File);
@@ -312,5 +379,24 @@ impl Channel {
         let mut data = vec![0; len];
         self.transfer(&mut data, false, Instant::now() + Duration::from_secs(2))?;
         Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_endpoint_is_distinct_and_rejects_desktop_clients() {
+        let helper = std::env::current_exe().unwrap();
+        let desktop = Endpoint::new(&helper).unwrap();
+        let _desktop = desktop.listen(true).unwrap();
+        let packages = Endpoint::for_packages(&helper).unwrap();
+        let listener = packages.listen(true).unwrap();
+        let _client = packages.connect().unwrap();
+        assert!(listener.ready().unwrap());
+        assert!(
+            matches!(listener.accept(&packages), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
     }
 }

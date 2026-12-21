@@ -170,11 +170,16 @@ fn launch(helper: &std::path::Path) -> io::Result<()> {
 }
 
 fn connect(helper: PathBuf) -> io::Result<Connected> {
-    let endpoint = Endpoint::new(&helper)?;
+    let packaged = model_ipc::session_pipe::is_app_container()?;
+    let endpoint = if packaged {
+        Endpoint::for_packages(&helper)?
+    } else {
+        Endpoint::new(&helper)?
+    };
     let channel = match endpoint.connect() {
         Ok(pipe) => pipe,
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound) || e.raw_os_error() == Some(231) => {
-            if e.kind() == io::ErrorKind::NotFound {
+            if !packaged && e.kind() == io::ErrorKind::NotFound {
                 launch(&helper)?;
             }
             let until = Instant::now() + Duration::from_secs(15);
@@ -186,7 +191,7 @@ fn connect(helper: PathBuf) -> io::Result<Connected> {
                             && (e.kind() == io::ErrorKind::NotFound
                                 || e.raw_os_error() == Some(231)) =>
                     {
-                        thread::sleep(Duration::from_millis(20))
+                        thread::sleep(Duration::from_millis(if packaged { 100 } else { 20 }))
                     }
                     Err(e) => return Err(e),
                 }
@@ -350,7 +355,7 @@ impl Remote {
 }
 type Local = (InputSession, Arc<ArcSwap<crate::RuntimeSnapshot>>);
 enum Backend {
-    Local(Arc<std::sync::OnceLock<Local>>),
+    Local(Box<Local>),
     Remote(Box<Remote>),
 }
 
@@ -415,7 +420,7 @@ impl Adapter {
     pub fn local(runtime: Arc<ArcSwap<crate::RuntimeSnapshot>>, candidates: View) -> Self {
         let input = InputSession::from_snapshot(&runtime.load(), candidates.clone());
         Self {
-            backend: Backend::Local(Arc::new(std::sync::OnceLock::from((input, runtime)))),
+            backend: Backend::Local(Box::new((input, runtime))),
             gate: Default::default(),
             candidates,
             last_reload: Default::default(),
@@ -424,45 +429,24 @@ impl Adapter {
     pub fn shared(candidates: View, helper: PathBuf) -> Self {
         static SKIN: Once = Once::new();
         let directory = helper.parent().map(|p| p.to_owned());
-        SKIN.call_once(move || {
-            let _ = thread::Builder::new()
-                .name("MyWubi frontend appearance".into())
-                .spawn(move || {
-                    if let Some(dir) = directory {
-                        if let Ok(path) = crate::config_path::frontend_path(
-                            &tip_manager::runtime_package::application_directory(&dir),
-                        ) {
-                            let config = Config::load(&path).unwrap_or_default();
-                            crate::skin_runtime::start(path, &config);
+        if !model_ipc::session_pipe::is_app_container().unwrap_or(true) {
+            SKIN.call_once(move || {
+                let _ = thread::Builder::new()
+                    .name("MyWubi frontend appearance".into())
+                    .spawn(move || {
+                        if let Some(dir) = directory {
+                            if let Ok(path) = crate::config_path::frontend_path(
+                                &tip_manager::runtime_package::application_directory(&dir),
+                            ) {
+                                let config = Config::load(&path).unwrap_or_default();
+                                crate::skin_runtime::start(path, &config);
+                            }
                         }
-                    }
-                });
-        });
-        let backend = if model_ipc::session_pipe::is_app_container().unwrap_or(true) {
-            // SearchHost has a restricted package token. Keep its dictionary reads and
-            // session inside that token, and keep all loading off its activation thread.
-            static RUNTIME: std::sync::OnceLock<Arc<ArcSwap<crate::RuntimeSnapshot>>> =
-                std::sync::OnceLock::new();
-            let slot = Arc::new(std::sync::OnceLock::new());
-            let target = slot.clone();
-            let view = candidates.clone();
-            let result = thread::Builder::new()
-                .name("MyWubi restricted input".into())
-                .spawn(move || {
-                    let runtime = RUNTIME
-                        .get_or_init(|| super::server::start_runtime(crate::InputHost::Restricted));
-                    let session = InputSession::from_snapshot(&runtime.load(), view);
-                    let _ = target.set((session, runtime.clone()));
-                });
-            if let Err(error) = result {
-                log::warn!("[input service] restricted session: {error}");
-            }
-            Backend::Local(slot)
-        } else {
-            Backend::Remote(Box::new(Remote::new(candidates.clone(), helper)))
-        };
+                    });
+            });
+        }
         Self {
-            backend,
+            backend: Backend::Remote(Box::new(Remote::new(candidates.clone(), helper))),
             gate: Default::default(),
             candidates,
             last_reload: Default::default(),
@@ -474,9 +458,7 @@ impl Adapter {
         edit: impl FnMut(&EditSessionOp) -> Result<Option<ScreenPoint>, E>,
     ) -> bool {
         match &self.backend {
-            Backend::Local(slot) => slot
-                .get()
-                .is_some_and(|(input, runtime)| cmd.apply(input, &runtime.load(), edit)),
+            Backend::Local(session) => cmd.apply(&session.0, &session.1.load(), edit),
             Backend::Remote(remote) => remote.request(cmd, edit),
         }
     }
@@ -489,13 +471,7 @@ impl Adapter {
         remote: impl FnOnce(&State) -> T,
     ) -> T {
         match &self.backend {
-            Backend::Local(slot) => match slot.get() {
-                Some((input, _)) => local(input),
-                None => remote(&State {
-                    chinese: true,
-                    ..Default::default()
-                }),
-            },
+            Backend::Local(session) => local(&session.0),
             Backend::Remote(input) => {
                 input.poll();
                 remote(&input.state.lock())
@@ -504,10 +480,7 @@ impl Adapter {
     }
     pub fn config(&self) -> Config {
         match &self.backend {
-            Backend::Local(slot) => slot
-                .get()
-                .map(|(input, _)| input.config())
-                .unwrap_or_default(),
+            Backend::Local(session) => session.0.config(),
             Backend::Remote(r) => r.config.lock().clone(),
         }
     }

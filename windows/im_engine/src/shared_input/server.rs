@@ -1,11 +1,27 @@
 use super::*;
 use arc_swap::ArcSwap;
-use model_ipc::session_pipe::Endpoint;
+use model_ipc::session_pipe::{Access, Endpoint};
 use std::{cell::Cell, sync::Arc, thread};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+// Share the immutable tables but never attach a package caller to desktop
+// capture, learning, or prediction stores, even after a reload or tray restart.
+fn session_snapshot(
+    mut snapshot: Arc<crate::RuntimeSnapshot>,
+    access: Access,
+) -> Arc<crate::RuntimeSnapshot> {
+    if access == Access::AppContainer {
+        let config = &mut Arc::make_mut(&mut snapshot).config;
+        config.personal = Default::default();
+        config.frequency.record = false;
+        config.prediction = Default::default();
+    }
+    snapshot
+}
+
 pub(super) struct Peer {
+    access: Access,
     channel: Channel,
     snapshot: Arc<crate::RuntimeSnapshot>,
     input: InputSession,
@@ -13,11 +29,28 @@ pub(super) struct Peer {
     revision: Cell<Option<u64>>,
 }
 impl Peer {
+    fn frontend_config(&self) -> Config {
+        let config = self.input.config();
+        if self.access == Access::Desktop {
+            return config;
+        }
+        // The frontend only needs key bindings, appearance and input-scope flags.
+        let mut frontend = Config {
+            basic: config.basic,
+            hotkey: config.hotkey,
+            appearance: config.appearance,
+            ..Config::default()
+        };
+        frontend.frequency.rank = config.frequency.rank;
+        frontend.expressions.emoji.search = config.expressions.emoji.needed();
+        frontend.expressions.kaomoji.search = config.expressions.kaomoji.needed();
+        frontend
+    }
     fn reply(&self, handled: bool, previous: Option<&Arc<CandidateData>>) -> io::Result<()> {
         let candidates = self.candidates.load_full();
         let config_revision = self.input.revision();
         let config = (self.revision.replace(Some(config_revision)) != Some(config_revision))
-            .then(|| Box::new(self.input.config()));
+            .then(|| Box::new(self.frontend_config()));
         let view_changed = previous.is_none_or(|old| !Arc::ptr_eq(&candidates, old));
         send(
             &self.channel,
@@ -34,6 +67,29 @@ impl Peer {
         if depth >= 12 {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        const RANK_KEY: u16 = windows::Win32::UI::Input::KeyboardAndMouse::VK_F6.0;
+        // Also enforce this on reentrant commands received during a host edit.
+        if self.access == Access::AppContainer
+            && matches!(
+                cmd,
+                Command::WordAvailable(..) | Command::Rank(..) | Command::Palette(RANK_KEY, _)
+            )
+        {
+            return self.reply(false, Some(&self.candidates.load_full()));
+        }
+        let cmd = match cmd {
+            // Packaged editors report only the TSF scope, never surrounding text.
+            Command::Context(editor, prefix) if self.access == Access::AppContainer => {
+                Command::Context(
+                    editor,
+                    Prefix {
+                        allowed: prefix.allowed,
+                        ..Prefix::default()
+                    },
+                )
+            }
+            other => other,
+        };
         let before = self.candidates.load_full();
         let mut broken = false;
         let handled = cmd.apply(&self.input, &self.snapshot, |op| {
@@ -75,12 +131,18 @@ impl Peer {
         channel: Channel,
         runtime: Arc<ArcSwap<crate::RuntimeSnapshot>>,
     ) -> io::Result<()> {
-        Self::serve_managed(channel, runtime, &parking_lot::Mutex::new(0))
+        Self::serve_managed(
+            channel,
+            runtime,
+            &parking_lot::Mutex::new(0),
+            Access::Desktop,
+        )
     }
-    fn serve_managed(
+    pub(super) fn serve_managed(
         channel: Channel,
         runtime: Arc<ArcSwap<crate::RuntimeSnapshot>>,
         restarts: &parking_lot::Mutex<u64>,
+        access: Access,
     ) -> io::Result<()> {
         // Sample the restart epoch and resource pointer together. Never hold the
         // lock during a file read, document edit or nested frontend callback.
@@ -88,10 +150,12 @@ impl Peer {
             let generation = restarts.lock();
             (*generation, runtime.load_full())
         };
-        let (mut generation, snapshot) = current();
+        let (mut generation, mut source) = current();
+        let snapshot = session_snapshot(source.clone(), access);
         let candidates = Arc::new(ArcSwap::from_pointee(CandidateData::default()));
         let input = InputSession::from_snapshot(&snapshot, candidates.clone());
         let mut peer = Self {
+            access,
             channel,
             snapshot,
             input,
@@ -105,11 +169,13 @@ impl Peer {
                 return Err(io::ErrorKind::InvalidData.into());
             };
             let (next, snapshot) = current();
-            if next == generation {
-                peer.snapshot = snapshot;
-            } else if peer.input.ready_for_upgrade() {
+            let restart = next != generation && peer.input.ready_for_upgrade();
+            if (next == generation || restart) && !Arc::ptr_eq(&source, &snapshot) {
+                source = snapshot;
+                peer.snapshot = session_snapshot(source.clone(), access);
+            }
+            if restart {
                 let gate = peer.input.chinese();
-                peer.snapshot = snapshot;
                 peer.input = InputSession::from_snapshot(&peer.snapshot, peer.candidates.clone());
                 peer.input.set_chinese(gate, |_| Ok::<_, &str>(None));
                 peer.revision.set(None);
@@ -122,17 +188,17 @@ impl Peer {
     }
 }
 
-pub(super) fn start_runtime(host: crate::InputHost) -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
+fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
     use core_engine::runtime::LoadPolicy;
     let started = Instant::now();
-    let (main, system) = match crate::load_with_system(LoadPolicy::StartupMain, host) {
+    let (main, system) = match crate::load_with_system(LoadPolicy::StartupMain) {
         Ok((main, system)) => (main, Some(system)),
         Err(err) => (crate::fallback_runtime_snapshot(err), None),
     };
     let runtime = Arc::new(ArcSwap::from_pointee(main));
     log::info!("[input service] main ready after {:?}", started.elapsed());
     let initial = runtime.load_full();
-    crate::reload::spawn(runtime.clone(), host);
+    crate::reload::spawn(runtime.clone());
     let weak_runtime = Arc::downgrade(&runtime);
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(30));
@@ -152,9 +218,7 @@ pub(super) fn start_runtime(host: crate::InputHost) -> Arc<ArcSwap<crate::Runtim
             if let Err(error) = initial.refresh_ranked_prefixes() {
                 log::warn!("初次构建词频索引失败：{error}");
             }
-            if let Some(dir) =
-                crate::dll_directory().filter(|_| host == crate::InputHost::DesktopService)
-            {
+            if let Some(dir) = crate::dll_directory() {
                 let app =
                     tip_manager::runtime_package::application_directory(std::path::Path::new(&dir));
                 if initial.config_path != app.join("config.toml") {
@@ -199,7 +263,6 @@ fn reload_runtime(
             core_engine::runtime::LoadPolicy::Reload,
         )
         .map_err(|error| error.message)?;
-        crate::config_path::prepare_search_access(&new);
         new.refresh_ranked_prefixes()?;
         // A settings save during the build takes priority. Read the new files before retrying.
         let mut generation = restarts.lock();
@@ -218,16 +281,27 @@ fn reload_runtime(
 /// Resident desktop mode of the versioned settings executable. The listener wins the
 /// single-instance race before any dictionaries are read.
 pub fn serve() -> io::Result<()> {
-    let endpoint = Endpoint::new(&std::env::current_exe()?)?;
-    let mut listener = endpoint.listen(true)?;
-    let runtime = start_runtime(crate::InputHost::DesktopService);
+    let helper = std::env::current_exe()?;
+    let endpoint = Endpoint::new(&helper)?;
+    let listener = endpoint.listen(true)?;
+    let mut listeners = vec![(Access::Desktop, endpoint, listener)];
+    let owner = super::tray::desktop_owner();
+    if owner.is_some() {
+        let packages = Endpoint::for_packages(&helper)?;
+        match packages.listen(true) {
+            Ok(listener) => listeners.push((Access::AppContainer, packages, listener)),
+            Err(error) => log::warn!("[input service] package listener: {error}"),
+        }
+    }
+    let runtime = start_runtime();
     log::info!(
         "[input service] ready pid={} revision={}",
         std::process::id(),
         runtime.load().revision
     );
     let restarts = Arc::new(parking_lot::Mutex::new(0));
-    let tray = super::tray::start()
+    let tray = owner
+        .and_then(super::tray::start)
         .map(|commands| {
             let runtime = runtime.clone();
             let restarts = restarts.clone();
@@ -251,38 +325,46 @@ pub fn serve() -> io::Result<()> {
     let peers = Arc::new(());
     let mut last_active = Instant::now();
     loop {
-        match listener.ready() {
-            Ok(false) => {
-                if Arc::strong_count(&peers) > 1 {
-                    last_active = Instant::now();
-                }
-                if tray.as_ref().is_none_or(|worker| worker.is_finished())
-                    && last_active.elapsed() >= Duration::from_secs(60)
-                {
-                    return Ok(());
-                }
-                thread::sleep(Duration::from_millis(10));
+        for (access, endpoint, listener) in &mut listeners {
+            let ready = listener.ready();
+            if matches!(ready, Ok(false)) {
+                continue;
             }
-            ready => {
-                let next = endpoint.listen(false)?;
-                let incoming = std::mem::replace(&mut listener, next);
-                if ready.is_err() || Arc::strong_count(&peers) > 128 {
+            let incoming = std::mem::replace(listener, endpoint.listen(false)?);
+            if ready.is_err() || Arc::strong_count(&peers) > 128 {
+                continue;
+            }
+            let (channel, pid) = match incoming.accept_with_pid(endpoint) {
+                Ok(peer) => peer,
+                Err(error) => {
+                    log::debug!("[input service] rejected {access:?}: {error}");
                     continue;
                 }
-                let Ok(channel) = incoming.accept(&endpoint) else {
-                    continue;
-                };
-                let lease = peers.clone();
-                let restarts = restarts.clone();
-                let runtime = runtime.clone();
-                last_active = Instant::now();
-                thread::Builder::new()
-                    .name("MyWubi input session".into())
-                    .spawn(move || {
-                        let _lease = lease;
-                        let _ = Peer::serve_managed(channel, runtime, &restarts);
-                    })?;
-            }
+            };
+            let access = *access;
+            log::info!(
+                "[input service] engine={} client={pid} access={access:?}",
+                std::process::id()
+            );
+            let lease = peers.clone();
+            let restarts = restarts.clone();
+            let runtime = runtime.clone();
+            last_active = Instant::now();
+            thread::Builder::new()
+                .name("MyWubi input session".into())
+                .spawn(move || {
+                    let _lease = lease;
+                    let _ = Peer::serve_managed(channel, runtime, &restarts, access);
+                })?;
         }
+        if Arc::strong_count(&peers) > 1 {
+            last_active = Instant::now();
+        }
+        if tray.as_ref().is_none_or(|worker| worker.is_finished())
+            && last_active.elapsed() >= Duration::from_secs(60)
+        {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }

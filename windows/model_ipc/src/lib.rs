@@ -61,25 +61,28 @@ pub fn user_sid() -> io::Result<String> {
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-        let result = (|| {
-            let mut size = 0;
-            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
-            let mut data = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
-            GetTokenInformation(
-                token,
-                TokenUser,
-                Some(data.as_mut_ptr().cast()),
-                size,
-                &mut size,
-            )?;
-            let user = &*(data.as_ptr().cast::<TOKEN_USER>());
-            let mut sid = PWSTR::null();
-            ConvertSidToStringSidW(user.User.Sid, &mut sid)?;
-            let result = sid.to_string().map_err(io::Error::other);
-            LocalFree(Some(HLOCAL(sid.0.cast())));
-            result
-        })();
+        let result = token_user_sid(token);
         let _ = CloseHandle(token);
+        result
+    }
+}
+fn token_user_sid(token: HANDLE) -> io::Result<String> {
+    unsafe {
+        let mut size = 0;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
+        let mut data = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(data.as_mut_ptr().cast()),
+            size,
+            &mut size,
+        )?;
+        let user = &*(data.as_ptr().cast::<TOKEN_USER>());
+        let mut sid = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut sid)?;
+        let result = sid.to_string().map_err(io::Error::other);
+        LocalFree(Some(HLOCAL(sid.0.cast())));
         result
     }
 }
