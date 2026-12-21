@@ -3,16 +3,26 @@ use arc_swap::ArcSwap;
 use model_ipc::session_pipe::Endpoint;
 use std::{sync::Arc, thread};
 
-static PIPE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[test]
-fn nested_preflight_and_failed_edit_round_trip_on_one_connection() {
-    let _guard = PIPE.lock().unwrap();
+fn connection_pair() -> (
+    std::sync::MutexGuard<'static, ()>,
+    Endpoint,
+    Channel,
+    Channel,
+) {
+    // Both tests use the verified path of the test executable as the pipe key.
+    static PIPE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = PIPE.lock().unwrap();
     let endpoint = Endpoint::new(&std::env::current_exe().unwrap()).unwrap();
     let listener = endpoint.listen(true).unwrap();
     let channel = endpoint.connect().unwrap();
     assert!(listener.ready().unwrap());
     let peer = listener.accept(&endpoint).unwrap();
+    (guard, endpoint, channel, peer)
+}
+
+#[test]
+fn nested_preflight_and_failed_edit_round_trip_on_one_connection() {
+    let (_guard, endpoint, channel, peer) = connection_pair();
     let mut config = Config::default();
     config.basic.auto_commit_unique = false;
     let runtime = crate::RuntimeSnapshot {
@@ -90,11 +100,7 @@ fn nested_preflight_and_failed_edit_round_trip_on_one_connection() {
 
 #[test]
 fn restricted_session_uses_shared_candidates_without_exposing_desktop_data() {
-    let _guard = PIPE.lock().unwrap();
-    let endpoint = Endpoint::new(&std::env::current_exe().unwrap()).unwrap();
-    let listener = endpoint.listen(true).unwrap();
-    let channel = endpoint.connect().unwrap();
-    let peer = listener.accept(&endpoint).unwrap();
+    let (_guard, _, channel, peer) = connection_pair();
     let mut config = Config::default();
     config.personal.predict = true;
     config.frequency.record = true;

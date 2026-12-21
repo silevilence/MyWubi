@@ -125,16 +125,20 @@ pub enum Access {
 
 // SetNamedPipeHandleState needs WRITE_ATTRIBUTES. GENERIC_WRITE would
 // additionally allow creating pipe instances, which is a server operation.
-const CLIENT_RIGHTS: u32 =
-    FILE_READ_DATA.0 | FILE_WRITE_DATA.0 | FILE_WRITE_ATTRIBUTES.0 | SYNCHRONIZE.0;
+const CLIENT_RIGHTS: u32 = READ_CONTROL.0
+    | FILE_READ_DATA.0
+    | FILE_WRITE_DATA.0
+    | FILE_READ_ATTRIBUTES.0
+    | FILE_WRITE_ATTRIBUTES.0
+    | SYNCHRONIZE.0;
 
-// The DLL directory is traversable. The adjacent EXE need not be readable.
+// A packaged process can load the DLL but may not open its parent directory.
+// Both names come from the OS (mapped DLL or running process), already absolute.
 fn package_helper(path: &Path) -> io::Result<PathBuf> {
-    Ok(path
-        .parent()
-        .ok_or_else(invalid)?
-        .canonicalize()?
-        .join(path.file_name().ok_or_else(invalid)?))
+    if !path.is_absolute() {
+        return Err(invalid());
+    }
+    Ok(path.to_owned())
 }
 
 pub struct Endpoint {
@@ -216,24 +220,65 @@ impl Endpoint {
         }
         Ok(())
     }
+    // AppContainer cannot open desktop processes. Authenticate the kernel
+    // pipe owner and session before accepting any edit from this endpoint.
+    fn check_package_server(&self, handle: HANDLE) -> io::Result<()> {
+        unsafe {
+            let mut session = 0;
+            GetNamedPipeServerSessionId(handle, &mut session)?;
+            if session == 0 || session != self.owner.session {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let mut owner = PSID::default();
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            GetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(&mut owner),
+                None,
+                None,
+                None,
+                Some(&mut sd),
+            )
+            .ok()?;
+            let mut sid = PWSTR::null();
+            let result = ConvertSidToStringSidW(owner, &mut sid);
+            LocalFree(Some(HLOCAL(sd.0)));
+            result?;
+            let value = sid.to_string().map_err(io::Error::other);
+            LocalFree(Some(HLOCAL(sid.0.cast())));
+            if value? != self.owner.user {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+        }
+        Ok(())
+    }
     pub fn connect(&self) -> io::Result<Channel> {
         let file = OpenOptions::new()
             .access_mode(CLIENT_RIGHTS)
             .custom_flags(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0)
             .open(&self.name)?;
         let handle = HANDLE(file.as_raw_handle());
-        let mut pid = 0;
         unsafe {
-            GetNamedPipeServerProcessId(handle, &mut pid)?;
             SetNamedPipeHandleState(handle, Some(&PIPE_NOWAIT), None, None)?;
         }
-        self.check_peer(pid, true)?;
+        if self.owner.packaged && self.access == Access::AppContainer {
+            self.check_package_server(handle)?;
+        } else {
+            let mut pid = 0;
+            unsafe {
+                GetNamedPipeServerProcessId(handle, &mut pid)?;
+            }
+            self.check_peer(pid, true)?;
+        }
         Ok(Channel(file))
     }
     pub fn listen(&self, first: bool) -> io::Result<Listener> {
         unsafe {
             let mut descriptor = format!("D:P(A;;GA;;;{})", self.owner.user);
             if self.access == Access::AppContainer {
+                descriptor.insert_str(0, &format!("O:{}", self.owner.user));
                 descriptor.push_str(&format!(
                     "(A;;0x{CLIENT_RIGHTS:x};;;AC)(A;;0x{CLIENT_RIGHTS:x};;;S-1-15-2-2)S:(ML;;NW;;;LW)"
                 ));
@@ -289,16 +334,16 @@ impl Listener {
         }
     }
     pub fn accept(self, endpoint: &Endpoint) -> io::Result<Channel> {
-        self.accept_with_pid(endpoint).map(|(channel, _)| channel)
+        self.accept_client(endpoint).map(|(channel, _, _)| channel)
     }
-    pub fn accept_with_pid(self, endpoint: &Endpoint) -> io::Result<(Channel, u32)> {
+    pub fn accept_client(self, endpoint: &Endpoint) -> io::Result<(Channel, u32, Access)> {
         let handle = HANDLE(self.0.as_raw_handle());
         let mut pid = 0;
         unsafe {
             GetNamedPipeClientProcessId(handle, &mut pid)?;
         }
         endpoint.check_peer(pid, false)?;
-        Ok((Channel(self.0), pid))
+        Ok((Channel(self.0), pid, endpoint.access))
     }
 }
 pub struct Channel(File);
@@ -385,6 +430,24 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_endpoints_are_scoped_to_the_helper_path() {
+        let other = std::env::current_exe()
+            .unwrap()
+            .with_file_name("other-install.exe");
+        let endpoint = Endpoint::for_packages(&other).unwrap();
+        let _listener = endpoint.listen(true).unwrap();
+        let distinct =
+            Endpoint::for_packages(&other.with_file_name("separate-install.exe")).unwrap();
+        assert!(
+            matches!(distinct.connect(), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        );
+        // A desktop caller can additionally check the actual server image.
+        assert!(
+            matches!(endpoint.connect(), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+    }
 
     #[test]
     fn package_endpoint_is_distinct_and_rejects_desktop_clients() {

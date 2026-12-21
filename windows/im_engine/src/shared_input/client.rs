@@ -169,7 +169,10 @@ fn launch(helper: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
-fn connect(helper: PathBuf) -> io::Result<Connected> {
+fn connect(
+    helper: PathBuf,
+    view: std::sync::Weak<ArcSwap<CandidateData>>,
+) -> io::Result<Connected> {
     let packaged = model_ipc::session_pipe::is_app_container()?;
     let endpoint = if packaged {
         Endpoint::for_packages(&helper)?
@@ -187,7 +190,9 @@ fn connect(helper: PathBuf) -> io::Result<Connected> {
                 match endpoint.connect() {
                     Ok(pipe) => break pipe,
                     Err(e)
-                        if Instant::now() < until
+                        // A package cannot launch the desktop service. Keep waiting
+                        // off the TSF thread only while this frontend is alive.
+                        if view.strong_count() != 0 && (packaged || Instant::now() < until)
                             && (e.kind() == io::ErrorKind::NotFound
                                 || e.raw_os_error() == Some(231)) =>
                     {
@@ -286,10 +291,11 @@ impl Remote {
         }
         let (tx, rx) = channel();
         let helper = self.helper.clone();
+        let view = Arc::downgrade(&self.candidates);
         if thread::Builder::new()
             .name("MyWubi input connection".into())
             .spawn(move || {
-                let _ = tx.send(connect(helper));
+                let _ = tx.send(connect(helper, view));
             })
             .is_ok()
         {
@@ -348,6 +354,8 @@ impl Remote {
                     .store(Arc::new(CandidateData::hidden(ThemeSnapshot::from_config(
                         &self.config.lock(),
                     ))));
+                // Start a fresh handshake without replaying the interrupted edit.
+                self.poll();
                 edited
             }
         }

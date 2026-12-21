@@ -284,12 +284,12 @@ pub fn serve() -> io::Result<()> {
     let helper = std::env::current_exe()?;
     let endpoint = Endpoint::new(&helper)?;
     let listener = endpoint.listen(true)?;
-    let mut listeners = vec![(Access::Desktop, endpoint, listener)];
+    let mut listeners = vec![(endpoint, listener)];
     let owner = super::tray::desktop_owner();
     if owner.is_some() {
         let packages = Endpoint::for_packages(&helper)?;
         match packages.listen(true) {
-            Ok(listener) => listeners.push((Access::AppContainer, packages, listener)),
+            Ok(listener) => listeners.push((packages, listener)),
             Err(error) => log::warn!("[input service] package listener: {error}"),
         }
     }
@@ -325,7 +325,7 @@ pub fn serve() -> io::Result<()> {
     let peers = Arc::new(());
     let mut last_active = Instant::now();
     loop {
-        for (access, endpoint, listener) in &mut listeners {
+        for (endpoint, listener) in &mut listeners {
             let ready = listener.ready();
             if matches!(ready, Ok(false)) {
                 continue;
@@ -334,14 +334,13 @@ pub fn serve() -> io::Result<()> {
             if ready.is_err() || Arc::strong_count(&peers) > 128 {
                 continue;
             }
-            let (channel, pid) = match incoming.accept_with_pid(endpoint) {
+            let (channel, pid, access) = match incoming.accept_client(endpoint) {
                 Ok(peer) => peer,
                 Err(error) => {
-                    log::debug!("[input service] rejected {access:?}: {error}");
+                    log::debug!("[input service] rejected client: {error}");
                     continue;
                 }
             };
-            let access = *access;
             log::info!(
                 "[input service] engine={} client={pid} access={access:?}",
                 std::process::id()
