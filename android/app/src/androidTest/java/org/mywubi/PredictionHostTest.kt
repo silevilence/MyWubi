@@ -239,6 +239,20 @@ class PredictionHostTest {
             expectPrediction(true)
             assertFalse(device.hasObject(By.text("续接")))
             assertFalse(device.hasObject(By.text("联想")))
+            if (!withModel && externalHost) {
+                key("123"); expectPrediction(true)
+                key("1"); expect("北1"); expectPrediction(false)
+                key("2"); key("0"); expect("北120")
+                instrumentation.uiAutomation.clearCache()
+                val focused = requireNotNull(instrumentation.uiAutomation.rootInActiveWindow
+                    ?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT))
+                assertEquals("北120", focused.text.toString())
+                assertEquals(4, focused.textSelectionStart)
+                assertEquals(4, focused.textSelectionEnd)
+                device.takeScreenshot(File(context.filesDir, "prediction-digits.png"))
+                key("ABC"); resetEditor()
+                key("b"); candidate("北"); expect("北"); expectPrediction(true)
+            }
             key("空格"); expect("北京")
             candidate("天气"); expect("北京天气")
             if(deviceFallback) {

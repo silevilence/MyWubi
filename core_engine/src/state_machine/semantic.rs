@@ -291,29 +291,15 @@ impl SemanticEngine {
             .as_ref()
             .filter(|_| self.sm.appended.is_none())
         {
-            let entries = matches.dict.entries();
-            let matches = &matches.matches;
-            let offset = offset.min(matches.candidates.len());
+            let total = matches.matches.candidates.len();
+            let offset = offset.min(total);
             return CandidateWindow {
                 query_revision: self.query_revision,
                 view_revision: self.view_revision,
-                total: matches.candidates.len(),
+                total,
                 offset,
-                candidates: matches
-                    .candidates
-                    .iter()
-                    .enumerate()
-                    .skip(offset)
-                    .take(count.min(MAX_WINDOW))
-                    .map(|(index, item)| Candidate {
-                        expression_kind: None,
-                        id: CandidateId(index),
-                        text: entries[item.entry].word.clone(),
-                        exact: item.exact,
-                        hints: vec![CandidateHint::ReverseCodes(
-                            item.codes(entries).cloned().collect(),
-                        )],
-                    })
+                candidates: (offset..(offset + count.min(MAX_WINDOW)).min(total))
+                    .filter_map(|index| matches.candidate(index))
                     .collect(),
             };
         }
@@ -867,6 +853,9 @@ impl SemanticEngine {
     }
 
     fn dispatch_inner(&mut self, action: Action) -> ActionResult {
+        if let Some(result) = self.dispatch_expression_groups(&action) {
+            return result;
+        }
         if let Some(result) = self.dispatch_groups(&action) {
             return result;
         }
@@ -1068,6 +1057,20 @@ impl SemanticEngine {
         };
         let text = previous.map_or_else(String::new, |(text, _)| text);
         self.sm.commit_with_literal(text, literal)
+    }
+
+    // The local builder shares the published mapping and revision so a stale
+    // resolution cannot be applied to a different search draft.
+    pub(super) fn expression_builder(&self, sm: StateMachine) -> Self {
+        Self {
+            sm,
+            mapping: self.mapping.clone(),
+            profile: self.profile,
+            base: BaseMode::Main,
+            temporary: None,
+            query_revision: self.query_revision,
+            view_revision: self.view_revision,
+        }
     }
 
     fn dispatch_expression(&mut self, action: &Action) -> Option<ActionResult> {

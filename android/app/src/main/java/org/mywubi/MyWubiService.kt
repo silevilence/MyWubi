@@ -818,7 +818,9 @@ class MyWubiService : InputMethodService() {
     }
 
     private fun publishKeyboard(): Boolean {
-        val mode=if(state.optString("temporary")=="Pinyin") "Pinyin" else if(state.optString("base")=="English") "English" else "Main"
+        val base = state.optString("base", "Main")
+        val temporary = state.optString("temporary").takeUnless { it.isBlank() || it == "null" }
+        val mode = keyboardMode(base, temporary) ?: base
         if(mode!=activeKeyboardMode) {activeKeyboardMode=mode;pendingCombination=effectiveKeyboard(mode);hasPendingCombination=true}
         val spelling=state.optJSONObject("view")?.optString("spelling").orEmpty()
         if(hasPendingCombination) {

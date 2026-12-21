@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class KeyboardPublicationTest {
+    @Test fun specialSearchUsesTheMainLayoutForWordBuilding() {
+        for ((mode, _) in specialModes) {
+            for (base in listOf("Main", "English")) {
+                assertTrue(mode, customKeyboardAllowed("Text", "letters", base, mode, "Main"))
+                assertFalse(customKeyboardAllowed("Text", "letters", base, mode, "English"))
+                assertFalse(customKeyboardAllowed("Password", "letters", base, mode, "Main"))
+            }
+        }
+    }
+
     @Test fun touchAndUnfinishedInputDeferGeometryButColorPreservesInput() {
         assertFalse(canPublishKeyboard(1,"",false))
         assertFalse(canPublishKeyboard(2,"[jk]",true))

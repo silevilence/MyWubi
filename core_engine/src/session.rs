@@ -974,6 +974,8 @@ impl Session {
         let index = match action {
             Action::Space | Action::CommitPreferred | Action::Legacy(InputEvent::Space) => 0,
             Action::Legacy(InputEvent::Select(index)) => index.checked_sub(1)?,
+            // Touch keyboards send text for digit keys, even while predictions are visible.
+            Action::InputText(_, _) if !self.legacy() => return None,
             Action::InputCode(c)
             | Action::InputText(c, TextIntent::Normal)
             | Action::Legacy(InputEvent::Char(c))

@@ -1,13 +1,36 @@
 use super::{semantic::*, *};
-use crate::candidates::CandidateHint;
+use crate::candidates::{Candidate, CandidateHint, CandidateId};
 use crate::group_input::{BoundMapping, Position, Sequence, MAX_POSITIONS};
+
+impl crate::group_search::GroupWindow {
+    pub(super) fn candidate(&self, index: usize) -> Option<Candidate> {
+        let item = self.matches.candidates.get(index)?;
+        let entries = self.dict.entries();
+        Some(Candidate {
+            expression_kind: None,
+            id: CandidateId(index),
+            text: entries[item.entry].word.clone(),
+            exact: item.exact,
+            hints: vec![CandidateHint::ReverseCodes(
+                item.codes(entries).cloned().collect(),
+            )],
+        })
+    }
+}
 
 impl StateMachine {
     pub fn group_sequence(&self) -> Option<&Sequence> {
-        self.groups.as_ref()
+        self.expression_word_builder()
+            .unwrap_or(self)
+            .groups
+            .as_ref()
     }
     pub fn group_search_status(&self) -> Option<crate::group_search::SearchStatus> {
-        self.group_matches.as_ref().map(|m| m.matches.status)
+        self.expression_word_builder()
+            .unwrap_or(self)
+            .group_matches
+            .as_ref()
+            .map(|m| m.matches.status)
     }
     pub fn group_shortcut_protected(&self) -> bool {
         self.shortcut_active()

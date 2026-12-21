@@ -66,6 +66,67 @@ class ExpressionHostTest {
         assertEquals(expected,host().text.orEmpty())
     }
 
+    @Test fun customGroupsBuildSearchKeywordsWithoutEditingTheHost() {
+        val store = EngineStore(context)
+        val loaded = store.readConfig()
+        val original = loaded.getJSONObject("config")
+        val config = JSONObject(original.toString())
+        config.getJSONObject("skins").getJSONObject("android").put("selection",
+            KeyboardSelection("mywubi.keyboards", "4", "jade").json())
+        config.getJSONObject("dictionary").put("system_table", "tables/wubi86.dict").put("enable_user_dict", false)
+        config.getJSONObject("basic").put("auto_commit_unique", false)
+        config.put("prediction", JSONObject().put("enabled", false))
+        config.put("expressions", JSONObject().put("emoji", JSONObject().put("search", true)))
+        val receipt = File(store.configFile.parentFile, "keyboard-selection.json")
+        val previous = if (receipt.isFile) receipt.readBytes() else null
+        fun save(value: JSONObject, version: Long) {
+            NativeHandle(version).use { NativeHandle(store.saveConfig(value, it.value).getLong("version")).close() }
+        }
+        try {
+            NativeBridge.objectCall("ManageKeyboard", "request" to keyboardRequest(store.configFile, "InstallTemplates"))
+            NativeBridge.objectCall("ManageKeyboard", "request" to keyboardRequest(store.configFile, "Reset").put("mode", "Main"))
+            save(config, loaded.getLong("version"))
+            device.executeShellCommand("ime enable org.mywubi/.MyWubiService")
+            device.executeShellCommand("ime set org.mywubi/.MyWubiService")
+            device.executeShellCommand("am start -W -f 0x10008000 -n org.mywubi.acceptancehost/.EditorActivity")
+            focusExternalEditor(device)
+            fresh(By.desc("a").pkg("org.mywubi").enabled(true))
+            if (device.hasObject(By.desc("英 → 中"))) key("英 → 中")
+            key("切换形码键盘"); key("形码布局 shape14")
+            fresh(By.desc("OP").pkg("org.mywubi"))
+            val before = journal()
+            key("特殊输入"); button("Emoji"); button("搜索")
+            key("OP"); key("OP"); key("OP")
+            fresh(By.desc("第 3 位 [op]"))
+            button("全部"); button("搜索")
+            fresh(By.desc("第 3 位 [op]"))
+            key("QW"); candidate("火焰")
+            fresh(By.text("关键词：火焰"))
+            assertHost(""); assertEquals(before, journal())
+            shot("custom-keyword")
+            button("查找"); candidate("🔥"); assertHost("🔥")
+            assertTrue(host().isFocused)
+            instrumentation.uiAutomation.clearCache()
+            val focused = requireNotNull(instrumentation.uiAutomation.rootInActiveWindow
+                ?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT))
+            assertEquals(2, focused.textSelectionStart)
+            assertEquals(2, focused.textSelectionEnd)
+            key("切换形码键盘"); key("形码布局 shape9")
+            fresh(By.desc("GHI"))
+            key("特殊输入"); button("Emoji"); button("搜索")
+            key("GHI"); key("退格")
+            button("切换为字面别名"); key("GHI"); button("i")
+            fresh(By.text("关键词：i"))
+            shot("custom-alias")
+            button("取消"); assertHost("🔥"); assertTrue(host().isFocused)
+            fresh(By.desc("GHI"))
+        } finally {
+            device.executeShellCommand("am force-stop org.mywubi.acceptancehost")
+            if (previous == null) receipt.delete() else receipt.writeBytes(previous)
+            save(original, store.readConfig().getLong("version"))
+        }
+    }
+
     @Test fun browseWithoutTypingCommitsRepeatedSymbolsAndRetainsWindow() {
         val store=EngineStore(context)
         val loaded=store.readConfig()

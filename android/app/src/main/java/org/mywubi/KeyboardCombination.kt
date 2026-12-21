@@ -51,6 +51,14 @@ internal fun restoreKeyboard(path: File, config: JSONObject, mode: String): Keyb
 /** Input geometry cannot change under a finger or reinterpret a nonempty query. */
 internal fun canPublishKeyboard(touches: Int, spelling: String, sameInput: Boolean): Boolean =
     touches == 0 && (spelling.isEmpty() || sameInput)
+
+// Special searches build keywords with the main dictionary, even when opened from English.
+internal fun keyboardMode(base: String, temporary: String?): String? = when {
+    temporary == null -> base
+    temporary == "Pinyin" -> "Pinyin"
+    specialModes.any { it.first == temporary } -> "Main"
+    else -> null
+}
+
 internal fun customKeyboardAllowed(purpose: String, layout: String, base: String, temporary: String?, mode: String = "Main"): Boolean =
-    purpose == "Text" && supportsTextKeyboard(layout) &&
-        (if(mode=="Pinyin") temporary=="Pinyin" else if(mode=="English") base=="English" && temporary==null else base == "Main" && temporary == null)
+    purpose == "Text" && supportsTextKeyboard(layout) && keyboardMode(base, temporary) == mode

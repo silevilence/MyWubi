@@ -216,7 +216,7 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                     TextButton(onClick={expanded=false; dispatch("EndTemporary")}, enabled=model.enabled) { Text("取消") }
                 }
                 if(!results && (query.text.isNotEmpty() || model.spelling.isNotEmpty())) Text("切换输入方式前请先清空查询", Modifier.padding(horizontal=10.dp), fontSize=12.sp)
-                Text("关键词：${query.text.ifEmpty { "尚未输入" }}" + if(model.spelling.isEmpty()) "" else "　编码：${model.spelling}",
+                Text("关键词：${query.text.ifEmpty { "尚未输入" }}" + if(model.spelling.isEmpty() || model.groupPositions.isNotEmpty()) "" else "　编码：${model.spelling}",
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=10.dp, vertical=4.dp),
                     color=skinColor("code",colors.primary), fontSize=spellingSize, maxLines=1)
                 val notice = if(model.statusError) model.status else query.message
@@ -251,7 +251,7 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                     }
                 }
             } else {
-                if (model.expression == null) {
+                if (model.expression == null || model.groupPositions.isNotEmpty()) {
                     SpellingStrip(model, spellingSize, Modifier.fillMaxWidth(), dispatch)
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min=barHeight), verticalAlignment=Alignment.CenterVertically) {
@@ -396,7 +396,7 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                 }
                 TypingGrid(layout, model.enabled, model.epoch, model.enterLabel, model.privateInput,
                     !model.privateInput && model.layout == "letters" && (model.base == "Main" || model.temporary == "Pinyin"),
-                    model.base, model.mappingIdentity, shiftState, { panel = it }, dispatch)
+                    model.base, model.mappingIdentity, model.expression?.input == "Literal", shiftState, { panel = it }, dispatch)
             }
             if (panel != "numbers" || showExpanded) CompositionLocalProvider(LocalKeyboardKeyHeight provides footerHeight) { Row(Modifier.fillMaxWidth()) {
                 val showBackspace = showExpanded || panel == "symbols"
@@ -566,9 +566,10 @@ private fun PinyinButton(mode: KeyMode, description: String, enabled: Boolean, a
 @Composable
 private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, enterLabel: String,
                        privateInput: Boolean, chineseSymbols: Boolean, base: String, mappingIdentity: JSONObject?,
-                       shiftState: MutableState<KeyMode>, changePanel: (String) -> Unit,
+                       literalSearch: Boolean, shiftState: MutableState<KeyMode>, changePanel: (String) -> Unit,
                        dispatch: (Any) -> Unit) {
     var shift by shiftState
+    var literalKey by remember(epoch, layout, literalSearch) { mutableStateOf<LayoutKey?>(null) }
     fun input(text: String) { dispatch(JSONObject().put("InputText", JSONArray().put(text).put("Normal"))) }
     // On gesture-navigation devices the side strips may cover the first
     // and last key centres. Protect only the typing grid, within Android's
@@ -600,7 +601,13 @@ private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, en
                 when(action.kind) {
                     "InputSymbol" -> dispatch(JSONObject().put("InputSymbol",action.value))
                     "Character" -> {input(if(action == key.action) value else action.value); if(isLetter) shift = shift.consumed()}
-                    "Group" -> mappingIdentity?.let { identity -> dispatch(JSONObject().put("InputGroup",org.json.JSONArray().put(identity).put(action.value))) }
+                    "Group" -> if (literalSearch) {
+                        // An alias needs one exact character.
+                        val letter = key.groupCharacters.singleOrNull()
+                        if (letter != null) input(letter) else literalKey = key
+                    } else mappingIdentity?.let { identity ->
+                        dispatch(JSONObject().put("InputGroup", JSONArray().put(identity).put(action.value)))
+                    }
                     "Shift" -> shift = shift.next()
                     "Letters" -> changePanel("letters")
                     "Numbers" -> changePanel("numbers")
@@ -634,6 +641,18 @@ private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, en
                 bindingRevision=layout, directions=if(layout.id == "builtin.26") null else key.directions.mapValues { (_,action) -> TouchChoice(actionName(action)) {perform(action)} },
                 clearAction={dispatch("ClearEditor")}) {
                 perform(key.action)
+            }
+        }
+        literalKey?.let { key ->
+            Box(Modifier.offset(x = unit * key.x, y = LocalKeyboardKeyHeight.current * key.y)) {
+                DropdownMenu(expanded = true, onDismissRequest = { literalKey = null }) {
+                    for (letter in key.groupCharacters) {
+                        DropdownMenuItem(text = { Text(letter) }, onClick = {
+                            literalKey = null
+                            input(letter)
+                        })
+                    }
+                }
             }
         }
     }

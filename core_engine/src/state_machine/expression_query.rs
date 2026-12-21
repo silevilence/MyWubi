@@ -1,5 +1,6 @@
 //! A local word-building round followed by an explicit expression selection.
 //! Only selecting a result may produce a host commit.
+use super::semantic::{Action, ActionResult, Disposition, SemanticEngine, TextIntent};
 use super::*;
 use crate::expression_search::{ExpressionMatch, MatchQuality};
 use crate::{candidates::*, expressions::ExpressionKind, Capability, TemporaryMode};
@@ -121,7 +122,49 @@ impl ExpressionQuery {
     }
 }
 
+impl SemanticEngine {
+    pub(super) fn dispatch_expression_groups(&mut self, action: &Action) -> Option<ActionResult> {
+        let builder = self.sm.expression_word_builder()?;
+        match action {
+            Action::InputGroup(..)
+            | Action::ResolveGroup(..)
+            | Action::ResolveGroupCode(..)
+            | Action::ClearGroupResolution(..)
+            | Action::UndoGroupResolution(..) => {}
+            Action::InputCode(_)
+            | Action::InputText(_, TextIntent::Normal)
+            | Action::Backspace
+            | Action::MoveCandidatePage(_)
+                if builder.groups.is_some() => {}
+            _ => return None,
+        }
+        let mut local = self.expression_builder(builder.clone());
+        let result = local.dispatch_groups(action)?;
+        if matches!(result.disposition, Disposition::Rejected(_)) {
+            return Some(result);
+        }
+        let query = self.sm.expression_query.as_mut()?;
+        // Overflow and unique matches confirm a keyword, never a host edit.
+        let accepted = match result.transition {
+            Transition::Commit(text)
+            | Transition::CommitThenCandidates { text, .. }
+            | Transition::CommitThenSpelling { text, .. } => query.accept_word(text),
+            _ => true,
+        };
+        if accepted {
+            *query.builder = local.sm;
+            query.message = None;
+        }
+        Some(ActionResult::from_transition(self.sm.refresh_expression()))
+    }
+}
+
 impl StateMachine {
+    pub(super) fn expression_word_builder(&self) -> Option<&StateMachine> {
+        let query = self.expression_query.as_ref()?;
+        (query.input == ExpressionInput::Words && query.results.is_none()).then_some(&query.builder)
+    }
+
     pub(super) fn expression_accepts_code(&self, c: char) -> bool {
         self.expression_query.as_ref().is_some_and(|query| {
             if query.input == ExpressionInput::Literal {
@@ -394,6 +437,8 @@ impl StateMachine {
                     ]
                 },
             })
+        } else if let Some(matches) = &query.builder.group_matches {
+            matches.candidate(index)
         } else {
             let entry = query.word_candidates.get(index)?;
             Some(Candidate {
@@ -523,7 +568,7 @@ impl StateMachine {
             .as_mut()
             .filter(|q| q.results.is_none())
         {
-            if query.word_code != query.builder.spelling {
+            if query.builder.group_matches.is_none() && query.word_code != query.builder.spelling {
                 query.word_candidates = Arc::new(if query.builder.spelling.is_empty() {
                     Vec::new()
                 } else {

@@ -211,7 +211,23 @@ fn selected_model_can_receive_confirmed_context_without_dictionary_recall() {
 }
 
 #[test]
-fn visible_predictions_accept_space_and_number_keys_without_literal_characters() {
+fn touch_digits_commit_text_while_predictions_are_visible() {
+    for digit in '0'..='9' {
+        let mut s = session(BehaviorProfile::TouchV1);
+        north(&mut s);
+        assert!(s.has_prediction());
+        assert_eq!(
+            apply(&mut s, Action::InputText(digit, TextIntent::Normal)),
+            EditSessionOp::CommitAndReplace {
+                text: digit.to_string(),
+                replace_len: 0
+            }
+        );
+    }
+}
+
+#[test]
+fn visible_predictions_accept_space_and_explicit_selection_keys() {
     for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
         for action in [
             Action::Space,
@@ -219,7 +235,6 @@ fn visible_predictions_accept_space_and_number_keys_without_literal_characters()
             Action::Legacy(InputEvent::Char('1')),
             Action::Legacy(InputEvent::Select(1)),
             Action::InputCode('1'),
-            Action::InputText('1', TextIntent::Normal),
             Action::CommitPreferred,
         ] {
             let mut s = session(profile);
@@ -239,6 +254,16 @@ fn visible_predictions_accept_space_and_number_keys_without_literal_characters()
 
 #[test]
 fn prediction_numbers_follow_the_displayed_order_and_explicit_literals_stay_literal() {
+    let mut legacy = session(BehaviorProfile::LegacyV1);
+    north(&mut legacy);
+    let first = legacy.candidate_window(0, 1).candidates[0].text.clone();
+    assert_eq!(
+        apply(&mut legacy, Action::InputText('1', TextIntent::Normal)),
+        EditSessionOp::CommitAndReplace {
+            text: first,
+            replace_len: 0
+        }
+    );
     for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
         for index in 1..=5 {
             let mut s = session(profile);

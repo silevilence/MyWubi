@@ -165,6 +165,87 @@ fn profiles() -> [BehaviorProfile; 2] {
     [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1]
 }
 
+fn grouped_query(runtime: &RuntimeSnapshot) -> (Session, Action) {
+    use core_engine::group_input::{Definition, MappingIdentity};
+    let mut s = Session::new(runtime, BehaviorProfile::TouchV1, HostContext::default());
+    let identity = MappingIdentity {
+        id: "pairs".into(),
+        version: "1".into(),
+        revision: 1,
+    };
+    local(
+        &mut s,
+        Action::BindMapping(
+            identity.clone(),
+            Definition {
+                charset: "cd".into(),
+                groups: [("pair".into(), "cd".into())].into(),
+            },
+        ),
+    );
+    begin(&mut s);
+    (s, Action::InputGroup(identity, "pair".into()))
+}
+
+#[test]
+fn grouped_keyboard_builds_a_local_expression_query() {
+    let (mut s, pair) = grouped_query(&runtime());
+    local(&mut s, pair.clone());
+    assert_eq!(s.snapshot().spelling, "[cd]");
+    let page = s.candidate_window(0, 10);
+    assert_eq!(page.total, 2);
+    local(&mut s, Action::Backspace);
+    assert!(s.snapshot().spelling.is_empty());
+    local(&mut s, pair);
+    local(&mut s, Action::BrowseExpressions);
+    assert!(s.state_machine().group_sequence().is_none());
+    local(&mut s, Action::EditExpressionQuery);
+    assert!(s.state_machine().group_sequence().is_some());
+    assert!(s
+        .prepare(Action::ResolveGroup(page.query_revision, 0, 'd'))
+        .is_err());
+    let page = s.candidate_window(0, 10);
+    local(
+        &mut s,
+        Action::ResolveGroupCode(page.query_revision, "c".into()),
+    );
+    let page = s.candidate_window(0, 10);
+    assert_eq!(page.total, 1);
+    local(
+        &mut s,
+        Action::SelectCandidate(page.query_revision, page.candidates[0].id),
+    );
+    assert_eq!(s.snapshot().expression.as_ref().unwrap().text, "禁止自行车");
+    local(&mut s, Action::FindExpressions);
+    assert!(matches!(apply(&mut s, Action::Space).op,
+        EditSessionOp::CommitAndReplace { text, .. } if text == "🚳"));
+}
+
+#[test]
+fn grouped_auto_commit_and_overflow_only_extend_the_search_draft() {
+    let mut r = runtime();
+    r.dict = Dictionary::from_text("---\nmax_code_len: 1\n---\nc\t禁止\nd\t自行车\n").unwrap();
+    r.config.basic.auto_commit_unique = true;
+    r.config.basic.commit_on_max_code_overflow = true;
+    let (mut s, pair) = grouped_query(&r);
+    local(&mut s, pair.clone());
+    let page = s.candidate_window(0, 1);
+    local(&mut s, Action::ResolveGroup(page.query_revision, 0, 'c'));
+    assert_eq!(s.snapshot().expression.as_ref().unwrap().text, "禁止");
+    assert!(s.snapshot().spelling.is_empty());
+    local(&mut s, pair.clone());
+    let first = s.candidate_window(0, 1).candidates[0].text.clone();
+    local(&mut s, pair);
+    assert_eq!(
+        s.snapshot().expression.as_ref().unwrap().text,
+        format!("禁止{first}")
+    );
+    assert_eq!(s.snapshot().spelling, "[cd]");
+    local(&mut s, Action::ClearExpressionQuery);
+    assert!(s.state_machine().group_sequence().is_none());
+    local(&mut s, Action::EndTemporary);
+}
+
 #[test]
 fn browsing_without_keywords_exposes_every_entry_and_keeps_palette_after_commit() {
     for profile in profiles() {
