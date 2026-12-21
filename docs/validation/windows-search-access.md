@@ -1,5 +1,41 @@
 # 用户目录安装后的 Windows 搜索输入修复
 
+## 2026-12-21 共享引擎复验（WE-07、WE-08）
+
+在一个断网 Windows 11 Sandbox 中，用本地 0.17.5 开发构建分别部署调试版和安装版的双架构固定入口、版本目录和独立配置。两次均经 `tip_entry.dll` 注册，用真实任务栏 SearchHost 和独立 WPF TextBox 验收。第 7 轮为通过记录，`0.17.11` 是为避开沙盒中已加载的旧 DLL 而使用的测试目录编号。未运行签名安装包或发布新版本，未替换宿主机日用输入法。
+
+| 部署 | 搜索 PID（重开前 → 后） | 编辑器 PID | 后台 PID（断线前 → 后） | 重连后搜索框全文 |
+| --- | --- | --- | --- | --- |
+| 调试版 | 3068 → 4332 | 3372 | 4464 → 4976 | 调试私词调序词 |
+| 安装版 | 3300 → 4900 | 5752 | 6596 → 4284 | 安装私词调序词 |
+
+- 每次都先打开搜索框，后台缺席时 `ab` 原样输入且无候选。清空后等待 16 秒再提供并启动后台，原搜索进程第一次输入 `ab` 加空格即上屏“系统词”。`xy` 只命中本副本的私词。
+- 在搜索中留下未确认的 `xy`，切到编辑器打 `ab`。后台日志中的同一引擎 PID 分别接入 AppContainer 和 Desktop 客户端。右键把第二候选“调序词”移到首位，空格上屏。回到原搜索进程和重开搜索进程后，首选和实际正文均为“调序词”，编辑器正文保持不变。
+- 在私词之后再输入 `ab`，显示候选时结束后台。按 End 触发断线清理，旧候选消失，仅保留私词。启动新后台，在同一搜索框重新输入并确认，全文如表。各次搜索框 UIA 记录均为有焦点、选区长度 0、光标距末尾 0。操作中未观察到卡死或重复提交。
+- 配置、主表、用户词库在启动前、调序替换后及重连后均只有当前用户、管理员组和 SYSTEM 的文件授权。新版不再添加应用包读取授权，也不主动更改旧版本已写入的 ACL。
+
+### 接入边界
+
+桌面管道保留完整性级别和程序路径校验。受限入口只由桌面所属的后台提供。管道名区分登录标识、Windows 会话和同目录助手路径。后台根据内核报告的客户端 PID 检查用户、登录标识、会话、完整性级别和容器令牌。受限前端验证管道所有者和服务器会话，无法从容器直接查询后台进程映像。安装副本通过名称分开，未把路径摘要当作进程身份证明。权限选择参考 [Windows 管道访问权限](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)。
+
+受限会话使用后台码表和已有排序，禁用个人采集、训练、预测和词频写入，禁止词库可用性查询及右键、F6 调序。前端仅传递输入范围许可，不取上下文正文。搜索框沿用基本字号和颜色，不加载自定义皮肤包。未实测其他用户、并行登录会话或 32 位搜索进程。
+
+### 复现与证据
+
+从仓库根目录执行。脚本复用本地构建，在沙盒内生成合成词表，输出路径下的 `results/trace.txt` 记录真实选词和选区。验收后关闭本次沙盒。
+
+```powershell
+cargo build --locked --offline -p tip_entry -p im_engine -p settings --lib --bin settings
+cargo build --locked --offline -p tip_entry -p im_engine --target i686-pc-windows-msvc
+./scripts/test-windows-shared-search.ps1
+```
+
+本机记录在 `target/we78/`。沙盒的 `qa/results/trace.txt` 包括初始 UIA 焦点读取异常、受限目录访问失败、后台进程查询失败和 WPF 未获焦点。调整后在同一沙盒复测通过。见 `qa/results/we78-{debug,installed}-7-{engine.log,acl.txt}` 和 `qa/final-build.json`。运行时 x64 DLL 的 SHA-256 为 `0B8DB9C220CBF0DB8A4290ED0788AF9D96B58D635DD27267107DAA64D7606884`，后台程序为 `0472CE348503CEE30AE4C33171189DFA90EDAAFEBEA56F5321BE8D7AA54C506D`。
+
+- `cargo test --workspace --locked --offline --no-fail-fast` 的单元和集成测试 740 项通过、11 项按原标记跳过。并行构建时三个文档测试目标遇到依赖产物不一致，单独执行 `cargo test --workspace --doc --locked --offline --no-fail-fast` 通过。分别见 `workspace.log` 和 `doctests.log`。
+- 补修后 `cargo test --locked --offline -p im_engine -p model_ipc --lib` 通过 104 项、跳过 1 项，见 `retest.log`。补充副本隔离断言后重跑管道库 3 项通过，见 `ipc-final.log`。
+- 严格 Clippy 检查仍有原有的文档空行、裸指针接口、冗余复制和类型转换告警，见 `clippy.log`。两种架构均构建成功，x64 保留原有的 COM 导出 LNK4104 告警。全程复用本地工具和缓存，无在线下载。
+
 ## 2026-12-19 复发排查与回归步骤
 
 0.17.5 的 SearchHost 已经加载了正确的 DLL。只让 `user.dict` 缺少应用容器读取权限，保留配置和主表的读取权限，真实搜索框连续三次输入 `ab` 加空格均无候选，只留下原始字母或字母加空格。早期修复覆盖了 DLL 加载，但只验 DLL 路径和普通编辑器上屏仍会漏掉这种故障。
