@@ -57,6 +57,34 @@ pub struct Metrics {
     pub latency_us_p95: u64,
     pub latency_us_p99: u64,
 }
+
+impl Metrics {
+    /// Compare on the same validation events. F0.5 favors precision among
+    /// displays while rewarding hits across the entire window, including skips.
+    pub fn can_replace(&self, previous: &Self) -> bool {
+        if self.samples != previous.samples
+            || self.top1 < previous.top1
+            || self.top3 < previous.top3
+        {
+            return false;
+        }
+        if self.top3 == previous.top3 {
+            return self.covered <= previous.covered;
+        }
+        // F0.5 = 5 * top3 / (samples + 4 * covered). Compare without rounding.
+        let denominator = |m: &Self| m.samples as u128 + 4 * m.covered as u128;
+        self.top3 as u128 * denominator(previous) >= previous.top3 as u128 * denominator(self)
+    }
+}
+
+pub fn select_algorithm(exact: &Metrics, backoff: &Metrics) -> Algorithm {
+    if backoff.top3 > exact.top3 && backoff.can_replace(exact) {
+        Algorithm::Backoff
+    } else {
+        Algorithm::ExactSuffix
+    }
+}
+
 fn suffix(text: &str, length: usize) -> String {
     text.chars()
         .rev()
@@ -102,7 +130,8 @@ fn rank<'a>(
     limit: usize,
     minimum: u8,
 ) -> Vec<String> {
-    let mut scored: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut support = [(0u64, 0u64); 9];
+    let mut matches = Vec::new();
     for phrase in phrases {
         if !left.ends_with(&phrase.left)
             || phrase.left.is_empty()
@@ -112,8 +141,35 @@ fn rank<'a>(
         {
             continue;
         }
-        let n = phrase.left.chars().count() as u64;
-        let score = u64::from(phrase.count) * n * n;
+        let n = phrase.left.chars().count();
+        // A single manual commit has weight two. Don't generalize that
+        // observation to unrelated phrases sharing just their final character.
+        if n == 1 && left != phrase.left && phrase.count <= 2 {
+            continue;
+        }
+        let Some((total, best)) = support.get_mut(n) else {
+            continue;
+        };
+        let weight = u64::from(phrase.count);
+        *total += weight;
+        *best = (*best).max(weight);
+        matches.push((phrase, n));
+    }
+    // A repeated majority at a more specific suffix supersedes shorter
+    // fallbacks. Keep alternatives at that length and all longer matches.
+    let cutoff = (2..support.len())
+        .rev()
+        .find(|&n| {
+            let (total, best) = support[n];
+            best >= 4 && 3 * best >= 2 * total
+        })
+        .unwrap_or(1);
+    let mut scored: BTreeMap<&str, u64> = BTreeMap::new();
+    for (phrase, n) in matches {
+        if n < cutoff {
+            continue;
+        }
+        let score = u64::from(phrase.count) * (n * n) as u64;
         let value = scored.entry(&phrase.text).or_default();
         *value = (*value).max(score);
     }
@@ -141,18 +197,28 @@ impl IndexedModel {
         Self(model)
     }
     pub fn predict(&self, left: &str, right: &str, minimum: u8) -> Vec<String> {
-        let right = prefix(right, 8);
-        let entries = &self.0.entries;
-        let matches = left.char_indices().rev().take(8).flat_map(|(i, _)| {
-            let key = (&left[i..], right.as_str());
-            let first = entries.partition_point(|p| (p.left.as_str(), p.right.as_str()) < key);
-            entries[first..]
-                .iter()
-                .take_while(move |p| (p.left.as_str(), p.right.as_str()) == key)
-        });
-        rank(matches, left, &right, 16, minimum)
+        predict_sorted(&self.0.entries, left, right, 16, minimum)
     }
 }
+
+fn predict_sorted(
+    entries: &[Phrase],
+    left: &str,
+    right: &str,
+    limit: usize,
+    minimum: u8,
+) -> Vec<String> {
+    let right = prefix(right, 8);
+    let matches = left.char_indices().rev().take(8).flat_map(|(i, _)| {
+        let key = (&left[i..], right.as_str());
+        let first = entries.partition_point(|p| (p.left.as_str(), p.right.as_str()) < key);
+        entries[first..]
+            .iter()
+            .take_while(move |p| (p.left.as_str(), p.right.as_str()) == key)
+    });
+    rank(matches, left, &right, limit, minimum)
+}
+
 impl Model {
     pub fn valid(&self) -> bool {
         self.format == 1
@@ -261,12 +327,20 @@ fn evaluate_checked(
         ..Default::default()
     };
     let mut latencies = Vec::new();
+    // fit emits BTreeMap order. Older or hand-built models may be unsorted.
+    let sorted = model
+        .entries
+        .is_sorted_by(|a, b| (&a.left, &a.right) <= (&b.left, &b.right));
     for sample in samples {
         if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
             return Err(Error::Invalid("评测已暂停或达到批次预算"));
         }
         let start = Instant::now();
-        let candidates = model.predict(&sample.left, &sample.right, 3);
+        let candidates = if sorted {
+            predict_sorted(&model.entries, &sample.left, &sample.right, 3, 0)
+        } else {
+            model.predict(&sample.left, &sample.right, 3)
+        };
         latencies.push(start.elapsed().as_micros() as u64);
         result.covered += usize::from(!candidates.is_empty());
         result.top1 += usize::from(candidates.first() == Some(&sample.target));
@@ -314,11 +388,7 @@ pub fn compare(samples: &[Sample], cancel: &AtomicBool, deadline: Instant) -> Re
         cancel,
         deadline,
     )?;
-    let selected = if backoff.top3 > exact.top3 && backoff.wrong <= exact.wrong {
-        Algorithm::Backoff
-    } else {
-        Algorithm::ExactSuffix
-    };
+    let selected = select_algorithm(&exact, &backoff);
     Ok(Comparison {
         exact,
         backoff,
@@ -384,9 +454,15 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
         file
     };
     let deadline = Instant::now() + Duration::from_secs(BATCH_SECONDS);
-    let state = store.snapshot()?;
+    // Validate against the same snapshot; rereading the entire journal can
+    // consume the learning budget before the first sample is evaluated.
+    let (state, old) = {
+        let _lock = store.lock()?;
+        let state = store.load_locked()?;
+        let old = validated_model(&store.root.join("model.json"), &state).ok();
+        (state, old)
+    };
     let hash = digest(&serde_json::to_vec(&state.events)?);
-    let old = load(store).ok();
     if let Some(model) = &old {
         if model.data_hash == hash {
             return Ok(model.clone());
@@ -413,16 +489,13 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
         samples.kept.drain(..samples.kept.len() - MAX_SAMPLES);
     }
     let comparison = compare(&samples.kept, cancel, deadline)?;
-    let split = samples.kept.len() * 4 / 5;
-    let candidate = fit(
-        &samples.kept[..split],
-        comparison.selected,
-        cancel,
-        deadline,
-    )?;
-    let metrics = evaluate_checked(&candidate, &samples.kept[split..], cancel, deadline)?;
+    let metrics = match comparison.selected {
+        Algorithm::ExactSuffix => comparison.exact,
+        Algorithm::Backoff => comparison.backoff,
+    };
     if let Some(old) = &old {
-        let fresh: Vec<_> = samples.kept[split..]
+        let (training, validation) = samples.kept.split_at(comparison.training);
+        let fresh: Vec<_> = validation
             .iter()
             .filter(|s| !old.trained_events.contains(&s.event))
             .cloned()
@@ -430,9 +503,14 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
         if fresh.len() < 4 {
             return Err(Error::Invalid("待积累：需要至少 4 条未训练的新验证样本"));
         }
-        let current = evaluate_checked(&candidate, &fresh, cancel, deadline)?;
+        let current = if fresh.len() == validation.len() {
+            metrics.clone()
+        } else {
+            let candidate = fit(training, comparison.selected, cancel, deadline)?;
+            evaluate_checked(&candidate, &fresh, cancel, deadline)?
+        };
         let previous = evaluate_checked(old, &fresh, cancel, deadline)?;
-        if current.top3 < previous.top3 || current.wrong > previous.wrong {
+        if !current.can_replace(&previous) {
             return Err(Error::Invalid("新模型未通过防退化检查，保留原模型"));
         }
     }
@@ -480,6 +558,36 @@ pub fn rollback(store: &Store) -> Result<()> {
 #[cfg(test)]
 mod index_tests {
     use super::*;
+
+    #[test]
+    fn repeated_specific_context_outweighs_common_short_suffix() {
+        let phrase = |left: &str, text: &str, count| Phrase {
+            left: left.into(),
+            right: String::new(),
+            text: text.into(),
+            count,
+        };
+        let entries = [
+            phrase("去", "学校", 60),
+            phrase("周末去", "公园", 4),
+            phrase("周末去", "郊游", 2),
+        ];
+        assert_eq!(rank(&entries, "周末去", "", 3, 0), ["公园", "郊游"]);
+        assert_eq!(rank(&entries, "明天去", "", 3, 0), ["学校"]);
+        assert!(rank(&entries, "周末去", "学校", 3, 0).is_empty());
+    }
+
+    #[test]
+    fn isolated_last_character_is_not_a_preference_for_a_longer_context() {
+        let entries = [Phrase {
+            left: "去".into(),
+            right: String::new(),
+            text: "学校".into(),
+            count: 2,
+        }];
+        assert_eq!(rank(&entries, "去", "", 3, 0), ["学校"]);
+        assert!(rank(&entries, "周末去", "", 3, 0).is_empty());
+    }
 
     #[test]
     fn sorted_index_matches_full_scan_for_suffixes_right_context_and_thresholds() {
@@ -533,5 +641,32 @@ mod index_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn model_selection_rewards_useful_coverage_and_protects_first_choice() {
+        let metrics = |top1, top3, covered| Metrics {
+            samples: 100,
+            top1,
+            top3,
+            covered,
+            wrong: covered - top3,
+            ..Default::default()
+        };
+        let old = metrics(3, 4, 10);
+        let improved = metrics(5, 9, 20);
+        assert!(improved.can_replace(&old));
+        assert_eq!(select_algorithm(&old, &improved), Algorithm::Backoff);
+        for worse in [
+            metrics(2, 9, 10),  // more hits, fewer first choices
+            metrics(3, 3, 3),   // perfect precision by skipping useful predictions
+            metrics(3, 4, 11),  // unchanged hits, more noise
+            metrics(4, 5, 100), // one extra hit by always guessing
+        ] {
+            assert!(!worse.can_replace(&old));
+            assert_eq!(select_algorithm(&old, &worse), Algorithm::ExactSuffix);
+        }
+        assert!(old.can_replace(&old));
+        assert!(!metrics(0, 0, 1).can_replace(&metrics(0, 0, 0)));
     }
 }

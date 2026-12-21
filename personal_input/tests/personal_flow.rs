@@ -229,6 +229,39 @@ fn samples_keep_original_context_and_exclude_failed_unselected_and_corrected_com
     assert_eq!(samples.excluded.len(), 3);
 }
 #[test]
+fn repeated_context_can_expand_coverage_without_losing_precision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let cancel = AtomicBool::new(false);
+    fill(&store, 20);
+    let old = learning::train(&store, &cancel).unwrap();
+    let mut events = Vec::new();
+    for n in 21..=50 {
+        let mut e = event(n);
+        if n <= 40 || n >= 44 {
+            e.before.left = Some("周末去".into());
+        }
+        if let Change::Commit { text, .. } = &mut e.change {
+            *text = match n {
+                21..=40 | 44..=47 => "公园",
+                41 => "图书馆",
+                _ => "车站",
+            }
+            .into();
+        }
+        events.push(e);
+    }
+    store.append(events, 0, &config()).unwrap();
+    // The old model gets 1 of 3 displays right, the new one 5 of 10.
+    let next = learning::train(&store, &cancel).unwrap();
+    assert_ne!(next.version, old.version);
+    assert_eq!(next.predict("周末去", "", 1), ["公园"]);
+    assert_eq!((next.evaluation.top3, next.evaluation.covered), (5, 10));
+    learning::rollback(&store).unwrap();
+    assert_eq!(learning::load(&store).unwrap().version, old.version);
+}
+
+#[test]
 fn first_train_repeat_import_update_rollback_and_clear_are_traceable() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());

@@ -27,6 +27,17 @@ struct Counts {
     wrong: usize,
 }
 impl Counts {
+    fn metrics(&self) -> learning::Metrics {
+        learning::Metrics {
+            samples: self.samples,
+            top1: self.top1,
+            top3: self.top3,
+            covered: self.covered,
+            wrong: self.wrong,
+            ..Default::default()
+        }
+    }
+
     fn add(&mut self, target: &str, predictions: &[String]) {
         self.samples += 1;
         self.top1 += usize::from(predictions.first().is_some_and(|p| p == target));
@@ -182,11 +193,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let b = score(&validation, &words, &trained, |s| {
         predictions(backoff.as_ref(), s)
     });
-    let algorithm = if b.all.top3 > a.all.top3 && b.all.wrong <= a.all.wrong {
-        Algorithm::Backoff
-    } else {
-        Algorithm::ExactSuffix
-    };
+    let algorithm = learning::select_algorithm(&a.all.metrics(), &b.all.metrics());
     let mut stages = Vec::new();
     for (name, end) in [("first", first), ("update_1", train), ("update_2", test)] {
         let history = samples::build(events[..end].iter().cloned()).kept;
