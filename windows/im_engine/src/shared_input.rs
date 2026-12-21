@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod appearance;
 pub(crate) mod client;
 pub(crate) mod server;
 #[cfg(test)]

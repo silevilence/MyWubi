@@ -21,7 +21,7 @@ impl Drop for OwnedHandle {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Identity {
     user: String,
     packaged: bool,
@@ -141,6 +141,7 @@ fn package_helper(path: &Path) -> io::Result<PathBuf> {
     Ok(path.to_owned())
 }
 
+#[derive(Clone)]
 pub struct Endpoint {
     access: Access,
     name: String,
@@ -155,6 +156,13 @@ impl Endpoint {
     }
     pub fn for_packages(helper: &Path) -> io::Result<Self> {
         Self::build(package_helper(helper)?, Access::AppContainer)
+    }
+    /// Keep image transfers independent of input deadlines and session state.
+    /// The derived pipe uses the same peer checks and ACL as the input pipe.
+    pub fn appearance(&self) -> Self {
+        let mut endpoint = self.clone();
+        endpoint.name.push_str("-appearance-v1");
+        endpoint
     }
     fn build(helper: PathBuf, access: Access) -> io::Result<Self> {
         use sha2::{Digest, Sha256};
@@ -380,6 +388,15 @@ impl Channel {
                 std::thread::yield_now();
                 spins += 1;
             } else {
+                // A zero-byte nonblocking read can mean either idle or broken.
+                // Check only on the slow path so an interrupted bitmap can retry
+                // without waiting for the entire transfer deadline.
+                if !write {
+                    // SAFETY: the borrowed pipe is live, and no buffers are requested.
+                    unsafe {
+                        PeekNamedPipe(HANDLE(self.0.as_raw_handle()), None, 0, None, None, None)?;
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
         }

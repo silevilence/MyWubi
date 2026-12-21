@@ -199,6 +199,9 @@ fn start_runtime() -> Arc<ArcSwap<crate::RuntimeSnapshot>> {
     log::info!("[input service] main ready after {:?}", started.elapsed());
     let initial = runtime.load_full();
     crate::reload::spawn(runtime.clone());
+    let path = initial.config_path.clone();
+    let config = initial.config.clone();
+    thread::spawn(move || crate::skin_runtime::start(path, &config));
     let weak_runtime = Arc::downgrade(&runtime);
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(30));
@@ -284,12 +287,21 @@ pub fn serve() -> io::Result<()> {
     let helper = std::env::current_exe()?;
     let endpoint = Endpoint::new(&helper)?;
     let listener = endpoint.listen(true)?;
-    let mut listeners = vec![(endpoint, listener)];
+    let mut listeners = Vec::new();
+    let mut add = |endpoint: Endpoint, listener| {
+        let appearance = endpoint.appearance();
+        listeners.push((endpoint, listener, false));
+        match appearance.listen(true) {
+            Ok(listener) => listeners.push((appearance, listener, true)),
+            Err(error) => log::warn!("[skin] listener failed: {error}"),
+        }
+    };
+    add(endpoint, listener);
     let owner = super::tray::desktop_owner();
     if owner.is_some() {
         let packages = Endpoint::for_packages(&helper)?;
         match packages.listen(true) {
-            Ok(listener) => listeners.push((packages, listener)),
+            Ok(listener) => add(packages, listener),
             Err(error) => log::warn!("[input service] package listener: {error}"),
         }
     }
@@ -322,16 +334,23 @@ pub fn serve() -> io::Result<()> {
                 })
         })
         .transpose()?;
+    let subscribers = Arc::new(());
     let peers = Arc::new(());
     let mut last_active = Instant::now();
     loop {
-        for (endpoint, listener) in &mut listeners {
+        for (endpoint, listener, appearance) in &mut listeners {
             let ready = listener.ready();
             if matches!(ready, Ok(false)) {
                 continue;
             }
-            let incoming = std::mem::replace(listener, endpoint.listen(false)?);
-            if ready.is_err() || Arc::strong_count(&peers) > 128 {
+            let replacement = match endpoint.listen(false) {
+                Ok(next) => next,
+                Err(_) if *appearance => continue,
+                Err(error) => return Err(error),
+            };
+            let incoming = std::mem::replace(listener, replacement);
+            let group = if *appearance { &subscribers } else { &peers };
+            if ready.is_err() || Arc::strong_count(group) > 128 {
                 continue;
             }
             let (channel, pid, access) = match incoming.accept_client(endpoint) {
@@ -341,6 +360,19 @@ pub fn serve() -> io::Result<()> {
                     continue;
                 }
             };
+            if *appearance {
+                let lease = subscribers.clone();
+                if let Err(error) = thread::Builder::new()
+                    .name("MyWubi skin sender".into())
+                    .spawn(move || {
+                        let _lease = lease;
+                        let _ = super::appearance::serve(channel);
+                    })
+                {
+                    log::warn!("[skin] sender failed: {error}");
+                }
+                continue;
+            }
             log::info!(
                 "[input service] engine={} client={pid} access={access:?}",
                 std::process::id()

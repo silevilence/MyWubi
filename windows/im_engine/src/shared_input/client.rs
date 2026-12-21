@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Once,
+        Arc,
     },
     thread,
 };
@@ -125,6 +125,7 @@ fn a_queued_click_cannot_select_from_a_restarted_engine() {
 }
 
 struct Remote {
+    _appearance: Arc<()>,
     tokens: Mutex<SelectionTokens>,
     link: ArcSwapOption<Connection>,
     pending: Mutex<Option<std::sync::mpsc::Receiver<io::Result<Connected>>>>,
@@ -169,16 +170,21 @@ fn launch(helper: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn endpoint(helper: &std::path::Path) -> io::Result<(Endpoint, bool)> {
+    let packaged = model_ipc::session_pipe::is_app_container()?;
+    let endpoint = if packaged {
+        Endpoint::for_packages(helper)?
+    } else {
+        Endpoint::new(helper)?
+    };
+    Ok((endpoint, packaged))
+}
+
 fn connect(
     helper: PathBuf,
     view: std::sync::Weak<ArcSwap<CandidateData>>,
 ) -> io::Result<Connected> {
-    let packaged = model_ipc::session_pipe::is_app_container()?;
-    let endpoint = if packaged {
-        Endpoint::for_packages(&helper)?
-    } else {
-        Endpoint::new(&helper)?
-    };
+    let (endpoint, packaged) = endpoint(&helper)?;
     let channel = match endpoint.connect() {
         Ok(pipe) => pipe,
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound) || e.raw_os_error() == Some(231) => {
@@ -225,6 +231,7 @@ fn connect(
 impl Remote {
     fn new(candidates: View, helper: PathBuf) -> Self {
         let this = Self {
+            _appearance: super::appearance::subscribe(helper.clone()),
             link: Default::default(),
             pending: Default::default(),
             tokens: Default::default(),
@@ -392,6 +399,7 @@ pub(super) fn check_connection_failure(endpoint: &Endpoint, deliver_edit: bool) 
         }
     });
     let remote = Remote {
+        _appearance: Default::default(),
         link: ArcSwapOption::from(Some(Arc::new(Connection {
             channel,
             turn: ReentrantMutex::new(()),
@@ -435,24 +443,6 @@ impl Adapter {
         }
     }
     pub fn shared(candidates: View, helper: PathBuf) -> Self {
-        static SKIN: Once = Once::new();
-        let directory = helper.parent().map(|p| p.to_owned());
-        if !model_ipc::session_pipe::is_app_container().unwrap_or(true) {
-            SKIN.call_once(move || {
-                let _ = thread::Builder::new()
-                    .name("MyWubi frontend appearance".into())
-                    .spawn(move || {
-                        if let Some(dir) = directory {
-                            if let Ok(path) = crate::config_path::frontend_path(
-                                &tip_manager::runtime_package::application_directory(&dir),
-                            ) {
-                                let config = Config::load(&path).unwrap_or_default();
-                                crate::skin_runtime::start(path, &config);
-                            }
-                        }
-                    });
-            });
-        }
         Self {
             backend: Backend::Remote(Box::new(Remote::new(candidates.clone(), helper))),
             gate: Default::default(),

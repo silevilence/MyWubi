@@ -7,8 +7,8 @@ if ($env:USERNAME -ne 'WDAGUtilityAccount' -or $PSScriptRoot -ne 'C:\Search-Test
 function Record($message) {
     "$(Get-Date -Format HH:mm:ss.fff) $message" | Out-File "$out\trace.txt" -Encoding utf8 -Append
 }
-function Wait-Check($condition, $failure) {
-    $end = (Get-Date).AddSeconds(12)
+function Wait-Check($condition, $failure, [int]$seconds = 12) {
+    $end = (Get-Date).AddSeconds($seconds)
     do {
         if (& $condition) { return }
         Start-Sleep -Milliseconds 120
@@ -33,15 +33,52 @@ function Check-Text($id,$expected) {
     if ($field.Current.AutomationId -ne $id -or !$field.Current.HasKeyboardFocus -or $value -cne $expected -or
         $length -ne 0 -or ($remaining -ne 0 -and $id -eq 'SearchTextBox')) { throw "Unexpected $id edit" }
 }
+function Set-Skin([bool]$bamboo) {
+    $skin = if ($bamboo) {
+@'
+[skins.windows]
+mode = "light"
+use_skin_metrics = true
+[skins.windows.selection]
+id = "mywubi.bamboo.windows"
+version = "1"
+component = "jade"
+[skins.windows.overrides]
+layout = "vertical"
+font_size = 19
+background = "#FF0088"
+selected_background = "#00EE88"
+'@
+    } else {
+@'
+[skins.windows]
+preset = "plain"
+mode = "dark"
+[skins.windows.overrides]
+layout = "horizontal"
+background = "#183558"
+'@
+    }
+    [IO.File]::WriteAllText("$data\config.toml", $baseConfig + [Environment]::NewLine + $skin)
+}
+function Check-Skin($owner,$label,[bool]$bamboo) {
+    $path = "$out\$tag-$label.png"
+    Wait-Check {
+        if ([SearchProbe]::Owner([BrowserAutomation]::Palette()) -ne $owner) { return $false }
+        [BrowserAutomation]::Capture($path)
+        [SearchProbe]::Matches($path, $bamboo)
+    } "Wrong candidate colors, background or layout $label"
+    Record "$tag skin=$label owner=$owner bamboo=$bamboo pixels and candidate positions verified"
+}
 function Check-Private {
-    foreach ($file in 'config.toml','tables\main.dict','tables\user.dict') {
+    foreach ($file in 'config.toml','tables\main.dict','tables\user.dict',"skins\$skinName") {
         $rules = (Get-Acl -LiteralPath "$data\$file").GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
         $rules | Format-Table IdentityReference,FileSystemRights,AccessControlType | Out-File "$out\$tag-acl.txt" -Append
         if ($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -like 'S-1-15-*' -and ($_.FileSystemRights.value__ -band 1) }) {
             throw "File readable by a package $file"
         }
     }
-    Record "$tag config, main and user tables private"
+    Record "$tag config, skin, main and user tables private"
 }
 function Open-Search([switch]$Cold) {
     if ($Cold) {
@@ -86,13 +123,21 @@ function Start-Editor {
     Press 27
     [SearchProbe]::WindowsKey(68)
     Start-Sleep -Milliseconds 400
-    $script:editorProcess = Start-Process powershell.exe -ArgumentList '-NoProfile -STA -File C:\Search-Test\host.ps1' -WindowStyle Hidden -PassThru
-    Wait-Check { $editorProcess.Refresh(); $editorProcess.MainWindowHandle -ne 0 } 'No WPF window'
+    $script:editorProcess = Start-Process powershell.exe -ArgumentList '-NoProfile -STA -ExecutionPolicy RemoteSigned -File C:\Search-Test\host.ps1' -WindowStyle Hidden -PassThru -RedirectStandardError "$out\$tag-editor-error.txt"
+    Wait-Check {
+        $editorProcess.Refresh()
+        if ($editorProcess.HasExited) { throw "WPF exited with $($editorProcess.ExitCode)" }
+        # A native handle may become visible before WPF has loaded its controls.
+        $editorProcess.MainWindowHandle -ne 0 -and (Test-Path "$out\host-pid.txt") -and
+            (Get-Content "$out\host-pid.txt" -ErrorAction SilentlyContinue -First 1) -eq $editorProcess.Id
+    } 'No WPF window' 30
     $hwnd = $editorProcess.MainWindowHandle
     [SearchProbe]::ShowWindow($hwnd,9) | Out-Null
     [BrowserAutomation]::SetForegroundWindow($hwnd) | Out-Null
     $window = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
-    $field = $window.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'Editor'))
+    $conditionEditor = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'Editor')
+    Wait-Check { $null -ne $window.FindFirst([Windows.Automation.TreeScope]::Descendants,$conditionEditor) } 'Missing WPF editor'
+    $field = $window.FindFirst([Windows.Automation.TreeScope]::Descendants,$conditionEditor)
     $bounds = $field.Current.BoundingRectangle
     [SearchProbe]::Click($bounds.X+30,$bounds.Y+25)
     $field.SetFocus()
@@ -114,7 +159,9 @@ function Install-Case {
     [IO.File]::WriteAllText("$runtime\entry\baseline-version",$version)
     [IO.File]::WriteAllText("$runtime\versions\active-version",$version)
     if ($case -eq 'debug') { [IO.File]::WriteAllText("$runtime\entry\profile-name",$tag) }
-    [IO.File]::WriteAllText("$data\config.toml",@'
+    [void][IO.Directory]::CreateDirectory("$data\skins")
+    Copy-Item -LiteralPath "$PSScriptRoot\bamboo-windows.mywubi-skin" -Destination "$data\skins\$skinName"
+    $script:baseConfig = @'
 [basic]
 auto_commit_unique = false
 [dictionary]
@@ -125,7 +172,8 @@ enable_user_dict = true
 record = true
 rank = true
 algorithm = "bayesian"
-'@)
+'@
+    Set-Skin $false
     [IO.File]::WriteAllText("$data\tables\main.dict","ab|系统词|10!ab|调序词|8!".Replace('|',[char]9).Replace('!',[char]10))
     [IO.File]::WriteAllText("$data\tables\user.dict","xy|$privateWord|10!".Replace('|',[char]9).Replace('!',[char]10))
     Check-Private
@@ -143,11 +191,29 @@ algorithm = "bayesian"
 
 try {
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,Accessibility,System.Drawing
-    Add-Type -Path "$PSScriptRoot\interop.cs" -ReferencedAssemblies Accessibility,System.Drawing
-    Add-Type @'
-using System;
-using System.Runtime.InteropServices;
+    $interop = [IO.File]::ReadAllText("$PSScriptRoot\interop.cs")
+    $probe = @'
 public static class SearchProbe {
+    public static bool Matches(string path, bool bamboo) {
+        var choices=BrowserAutomation.Snapshot().Value;
+        int x1,y1,x2,y2,w,h;
+        choices.accLocation(out x1,out y1,out w,out h,1);
+        choices.accLocation(out x2,out y2,out w,out h,2);
+        if (bamboo ? y2<=y1 : (y2!=y1 || x2<=x1)) return false;
+        int paper=0,selected=0,plain=0;
+        using (var bitmap=new System.Drawing.Bitmap(path)) {
+            for (int y=0;y<bitmap.Height;y+=2) for (int x=0;x<bitmap.Width;x+=2) {
+                var c=bitmap.GetPixel(x,y);
+                // The real bamboo texture at 48% over #FF0088 produces pink.
+                // Neither the solid override nor the stock theme can match.
+                if (c.R>=240 && c.G>=104 && c.G<=122 && c.B>=170 && c.B<=190) paper++;
+                if (c.R==0 && c.G==238 && c.B==136) selected++;
+                if (c.R==24 && c.G==53 && c.B==88) plain++;
+            }
+        }
+        return bamboo ? paper>100 && selected>10 : plain>100 && paper==0;
+    }
+
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
     public static void Click(int x,int y) {
@@ -170,6 +236,8 @@ public static class SearchProbe {
     }
 }
 '@
+    Add-Type -ReferencedAssemblies Accessibility,System.Drawing -TypeDefinition ($interop + [Environment]::NewLine + $probe)
+    $skinName = 'mywubi.bamboo.windows@1.mywubi-skin'
     $env:RUST_LOG = 'debug'
     foreach ($case in 'debug','installed') {
         if ($Mode -ne 'both' -and $Mode -ne $case) { continue }
@@ -203,7 +271,23 @@ public static class SearchProbe {
             Copy-Item "$PSScriptRoot\settings.exe" -Destination $app
             $engine = Start-Backend
             Check-Peer $searchId AppContainer
-            Submit-Search 系统词
+            Clear-Field
+            Press 65
+            Press 66
+            Check-Candidates $searchId 系统词
+            Check-Skin $searchId search-dark $false
+            Set-Skin $true
+            Check-Skin $searchId search-paper $true
+            $loaded = "[skin] loaded pid=$($engine.Id) package=mywubi.bamboo.windows@1 component=jade"
+            Wait-Check { Select-String -LiteralPath $log -SimpleMatch $loaded -Quiet } 'Wrong skin loader'
+            # Damage the active package. The visible preedit must keep its entire last good skin.
+            $errorsBefore = @(Select-String -LiteralPath $log -Encoding UTF8 -SimpleMatch '保留上次可用皮肤').Count
+            [IO.File]::WriteAllText("$data\skins\$skinName",'invalid')
+            Wait-Check { @(Select-String -LiteralPath $log -Encoding UTF8 -SimpleMatch '保留上次可用皮肤').Count -gt $errorsBefore } 'No failed reload'
+            Check-Skin $searchId search-retained $true
+            Copy-Item -LiteralPath "$PSScriptRoot\bamboo-windows.mywubi-skin" -Destination "$data\skins\$skinName"
+            Press 32
+            Check-Text SearchTextBox 系统词
             Submit-Search $privateWord @(88,89)
             Clear-Field
             Press 88
@@ -214,6 +298,9 @@ public static class SearchProbe {
             Press 65
             Press 66
             Check-Candidates $editorProcess.Id 系统词
+            Check-Skin $editorProcess.Id editor-paper $true
+            Set-Skin $false
+            Check-Skin $editorProcess.Id editor-dark $false
             $snap = [BrowserAutomation]::Snapshot()
             [BrowserAutomation]::RightClick($snap,[BrowserAutomation]::Find($snap,'调序词'))
             Wait-Check { try { [BrowserAutomation]::Find([BrowserAutomation]::Snapshot(),'移到第 1 位') -gt 0 } catch { $false } } 'No rank menu'
@@ -235,18 +322,21 @@ public static class SearchProbe {
             Press 65
             Press 66
             Check-Candidates $searchId 调序词
+            Check-Skin $searchId search-reopened $false
             $old = $engine.Id
             Stop-Process -Id $old -ErrorAction Stop
             $engine.WaitForExit()
             Press 35
             Wait-Check { [BrowserAutomation]::Palette() -eq [IntPtr]::Zero } 'Stale candidates'
             Record "Interrupted engine=$old text=[$(Read-Text (Focused))]"
+            Set-Skin $true
             $engine = Start-Backend
             if ($engine.Id -eq $old) { throw 'Engine PID did not change' }
             Check-Peer $searchId AppContainer
             Press 65
             Press 66
             Check-Candidates $searchId 调序词
+            Check-Skin $searchId search-reconnected $true
             Press 32
             Check-Text SearchTextBox ($privateWord+'调序词')
             Check-Private

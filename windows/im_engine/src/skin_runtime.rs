@@ -1,12 +1,12 @@
 //! Dedicated appearance watcher. All package reads happen here, never on key dispatch.
 use core_engine::{
-    skin::runtime::{self},
+    skin::{parameters::Parameters, runtime},
     Config,
 };
 use notify::Watcher;
 use std::{
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Weak},
     time::Duration,
 };
 use windows::{
@@ -18,15 +18,11 @@ use windows::{
 };
 
 pub struct Snapshot {
-    pub appearance: runtime::Snapshot,
+    pub parameters: Arc<Parameters>,
+    pub legacy: bool,
     pub images: Arc<text_render::skin_images::Cache>,
 }
-impl std::ops::Deref for Snapshot {
-    type Target = runtime::Snapshot;
-    fn deref(&self) -> &Self::Target {
-        &self.appearance
-    }
-}
+
 fn load(
     path: &std::path::Path,
     config: &Config,
@@ -38,23 +34,67 @@ fn load(
         Some(package) => text_render::skin_images::decode(package, &appearance.images)?,
         None => Default::default(),
     };
+    if let (Some(package), Some(selection)) = (&appearance.package, &config.skins.windows.selection)
+    {
+        log::info!(
+            "[skin] loaded pid={} package={}@{} component={}",
+            std::process::id(),
+            package.metadata.id,
+            package.metadata.version,
+            selection.component
+        );
+    }
     Ok(Snapshot {
-        appearance,
+        parameters: appearance.parameters,
+        legacy: appearance.legacy,
         images: Arc::new(images),
     })
 }
-static SKIN: OnceLock<Arc<arc_swap::ArcSwap<Snapshot>>> = OnceLock::new();
+
+static SKIN: arc_swap::ArcSwapOption<Snapshot> = arc_swap::ArcSwapOption::const_empty();
+static CHANGE: parking_lot::Condvar = parking_lot::Condvar::new();
+static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 pub fn current() -> Option<Arc<Snapshot>> {
-    SKIN.get().map(|s| s.load_full())
+    SKIN.load_full()
+}
+
+pub(crate) fn publish(snapshot: Snapshot) {
+    let _guard = LOCK.lock();
+    SKIN.store(Some(Arc::new(snapshot)));
+    CHANGE.notify_all();
+}
+
+/// Hold no old pixels while sleeping or sending to another client.
+pub(crate) fn wait_for_change(previous: &Weak<Snapshot>) -> Option<Arc<Snapshot>> {
+    let mut guard = LOCK.lock();
+    let changed = || current().filter(|next| Arc::as_ptr(next) != previous.as_ptr());
+    if let Some(next) = changed() {
+        return Some(next);
+    }
+    CHANGE.wait_for(&mut guard, Duration::from_secs(5));
+    changed()
 }
 
 pub fn start(path: PathBuf, config: &Config) {
-    if SKIN.get().is_some() {
+    if current().is_some() {
         return;
     }
+    // Arm the watcher before decoding the first image. A save during startup
+    // must be queued even when the main engine already read the configuration.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let watcher = notify::recommended_watcher(move |event| {
+        let _ = tx.send(event);
+    })
+    .and_then(|mut watcher| {
+        if let Some(parent) = path.parent() {
+            watcher.watch(parent, notify::RecursiveMode::Recursive)?;
+        }
+        Ok(watcher)
+    });
+    let config = Config::load(&path).unwrap_or_else(|_| config.clone());
     let (dark, contrast) = system_state();
-    let initial = load(&path, config, dark, contrast).or_else(|error| {
+    let initial = load(&path, &config, dark, contrast).or_else(|error| {
         log::error!("[skin] 初始皮肤加载失败，保留旧外观：{error}");
         let mut fallback = config.clone();
         fallback.skins.windows = Default::default();
@@ -67,40 +107,18 @@ pub fn start(path: PathBuf, config: &Config) {
             return;
         }
     };
-    if let (Some(package), Some(selection)) = (&initial.package, &config.skins.windows.selection) {
-        log::info!(
-            "[skin] loaded pid={} package={}@{} component={}",
-            std::process::id(),
-            package.metadata.id,
-            package.metadata.version,
-            selection.component
-        );
-    }
-    let skin = Arc::new(arc_swap::ArcSwap::from_pointee(initial));
-    if SKIN.set(skin.clone()).is_err() {
-        return;
-    }
+    publish(initial);
+    let watcher = match watcher {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            log::error!("[skin] {error}");
+            return;
+        }
+    };
     if let Err(error) = std::thread::Builder::new()
         .name("MyWubiSkinLoader".into())
         .spawn(move || {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let watcher = notify::recommended_watcher(move |event| {
-                let _ = tx.send(event);
-            });
-            let mut watcher = match watcher {
-                Ok(value) => value,
-                Err(error) => {
-                    log::error!("[skin] {error}");
-                    return;
-                }
-            };
-            let Some(parent) = path.parent() else {
-                return;
-            };
-            if let Err(error) = watcher.watch(parent, notify::RecursiveMode::Recursive) {
-                log::error!("[skin] {error}");
-                return;
-            }
+            let _watcher = watcher;
             let mut last_system = (dark, contrast);
             loop {
                 let event = rx.recv_timeout(Duration::from_secs(1));
@@ -132,7 +150,7 @@ pub fn start(path: PathBuf, config: &Config) {
                     }) {
                     Ok(next) => {
                         let code = next.parameters.color("code");
-                        skin.store(Arc::new(next));
+                        publish(next);
                         log::info!(
                             "[skin] 已发布完整外观快照 pid={} code={code:08X}",
                             std::process::id()

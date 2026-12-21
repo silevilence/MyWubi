@@ -13,6 +13,7 @@ foreach ($name in 'im_engine','tip_entry') {
     Copy-Item -LiteralPath "$Target\i686-pc-windows-msvc\debug\$name.dll" -Destination "$source\$($name)_x86.dll"
 }
 Copy-Item -LiteralPath "$Target\debug\settings.exe" -Destination $source
+Copy-Item -LiteralPath "$PSScriptRoot\..\examples\skins\bamboo-windows.mywubi-skin" -Destination $source
 Get-ChildItem $source -File | Get-FileHash | ConvertTo-Json | Set-Content "$root\build.json"
 Copy-Item -LiteralPath "$PSScriptRoot\windows-expression-browser\interop.cs" -Destination $source
 foreach ($path in 'windows-expression-browser\host.ps1','windows-shared-search\verify.ps1') {
