@@ -29,7 +29,7 @@ const SHUTDOWN_TIMEOUT_MS: u64 = 500;
 struct WindowData {
     data_src: std::sync::Arc<ArcSwap<CandidateData>>,
     target: HWND,
-    search_host: bool,
+    handle_padding: bool,
     hits: std::cell::RefCell<Vec<(RECT, u64, usize)>>,
     pressed: std::cell::Cell<Option<(u64, usize)>>,
     renderer: std::cell::RefCell<crate::candidate_renderer::Renderer>,
@@ -45,6 +45,17 @@ pub struct CandidateWindow {
 fn is_ica_station(name: &str) -> bool {
     name.get(..4)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ICA-"))
+}
+
+fn handles_candidate_padding(exe: &str) -> bool {
+    [
+        "msedge.exe",
+        "SearchApp.exe",
+        "SearchHost.exe",
+        "SearchUI.exe",
+    ]
+    .iter()
+    .any(|host| exe.eq_ignore_ascii_case(host))
 }
 
 fn citrix_host() -> bool {
@@ -246,14 +257,10 @@ fn run_window_thread(
     let window_data = Box::new(WindowData {
         data_src,
         target: HWND(target as *mut c_void),
-        search_host: std::env::current_exe().ok().is_some_and(|path| {
+        handle_padding: std::env::current_exe().ok().is_some_and(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    ["SearchApp.exe", "SearchHost.exe", "SearchUI.exe"]
-                        .iter()
-                        .any(|host| name.eq_ignore_ascii_case(host))
-                })
+                .is_some_and(handles_candidate_padding)
         }),
         hits: Default::default(),
         pressed: Default::default(),
@@ -357,11 +364,10 @@ unsafe extern "system" fn wnd_proc(
         WM_NCHITTEST => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowData;
             if !ptr.is_null() {
-                // Returning HTTRANSPARENT on padding can keep Windows Search and
-                // the candidate thread waking each other for the same stationary
-                // pointer in Citrix. Click actions still require a candidate hit.
-                // The special-input palette also receives scrolling in its gaps.
-                if (*ptr).search_host || (*ptr).data_src.load().browser.is_some() {
+                // Passing padding through can keep the host and candidate threads
+                // waking each other in Edge and Windows Search. Button handlers
+                // still require a real item hit. The palette also scrolls in gaps.
+                if (*ptr).handle_padding || (*ptr).data_src.load().browser.is_some() {
                     return LRESULT(HTCLIENT as isize);
                 }
                 let mut point = POINT {
@@ -571,12 +577,19 @@ mod tests {
     }
 
     #[test]
-    fn search_candidate_padding_handles_hit_tests() {
+    fn regular_candidate_padding_stays_in_edge_and_search() {
+        // Bounds of the second word in the recorded 542 × 93 candidate window.
+        let word = RECT {
+            left: 58,
+            top: 60,
+            right: 160,
+            bottom: 85,
+        };
         let mut data = WindowData {
             data_src: std::sync::Arc::new(ArcSwap::from_pointee(CandidateData::default())),
             target: HWND::default(),
-            search_host: false,
-            hits: Default::default(),
+            handle_padding: false,
+            hits: std::cell::RefCell::new(vec![(word, 1, 2)]),
             pressed: Default::default(),
             renderer: Default::default(),
         };
@@ -588,23 +601,39 @@ mod tests {
                 WS_POPUP,
                 0,
                 0,
-                20,
-                20,
+                542,
+                93,
                 None,
                 None,
                 None,
                 None,
             )
             .unwrap();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::addr_of_mut!(data) as isize);
-            let hit = || wnd_proc(hwnd, WM_NCHITTEST, WPARAM(0), LPARAM(0x000A000A)).0;
-            let normal = hit();
-            data.search_host = true;
-            let search = hit();
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::addr_of_mut!(data) as _);
+            let hit = |x: isize, y: isize| {
+                wnd_proc(hwnd, WM_NCHITTEST, WPARAM(0), LPARAM((y << 16) | x)).0
+            };
+            let local = HTCLIENT as isize;
+            let through = HTTRANSPARENT as isize;
+            let results = [
+                ("msedge.exe", local),
+                ("MSEdge.EXE", local),
+                ("SearchHost.exe", local),
+                ("SearchApp.exe", local),
+                ("SearchUI.exe", local),
+                ("msedgewebview2.exe", through),
+                ("notepad.exe", through),
+            ]
+            .map(|(exe, expected)| {
+                data.handle_padding = handles_candidate_padding(exe);
+                // Replay padding samples from both stalls and a point on the word.
+                (exe, [hit(230, 46), hit(100, 43), hit(77, 70)], expected)
+            });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             DestroyWindow(hwnd).unwrap();
-            assert_eq!(normal, HTTRANSPARENT as isize);
-            assert_eq!(search, HTCLIENT as isize);
+            for (exe, actual, expected) in results {
+                assert_eq!(actual, [expected, expected, local], "{exe}");
+            }
         }
     }
 
@@ -649,7 +678,7 @@ mod tests {
         let window_data = WindowData {
             data_src: std::sync::Arc::new(ArcSwap::from_pointee(data)),
             target: HWND::default(),
-            search_host: false,
+            handle_padding: false,
             hits: Default::default(),
             pressed: Default::default(),
             renderer: Default::default(),
