@@ -87,7 +87,8 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
     private fun readiness(result: JSONObject): String {
         val current = result.optJSONObject("model")
         return if (current == null) "个人模型尚未就绪 · 已记录 ${result.getJSONObject("data").optInt("records")} 条"
-        else "个人模型已就绪 · 学习样本 ${current.optInt("samples")} 条"
+        else "个人模型已就绪 · 学习样本 ${current.optInt("samples")} 条 · " +
+            if (current.optBoolean("network_ready")) "轻量网络已就绪" else "轻量网络待学习"
     }
 
     fun refreshPersonalReadiness() {

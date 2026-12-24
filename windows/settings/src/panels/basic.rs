@@ -245,7 +245,7 @@ pub fn intelligence(ui: &mut Ui, state: &mut AppState) {
             state.mark_dirty();
         }
         ui.small(
-        "使用本地词典续接与常用搭配；空格选第一项，数字键或点击选词，继续编码即忽略。默认关闭，不改变编码候选排序。",
+        "通用模型可与个人预测同时运行，无合适候选时查本地词典。空格选第一项，数字键或点击选词，继续编码即忽略。默认关闭。",
     );
         let mut count = state.config.prediction_limit() as u8;
         if ui
@@ -264,7 +264,9 @@ pub fn intelligence(ui: &mut Ui, state: &mut AppState) {
         {
             state.mark_dirty();
         }
-        ui.small("0 不额外筛选。分数由各预测来源独立估算，不代表正确率。");
+        ui.small(
+            "同词合并后按综合得分筛选，词典回退按匹配权重筛选。0 不额外筛选。分数不代表正确率。",
+        );
         if state.models.show(ui, &state.config_path, &mut state.config) {
             state.mark_dirty();
         }

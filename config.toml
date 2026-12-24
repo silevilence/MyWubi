@@ -97,6 +97,8 @@ dictionary_mode = "prior"
 collect = false
 learn = false
 predict = false
+# 个人预测可选 ngram（词频）、neural（轻量网络）或 both（两路融合）。
+prediction_mode = "ngram"
 max_mb = 64
 retention_days = 90
 

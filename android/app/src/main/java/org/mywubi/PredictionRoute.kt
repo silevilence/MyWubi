@@ -1,25 +1,32 @@
 package org.mywubi
 
 import android.os.SystemClock
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun JSONObject.modelLabel(): String = "${optString("id")} @ ${optString("version")}"
 
 internal fun predictionPath(config: JSONObject): String {
-    val general = config.optJSONObject("prediction")
-    val personal = config.optJSONObject("personal")?.optBoolean("predict") == true
-    if (personal && general?.optBoolean("enabled") == true) {
-        general.optJSONObject("model")?.let { return "个人预测 + ${it.modelLabel()}（并行） → 词典" }
+    val personal = config.optJSONObject("personal")
+    val general = config.optJSONObject("prediction")?.takeIf { it.optBoolean("enabled") }
+    val lanes = buildList {
+        if (personal?.optBoolean("predict") == true) {
+            when (personal.optString("prediction_mode")) {
+                "both" -> { add("个人词频"); add("轻量网络") }
+                "neural" -> add("轻量网络")
+                else -> add("个人预测")
+            }
+        }
+        general?.optJSONObject("model")?.let { add(it.modelLabel()) }
     }
     return buildList {
-        if (personal) add("个人预测")
-        if (general?.optBoolean("enabled") == true) {
-            general.optJSONObject("model")?.let { add(it.modelLabel()) }
-            add("词典")
-        }
+        if (lanes.isNotEmpty()) add(lanes.joinToString(" + ") + if (lanes.size > 1) "（并行）" else "")
+        if (general != null) add("词典")
     }.joinToString(" → ").ifEmpty { "预测已关闭" }
 }
 
+// The package policy still applies. The user's minimum is checked on merged words.
+internal fun JSONObject.forRecall() = JSONObject(toString()).put("min_confidence", 0)
 internal interface PredictionBackend {
     fun personal(op: String, vararg fields: Pair<String, Any?>): JSONObject
     fun model(op: String, vararg fields: Pair<String, Any>): JSONObject
@@ -59,11 +66,13 @@ internal data class PredictionOutcome(
     val modelOutcome: String? = null,
     val execution: JSONObject? = null,
     val personalTiming: JSONObject? = null,
+    val neuralTiming: JSONObject? = null,
     val modelTiming: JSONObject? = null,
+    val report: JSONObject? = null,
     val finishUs: Long = 0
 )
 
-private fun failure(code: String?): String = when (code) {
+internal fun failure(code: String?): String = when (code) {
     "Capability" -> "缺少上下文或不支持此任务"
     "MissingModel" -> "没有可用模型"
     "Load", "UnsupportedModel" -> "模型加载失败"
@@ -89,154 +98,117 @@ internal class PredictionRoute(
     private val key = request.getJSONObject("key")
     val identity = key.toString()
     private val config = work.getJSONObject("config")
-    private val general = config.optBoolean("enabled")
-    val model = config.optJSONObject("model")?.takeIf { general }
-    private val budget = config.optInt("wait_ms", 200)
-    private val start = SystemClock.elapsedRealtime()
-    private val personal = work.optJSONObject("personal")?.optBoolean("predict") == true
+    val model = config.optJSONObject("model")?.takeIf { config.optBoolean("enabled") }
+    private val pending = work.getJSONArray("lanes").let { lanes ->
+        (0 until lanes.length()).mapTo(linkedSetOf()) { lanes.getString(it) }
+    }
+    private val starts = mutableMapOf<String, Long>()
+    private val timings = mutableMapOf<String, JSONObject>()
+    private var version: String? = null
+    private var execution: JSONObject? = null
     private var started = false
-    private var personalStartNs = 0L
-    private var modelStartNs = 0L
     var nextPollMs = POLL_MS
         private set
-    private var version: String? = null
-    private var personalAnswer: Answer? = null
-    private var modelAnswer: Answer? = null
-    private var execution: JSONObject? = null
 
-    private data class Answer(
-        val response: JSONObject?,
-        val reason: String,
-        val elapsed: Long,
-        val timing: JSONObject? = null
-    )
+    private fun failureAnswer(lane: String, reason: String) =
+        JSONObject().put("lane", lane).put("result", JSONObject().put("Err", reason))
 
-    private fun elapsed() = SystemClock.elapsedRealtime() - start
-    private fun unavailable(reason: String) = Answer(null, reason, elapsed())
-
-    // Submit both jobs before polling either queue, even on a warm personal hit.
-    private fun submit(work: JSONObject, configured: Boolean) {
+    private fun submit(work: JSONObject, configured: Boolean, replies: JSONArray) {
         started = true
-        if (personal) runCatching {
-            personalStartNs = SystemClock.elapsedRealtimeNanos()
-            check(workers.personal("Submit", "root" to work.getString("personal_root"),
-                "request" to request, "right" to work.opt("right"),
-                "minimum" to config.optInt("min_confidence")).getBoolean("ok"))
-        }.onFailure { personalAnswer = unavailable("提交失败") }
-        if (model != null) {
-            if (!configured) modelAnswer = unavailable("模型未就绪")
-            else runCatching {
-                modelStartNs = SystemClock.elapsedRealtimeNanos()
-                check(workers.model("Submit", "request" to request).getBoolean("ok"))
-            }.onFailure { modelAnswer = unavailable("提交失败") }
+        for (lane in pending.toList()) {
+            starts[lane] = SystemClock.elapsedRealtimeNanos()
+            val ok = runCatching {
+                if (lane == "General") {
+                    configured && workers.model("Submit", "request" to request).getBoolean("ok")
+                } else {
+                    workers.personal("Submit", "neural" to (lane == "Neural"),
+                        "root" to work.getString("personal_root"), "request" to request,
+                        "right" to work.opt("right")).getBoolean("ok")
+                }
+            }.getOrDefault(false)
+            if (!ok) {
+                pending.remove(lane)
+                replies.put(failureAnswer(lane, "Load"))
+            }
         }
     }
 
-    private fun JSONObject.timingSince(startNs: Long) = optJSONObject("timing")?.apply {
-        put("observed_us", (SystemClock.elapsedRealtimeNanos() - startNs) / 1000)
-    }
-
-    private fun pollPersonal(): Answer? {
-        val reply = workers.personal("Poll", "key" to key)
-        check(reply.getBoolean("ok"))
-        val result = reply.optJSONObject("value") ?: return null
-        version = reply.opt("model_version") as? String
-        val response = result.optJSONObject("Ok")
-        val words = response?.optJSONArray("words")?.length() ?: 0
-        val reason = when {
-            words > 0 -> "命中"
-            response != null && config.optInt("min_confidence") > 0 -> "未命中或低于门槛"
-            else -> failure(result.opt("Err") as? String)
-        }
-        return Answer(response?.takeIf { words > 0 }, reason, elapsed(), reply.timingSince(personalStartNs))
-    }
-
-    private fun pollModel(): Answer? {
-        val reply = workers.model("PollTimed", "key" to key)
+    private fun read(lane: String): JSONObject? {
+        val general = lane == "General"
+        val reply = if (general) workers.model("PollTimed", "key" to key)
+            else workers.personal("Poll", "neural" to (lane == "Neural"), "key" to key)
         check(reply.getBoolean("ok"))
         val done = reply.optJSONObject("value") ?: return null
-        val result = done.getJSONObject("result")
-        val response = result.optJSONObject("Ok")
-        val info = runCatching { workers.model("Execution").optJSONObject("value") }.getOrNull()
-        execution = if (response != null) info else info?.let { JSONObject().put("reason", it.opt("reason")) }
-        val reason = if (response != null) "命中" else failure(result.opt("Err") as? String)
-        return Answer(response, reason, elapsed(), done.timingSince(modelStartNs))
+        val result = if (general) done.getJSONObject("result") else done
+        if (general) {
+            val info = runCatching { workers.model("Execution").optJSONObject("value") }.getOrNull()
+            execution = if (result.has("Ok")) info else info?.let { JSONObject().put("reason", it.opt("reason")) }
+        } else {
+            (reply.opt("model_version") as? String)?.let { version = it }
+        }
+        (if (general) done else reply).optJSONObject("timing")?.let {
+            timings[lane] = it.put("observed_us", (SystemClock.elapsedRealtimeNanos() - starts.getValue(lane)) / 1000)
+        }
+        return JSONObject().put("lane", lane).put("result", result).put("neural_peak", reply.opt("neural_peak"))
     }
 
     fun poll(work: JSONObject, pressure: Boolean, configured: Boolean): PredictionOutcome? {
-        if (pressure || work.optBoolean("expired")) {
-            val reason = if (pressure) "系统资源受限" else "超过 $budget 毫秒"
-            if (personal && personalAnswer == null) personalAnswer = unavailable(reason)
-            if (model != null && modelAnswer == null) modelAnswer = unavailable(reason)
-            workers.invalidate()
-            return finish(null, false, reason)
+        val stop = when {
+            pressure -> "Cancelled"
+            work.optBoolean("expired") -> "Timeout"
+            else -> null
         }
-        // One early check for an in-memory hit, then return to frame cadence.
-        nextPollMs = if (!started && personal) 2L else POLL_MS
-        if (!started) submit(work, configured)
-        if (personal && personalAnswer == null) {
-            personalAnswer = runCatching { pollPersonal() }.getOrElse { unavailable("读取失败") }
-        }
-        if (model != null && modelAnswer == null) {
-            modelAnswer = runCatching { pollModel() }.getOrElse { unavailable("读取失败") }
-        }
-        personalAnswer?.response?.let {
-            if (model != null && modelAnswer == null) {
-                runCatching { workers.model("Invalidate") }
-                modelAnswer = unavailable("个人预测已命中，取消等待")
+        val replies = JSONArray()
+        if (stop == null) {
+            nextPollMs = if (!started && pending.any { it != "General" }) 2L else POLL_MS
+            if (!started) submit(work, configured, replies)
+            for (lane in pending.toList()) {
+                val answer = runCatching { read(lane) }.getOrElse { failureAnswer(lane, "Inference") } ?: continue
+                pending.remove(lane)
+                replies.put(answer)
             }
-            return finish(it, true)
+            if (replies.length() == 0 && pending.isNotEmpty()) return null
         }
-        if (model != null && modelAnswer == null) return null
-        if (personal && personalAnswer == null) {
-            // Hold a usable general result while there is time for another poll.
-            // Never discard it merely because the personal worker is still loading.
-            if (modelAnswer?.response == null || work.optLong("remaining_ms", budget.toLong()) > nextPollMs + 4) return null
-            runCatching { workers.personal("Invalidate") }
-            personalAnswer = unavailable("临近总时限，采用通用结果")
-        }
-        return finish(modelAnswer?.response, false)
-    }
-
-    private fun finish(response: JSONObject?, usePersonal: Boolean, stopped: String? = null): PredictionOutcome {
         val before = SystemClock.elapsedRealtimeNanos()
-        val reply = NativeBridge.objectCall("FinishPrediction", "session" to session, "key" to key,
-            "response" to response, "personal" to usePersonal)
+        val reply = NativeBridge.objectCall("AdvancePrediction", "session" to session, "key" to key,
+            "answers" to replies, "stop" to stop)
         val finishUs = (SystemClock.elapsedRealtimeNanos() - before) / 1000
-        val source = reply.opt("source") as? String ?: "Stale"
-        val reason = when {
-            source == "Stale" -> "输入位置已改变"
-            reply.optBoolean("expired") -> "超过 $budget 毫秒"
-            stopped != null -> stopped
-            source == "Model" -> "已显示预测候选"
-            modelAnswer?.response != null -> "候选未通过校验"
-            else -> modelAnswer?.reason
-        }
-        val steps = buildList {
-            personalAnswer?.let {
-                val result = if (usePersonal && source != "Personal") "未采用" else it.reason
-                add("个人预测 · $result · ${it.elapsed} ms")
+        if (reply.getString("state") == "Pending") return null
+        if (pending.isNotEmpty()) workers.invalidate()
+        val report = reply.optJSONObject("report") ?: return PredictionOutcome("Stale", "输入位置已改变")
+        val lanes = report.getJSONArray("lanes")
+        var modelOutcome: String? = null
+        val steps = mutableListOf<String>()
+        for (i in 0 until lanes.length()) {
+            val branch = lanes.getJSONObject(i)
+            val error = branch.opt("error") as? String
+            val reason = when {
+                error == null -> "命中"
+                pressure && error == "Cancelled" -> "系统资源受限"
+                error == "Timeout" -> "超过 ${config.optInt("wait_ms")} 毫秒"
+                else -> failure(error)
             }
-            modelAnswer?.let {
-                val device = (execution?.opt("actual") as? String)?.let { name -> " · $name" }.orEmpty()
-                val result = when {
-                    source == "Model" -> "命中"
-                    source == "Personal" && it.response != null -> "已返回，优先采用个人预测"
-                    source == "Personal" -> it.reason
-                    else -> reason ?: it.reason
+            val name = when (branch.getString("lane")) {
+                "Ngram" -> "个人预测"
+                "Neural" -> "轻量网络"
+                "General" -> {
+                    modelOutcome = reason
+                    val device = (execution?.opt("actual") as? String)?.let { " · $it" }.orEmpty()
+                    "${model?.optString("id")}$device"
                 }
-                add("${model?.optString("id")}$device · $result · ${it.elapsed} ms")
+                else -> continue
             }
+            steps.add("$name · $reason · ${branch.optLong("elapsed_us") / 1000} ms")
         }
+        val source = report.getString("source")
+        if (source == "Model") modelOutcome = "已显示预测候选"
         val path = buildList {
             if (steps.isNotEmpty()) add(steps.joinToString(" ∥ "))
             if (source == "Dictionary") add("词典 · 命中")
-            if (source == "Empty" && general) add(dictionaryMiss(config))
-            if (source == "Stale") add("已取消")
+            if (source == "Empty" && config.optBoolean("enabled")) add(dictionaryMiss(config))
         }.joinToString(" → ")
-        return PredictionOutcome(source, path, version.takeIf { source == "Personal" },
-            reason.takeIf { model != null && source != "Personal" }, execution,
-            personalAnswer?.timing, modelAnswer?.timing, finishUs)
+        return PredictionOutcome(source, path, version, modelOutcome, execution,
+            timings["Ngram"], timings["Neural"], timings["General"], report, finishUs)
     }
 
     companion object {

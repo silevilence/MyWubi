@@ -3,10 +3,10 @@ pub use core_engine::ffi::PROTOCOL_VERSION;
 mod shortcut_clock;
 static PERSONAL_CAPTURE: std::sync::OnceLock<personal_input::capture_endpoint::Endpoint> =
     std::sync::OnceLock::new();
-static PERSONAL_PREDICTOR: std::sync::OnceLock<Option<personal_input::predictor::Predictor>> =
-    std::sync::OnceLock::new();
-static SAMPLE_PREDICTOR: std::sync::OnceLock<Option<personal_input::predictor::Predictor>> =
-    std::sync::OnceLock::new();
+use core_engine::assistance::fusion::Lane;
+use personal_input::predictor::Queues;
+static PERSONAL_PREDICTOR: std::sync::LazyLock<Queues> = std::sync::LazyLock::new(Queues::default);
+static SAMPLE_PREDICTOR: std::sync::LazyLock<Queues> = std::sync::LazyLock::new(Queues::default);
 static PERSONAL_LEARNING: std::sync::OnceLock<Option<personal_input::background::Worker>> =
     std::sync::OnceLock::new();
 
@@ -27,7 +27,14 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
         } else {
             &PERSONAL_PREDICTOR
         };
+        let lane = if request["neural"].as_bool() == Some(true) {
+            Lane::Neural
+        } else {
+            Lane::Ngram
+        };
         let mut timing = None;
+        let mut peak = None;
+        let mut version = None;
         let value = match request["op"].as_str()? {
             "Warm" => {
                 let store = personal_input::store::Store::beside_config(std::path::Path::new(
@@ -48,9 +55,7 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
                 serde_json::to_value(worker.status()).ok()?
             }
             "Submit" => {
-                let worker = predictor
-                    .get_or_init(|| personal_input::predictor::Predictor::new().ok())
-                    .as_ref()?;
+                let worker = predictor.get(lane)?;
                 worker.submit_filtered(
                     std::path::PathBuf::from(request["root"].as_str()?),
                     serde_json::from_value(request["request"].clone()).ok()?,
@@ -60,31 +65,25 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
                 serde_json::Value::Null
             }
             "Poll" => {
-                let worker = predictor
-                    .get_or_init(|| personal_input::predictor::Predictor::new().ok())
-                    .as_ref()?;
+                let worker = predictor.get(lane)?;
                 let done = worker.take_timed(serde_json::from_value(request["key"].clone()).ok()?);
                 serde_json::to_value(done.map(|d| {
+                    version = worker.version();
+                    peak = d.neural_peak;
                     timing = Some(d.timing);
                     d.result
                 }))
                 .ok()?
             }
             "Invalidate" => {
-                if let Some(Some(worker)) = predictor.get() {
-                    worker.invalidate();
-                }
+                predictor.invalidate();
                 serde_json::Value::Null
             }
             _ => return None,
         };
-        let version = predictor
-            .get()
-            .and_then(|p| p.as_ref())
-            .and_then(|p| p.version());
         env.byte_array_from_slice(
             &serde_json::to_vec(
-                &serde_json::json!({"ok":true,"value":value,"model_version":version,"timing":timing}),
+                &serde_json::json!({"ok":true,"value":value,"model_version":version,"timing":timing,"neural_peak":peak}),
             )
             .ok()?,
         )

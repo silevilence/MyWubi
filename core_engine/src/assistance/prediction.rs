@@ -43,6 +43,13 @@ impl Lexicon {
     }
 
     pub fn recall_filtered(&self, prefix: &str, limit: usize, minimum: u8) -> Vec<Candidate> {
+        self.recall_scored(prefix, limit, minimum)
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect()
+    }
+
+    pub fn recall_scored(&self, prefix: &str, limit: usize, minimum: u8) -> Vec<(Candidate, f32)> {
         if limit == 0 {
             return Vec::new();
         }
@@ -103,12 +110,11 @@ impl Lexicon {
                 }
             }
         }
+        // Compare support before truncation so display count cannot inflate confidence.
+        let support =
+            |length: usize, weight: i64| weight.max(1) as u128 * (length * length) as u128;
+        let total: u128 = found.values().map(|&(n, w)| support(n, w)).sum();
         if minimum > 0 {
-            // Compare support before truncation, so the display count cannot
-            // inflate confidence. Shorter suffixes have weaker evidence.
-            let support =
-                |length: usize, weight: i64| weight.max(1) as u128 * (length * length) as u128;
-            let total: u128 = found.values().map(|&(n, w)| support(n, w)).sum();
             found.retain(|_, (n, w)| support(*n, *w) * 100 >= total * u128::from(minimum));
         }
         let mut items: Vec<_> = found.into_iter().collect();
@@ -122,12 +128,17 @@ impl Lexicon {
             .into_iter()
             .take(limit.min(64))
             .enumerate()
-            .map(|(id, (text, _))| Candidate {
-                expression_kind: None,
-                id: CandidateId(id),
-                text,
-                exact: true,
-                hints: Vec::new(),
+            .map(|(id, (text, (n, w)))| {
+                (
+                    Candidate {
+                        expression_kind: None,
+                        id: CandidateId(id),
+                        text,
+                        exact: true,
+                        hints: Vec::new(),
+                    },
+                    support(n, w) as f32 / total as f32,
+                )
             })
             .collect()
     }
@@ -171,10 +182,20 @@ pub fn valid_proposal(prefix: &str, value: &str) -> bool {
             .any(|start| prefix.ends_with(start))
 }
 
+/// Reject continuations that would duplicate text already after the caret.
+pub fn fits_right(word: &str, right: &str) -> bool {
+    right.is_empty()
+        || (!word.starts_with(right)
+            && !word
+                .char_indices()
+                .any(|(start, _)| right.starts_with(&word[start..])))
+}
+
 #[derive(Clone)]
 pub struct Prediction {
     pub query: QueryRevision,
     pub items: Vec<Candidate>,
+    pub origins: Vec<crate::session::PredictionSource>,
 }
 impl Prediction {
     pub fn new(items: Vec<Candidate>) -> Self {
@@ -184,6 +205,7 @@ impl Prediction {
                 version: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),
             },
             items,
+            origins: Vec::new(),
         }
     }
     pub fn window(&self, offset: usize, count: usize) -> CandidateWindow {

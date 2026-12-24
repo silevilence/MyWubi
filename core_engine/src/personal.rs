@@ -164,12 +164,22 @@ impl Event {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PredictionMode {
+    #[default]
+    Ngram,
+    Neural,
+    Both,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersonalConfig {
     pub collect: bool,
     pub learn: bool,
     pub predict: bool,
+    pub prediction_mode: PredictionMode,
     pub max_mb: u32,
     pub retention_days: u16,
 }
@@ -179,6 +189,7 @@ impl Default for PersonalConfig {
             collect: false,
             learn: false,
             predict: false,
+            prediction_mode: PredictionMode::Ngram,
             max_mb: 64,
             retention_days: 90,
         }

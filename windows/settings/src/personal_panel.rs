@@ -93,8 +93,16 @@ impl PersonalPanel {
                             value.get("model").filter(|m| !m.is_null()).map_or(
                                 "待积累/未就绪".into(),
                                 |m| format!(
-                                    "版本 {}，样本 {}，模型 {} 字节，更新时间 {}",
-                                    m["version"], m["samples"], m["bytes"], m["updated"]
+                                    "版本 {}，样本 {}，模型 {} 字节，更新时间 {}，轻量网络{}",
+                                    m["version"],
+                                    m["samples"],
+                                    m["bytes"],
+                                    m["updated"],
+                                    if m["network_ready"] == true {
+                                        "已就绪"
+                                    } else {
+                                        "待学习"
+                                    }
                                 )
                             ),
                             value.get("learning").filter(|v| !v.is_null()).map_or(
@@ -123,6 +131,19 @@ impl PersonalPanel {
             changed|=ui.checkbox(&mut settings.collect,"个人输入数据收集").changed();
             changed|=ui.checkbox(&mut settings.learn,"后台学习").changed();
             changed|=ui.checkbox(&mut settings.predict,"使用个人用预测模型").changed();
+            if settings.predict {
+                use core_engine::personal::PredictionMode;
+                ui.horizontal_wrapped(|ui| {
+                    for (mode,name) in [
+                        (PredictionMode::Ngram,"个人词频"),
+                        (PredictionMode::Neural,"轻量网络"),
+                        (PredictionMode::Both,"两路融合"),
+                    ] {
+                        changed|=ui.radio_value(&mut settings.prediction_mode,mode,name).changed();
+                    }
+                });
+                ui.small("轻量网络需要开启后台学习并更新个人模型。网络未就绪时可继续使用个人词频。");
+            }
             changed|=ui.add(egui::Slider::new(&mut settings.max_mb,1..=128).text("记录容量 MB")).changed();
             changed|=ui.add(egui::Slider::new(&mut settings.retention_days,1..=3650).text("保留天数")).changed();
             ui.small("三个开关独立，保存后生效。停止收集仍可使用已有模型。算法尚未通过真实个人数据的质量验收。");

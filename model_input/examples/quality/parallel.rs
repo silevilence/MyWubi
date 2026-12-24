@@ -1,0 +1,172 @@
+//! Persistent, in-memory replay queues. No sample, model or context is written
+//! to a profile. The ranks, deadline, filtering and fallback are production code.
+use super::{
+    IndexedModel, Lexicon, ModelSelection, Network, Result, ScoreRequest, Unavailable, Worker,
+};
+use core_engine::{
+    assistance::{
+        fusion::{Answer, Lane, Round},
+        PredictionResponse, ProposalResponse, RequestKey, PROTOCOL_VERSION,
+    },
+    personal::PredictionMode,
+    Config,
+};
+use std::{
+    sync::{mpsc, Arc},
+    time::Duration,
+};
+
+pub fn plan(method: &str, budget: u16, model: bool) -> Option<Config> {
+    use PredictionMode::*;
+    let (mode, general) = match method {
+        "fusion" => (Some(Both), true),
+        "no-general" => (Some(Both), false),
+        "no-neural" => (Some(Ngram), true),
+        "no-ngram" => (Some(Neural), true),
+        "general" => (None, true),
+        "only-ngram" => (Some(Ngram), false),
+        "only-neural" => (Some(Neural), false),
+        _ => return None,
+    };
+    let mut config = Config::default();
+    config.personal.predict = mode.is_some();
+    config.personal.prediction_mode = mode.unwrap_or_default();
+    config.prediction.enabled = true;
+    config.prediction.wait_ms = budget;
+    config.prediction.display_limit = 3;
+    // The actual package has already been validated by the model worker.
+    config.prediction.model = (general && model).then(|| ModelSelection {
+        id: "replay".into(),
+        version: "v1".into(),
+    });
+    Some(config)
+}
+
+struct Job {
+    key: RequestKey,
+    left: String,
+    right: String,
+    done: mpsc::Sender<Answer>,
+}
+type Inbox = mpsc::Sender<Job>;
+
+fn start(
+    lane: Lane,
+    predict: impl Fn(&str, &str) -> (Vec<String>, Option<f32>) + Send + 'static,
+) -> Inbox {
+    let (sender, receiver) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        for job in receiver {
+            let (words, neural_peak) = predict(&job.left, &job.right);
+            let result = Ok(PredictionResponse::Proposed(ProposalResponse {
+                protocol: PROTOCOL_VERSION,
+                key: job.key,
+                words,
+            }));
+            let _ = job.done.send(Answer {
+                lane,
+                result,
+                neural_peak,
+            });
+        }
+    });
+    sender
+}
+
+pub struct Replay<'a> {
+    config: &'a Config,
+    worker: Option<&'a Worker>,
+    lexicon: &'a Lexicon,
+    ngram: Option<Inbox>,
+    neural: Option<Inbox>,
+}
+impl<'a> Replay<'a> {
+    pub fn new(
+        config: &'a Config,
+        worker: Option<&'a Worker>,
+        lexicon: &'a Lexicon,
+        index: Option<Arc<IndexedModel>>,
+        network: Option<Arc<Network>>,
+    ) -> Self {
+        let ngram = index.map(|index| {
+            start(Lane::Ngram, move |left, right| {
+                (index.predict(left, right, 0), None)
+            })
+        });
+        let neural = network.map(|net| {
+            start(Lane::Neural, move |left, right| {
+                let words = net.ranked(left, right, 0);
+                let peak = words.first().map(|(_, p)| *p);
+                (words.into_iter().map(|(w, _)| w).collect(), peak)
+            })
+        });
+        Self {
+            config,
+            worker,
+            lexicon,
+            ngram,
+            neural,
+        }
+    }
+
+    pub fn run(&self, request: &ScoreRequest, right: &str) -> Result<(Vec<String>, bool)> {
+        let mut round = Round::new(self.config);
+        let (done, replies) = mpsc::channel();
+        let mut answers = Vec::new();
+        for &lane in round.pending() {
+            let inbox = match lane {
+                Lane::Ngram => &self.ngram,
+                Lane::Neural => &self.neural,
+                Lane::General => {
+                    self.worker
+                        .ok_or("general model missing")?
+                        .submit(request.clone())?;
+                    continue;
+                }
+                Lane::Dictionary => unreachable!(),
+            };
+            if let Some(inbox) = inbox {
+                inbox
+                    .send(Job {
+                        key: request.key,
+                        left: request.prefix.clone(),
+                        right: right.into(),
+                        done: done.clone(),
+                    })
+                    .map_err(|_| "replay worker stopped")?;
+            } else {
+                answers.push(Answer::failed(lane, Unavailable::MissingModel));
+            }
+        }
+        loop {
+            answers.extend(replies.try_iter());
+            if let Some(result) = self.worker.and_then(|w| w.take(request.key)) {
+                answers.push(Answer {
+                    lane: Lane::General,
+                    result,
+                    neural_peak: None,
+                });
+            }
+            if round.collect(std::mem::take(&mut answers), None) {
+                break;
+            }
+            // Wake immediately on personal recall. Use the same model poll
+            // interval as the historical baseline.
+            if let Ok(answer) = replies.recv_timeout(Duration::from_micros(200)) {
+                answers.push(answer);
+            }
+        }
+        let report = round.finish(request, self.config, Some(right), Some(self.lexicon));
+        let timeout = report
+            .lanes
+            .iter()
+            .any(|b| b.error == Some(Unavailable::Timeout));
+        if timeout {
+            if let Some(w) = self.worker {
+                w.invalidate();
+            }
+        }
+        let words = report.visible().map(|w| w.text.clone()).collect();
+        Ok((words, timeout))
+    }
+}

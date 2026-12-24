@@ -296,6 +296,13 @@ fn learning_permission_gates_publication_of_the_classifier() {
     cfg.personal.learn = true;
     cfg.save(&path).unwrap();
     api::execute(&path, api::Command::Train).unwrap();
+    assert_eq!(
+        api::execute(&path, api::Command::Status).unwrap()["model"]["network_ready"],
+        false
+    );
+    cfg.personal.prediction_mode = core_engine::personal::PredictionMode::Both;
+    cfg.save(&path).unwrap();
+    api::execute(&path, api::Command::Train).unwrap();
     let status = api::execute(&path, api::Command::Status).unwrap();
     assert_eq!(status["model"]["network_ready"], true);
     assert!(!status.to_string().contains("实验室"));
@@ -322,6 +329,8 @@ fn an_unreadable_optional_network_leaves_the_suffix_index_usable() {
 
 #[test]
 fn learned_network_handles_an_unseen_prefix_and_ignores_unconfirmed_labels() {
+    use core_engine::assistance::{fusion::Lane, PredictionResponse};
+    let _profile = PROFILE.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     let events = (1..=120)
@@ -351,6 +360,30 @@ fn learned_network_handles_an_unseen_prefix_and_ignores_unconfirmed_labels() {
     assert!(!network
         .predict("我们明天去", "图书馆", 0)
         .contains(&"图书馆".into()));
+    let queues = predictor::Queues::default();
+    let request = personal_request(1);
+    for lane in [Lane::Ngram, Lane::Neural] {
+        queues
+            .get(lane)
+            .unwrap()
+            .submit(store.root.clone(), request.clone(), Some(String::new()));
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    for lane in [Lane::Ngram, Lane::Neural] {
+        let worker = queues.get(lane).unwrap();
+        let done = loop {
+            if let Some(done) = worker.take_timed(request.key) {
+                break done;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(done.neural_peak.is_some(), lane == Lane::Neural);
+        assert!(matches!(done.result,Ok(PredictionResponse::Proposed(p)) if p.words[0]=="图书馆"));
+        assert_eq!(worker.version().as_deref(), Some(model.version.as_str()));
+    }
+    queues.invalidate();
+    assert!(queues.version(request.key.query).is_none());
 }
 
 #[test]
@@ -777,6 +810,7 @@ fn personal_confidence_precedes_truncation_and_requires_matching_right_context()
         sample_count: 20,
         algorithm: Algorithm::ExactSuffix,
         network: None,
+        network_evaluated: false,
         tokenizer: "unicode-scalar-v1".into(),
         evaluation: Default::default(),
         entries: [("市", 15), ("大学", 5)]
@@ -795,10 +829,18 @@ fn personal_confidence_precedes_truncation_and_requires_matching_right_context()
     assert!(model.predict_filtered("北京", "东", 1, 0).is_empty());
 }
 
+fn personal_request(id: u64) -> core_engine::assistance::ScoreRequest {
+    serde_json::from_value(serde_json::json!({
+        "protocol":1,"task":"Predict","language":"zh","prefix":"明天去","code":"","candidates":[],
+        "key":{"edit":{"session":1,"generation":1,"editor":1,"epoch":1,"runtime":1},
+            "query":{"engine":1,"version":1},"view":1,"context":1,"model":1,"config":1,"request":id}
+    }))
+    .unwrap()
+}
 #[test]
 fn resident_index_reuses_ordinary_commits_and_revalidates_knowledge_changes() {
     let _profile = PROFILE.lock().unwrap();
-    use core_engine::assistance::{PredictionResponse, ScoreRequest};
+    use core_engine::assistance::PredictionResponse;
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -808,11 +850,7 @@ fn resident_index_reuses_ordinary_commits_and_revalidates_knowledge_changes() {
     let keyboard = predictor::Predictor::new().unwrap();
     let preview = predictor::Predictor::new().unwrap();
     let predict = |worker: &predictor::Predictor, id: u64, right: &str| {
-        let request:ScoreRequest=serde_json::from_value(serde_json::json!({
-            "protocol":1,"task":"Predict","language":"zh","prefix":"明天去","code":"","candidates":[],
-            "key":{"edit":{"session":1,"generation":1,"editor":1,"epoch":1,"runtime":1},
-                "query":{"engine":1,"version":1},"view":1,"context":1,"model":1,"config":1,"request":id}
-        })).unwrap();
+        let request = personal_request(id);
         let key = request.key;
         worker.submit(store.root.clone(), request, Some(right.into()));
         let until = Instant::now() + Duration::from_secs(3);

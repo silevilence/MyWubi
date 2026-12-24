@@ -1,13 +1,14 @@
 //! Replaceable one-slot prediction queue, shared by the two platform adapters.
 use crate::{learning, store::Store};
 use core_engine::assistance::{
-    PredictionResponse, ProposalResponse, RequestKey, ScoreRequest, Unavailable, PROTOCOL_VERSION,
+    fusion::Lane, PredictionResponse, ProposalResponse, RequestKey, ScoreRequest, Unavailable,
+    PROTOCOL_VERSION,
 };
 use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
     },
     time::{Instant, SystemTime},
 };
@@ -147,6 +148,7 @@ pub struct Completed {
     key: RequestKey,
     model: Option<std::sync::Weak<Resident>>,
     pub result: Result<PredictionResponse, Unavailable>,
+    pub neural_peak: Option<f32>,
     pub timing: Timing,
 }
 #[derive(Default)]
@@ -161,12 +163,49 @@ pub struct Predictor {
     shared: Arc<(Mutex<State>, Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
+
+/// Each consumer owns two independent latest-request slots. The underlying
+/// immutable index (including the network) is shared across consumers.
+#[derive(Default)]
+pub struct Queues {
+    ngram: OnceLock<Option<Predictor>>,
+    neural: OnceLock<Option<Predictor>>,
+}
+impl Queues {
+    pub fn get(&self, lane: Lane) -> Option<&Predictor> {
+        let slot = match lane {
+            Lane::Ngram => &self.ngram,
+            Lane::Neural => &self.neural,
+            _ => return None,
+        };
+        slot.get_or_init(|| Predictor::spawn(lane).ok()).as_ref()
+    }
+    pub fn invalidate(&self) {
+        for slot in [&self.ngram, &self.neural] {
+            if let Some(Some(worker)) = slot.get() {
+                worker.invalidate();
+            }
+        }
+    }
+    pub fn version(&self, query: core_engine::candidates::QueryRevision) -> Option<String> {
+        [&self.ngram, &self.neural].into_iter().find_map(|slot| {
+            let state = slot.get()?.as_ref()?.shared.0.lock().ok()?;
+            state
+                .version
+                .clone()
+                .filter(|_| state.key.is_some_and(|k| k.query == query))
+        })
+    }
+}
 impl Predictor {
     pub fn new() -> std::io::Result<Self> {
+        Self::spawn(Lane::Ngram)
+    }
+    fn spawn(lane: Lane) -> std::io::Result<Self> {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let worker = shared.clone();
         let thread = std::thread::Builder::new()
-            .name("personal-predict".into())
+            .name(format!("personal-{lane:?}"))
             .spawn(move || loop {
                 let job = {
                     let Ok(mut s) = worker.0.lock() else { return };
@@ -185,15 +224,28 @@ impl Predictor {
                     ..Timing::default()
                 };
                 let mut current = None;
+                let mut neural_peak = None;
                 let result = (|| {
                     let right = job.right.ok_or(Unavailable::Capability)?;
                     let model = resident(&Store::new(job.root), &mut timing)
                         .map_err(|_| Unavailable::MissingModel)?;
                     current = Some(Arc::downgrade(&model));
                     let start = Instant::now();
-                    let words = model
-                        .index
-                        .predict(&job.request.prefix, &right, job.minimum);
+                    let words = if lane == Lane::Neural {
+                        let network = model
+                            .index
+                            .0
+                            .network
+                            .as_ref()
+                            .ok_or(Unavailable::MissingModel)?;
+                        let ranked = network.ranked(&job.request.prefix, &right, job.minimum);
+                        neural_peak = ranked.first().map(|(_, p)| *p);
+                        ranked.into_iter().map(|(word, _)| word).collect()
+                    } else {
+                        model
+                            .index
+                            .predict(&job.request.prefix, &right, job.minimum)
+                    };
                     timing.lookup_us = micros(start);
                     Ok(PredictionResponse::Proposed(ProposalResponse {
                         protocol: PROTOCOL_VERSION,
@@ -206,6 +258,7 @@ impl Predictor {
                         s.result = Some(Completed {
                             key: job.request.key,
                             result,
+                            neural_peak,
                             timing,
                             model: current,
                         });

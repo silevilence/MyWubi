@@ -11,7 +11,7 @@ import android.os.Looper
 import android.os.PowerManager
 import org.json.JSONObject
 
-/** Rust owns one bounded worker. This controller only exchanges small messages
+/** Rust owns the bounded workers. This controller only exchanges small messages
  * and polls on the main looper; no model I/O or inference runs on that looper. */
 class PredictionController(
     private val context: Context,
@@ -111,7 +111,8 @@ class PredictionController(
             return
         }
         route = null
-        published = outcome
+        // Per-word diagnostics belong to an explicit preview, never the keyboard history.
+        published = outcome.copy(report = null)
         if (outcome.source != "Stale") {
             LastPredictionDevice.path = outcome.path
             current.model?.let { model ->
@@ -125,7 +126,7 @@ class PredictionController(
         val identity = root + config.toString() + OnnxRuntime.status.value.name + NpuValidation.revision.get()
         if (configuredFor != identity) {
             closeModel()
-            val ok = workers.model("Configure", "root" to root, "config" to config).getBoolean("ok")
+            val ok = workers.model("Configure", "root" to root, "config" to config.forRecall()).getBoolean("ok")
             if (reportedConfiguration != (identity to ok)) {
                 reportedConfiguration = identity to ok
                 modelConfigured(ok)

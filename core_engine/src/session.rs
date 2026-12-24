@@ -1,4 +1,5 @@
 //! Two-phase host editing. Legacy processing advances before callbacks; touch waits for ack.
+use crate::assistance::fusion;
 use crate::{candidates::*, runtime::RuntimeSnapshot, *};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -197,7 +198,7 @@ pub struct Session {
     retry_time: Option<RetryTime>,
     clock: Arc<dyn crate::shortcut_time::Clock>,
     personal_right: Option<String>,
-    prediction_wait: Option<(crate::assistance::ScoreRequest, std::time::Instant)>,
+    prediction_wait: Option<(crate::assistance::ScoreRequest, fusion::Round)>,
     resources: Arc<RuntimeSnapshot>,
     prediction_dict: Arc<Dictionary>,
     prediction: Option<crate::assistance::prediction::Prediction>,
@@ -667,19 +668,25 @@ impl Session {
         {
             return;
         }
-        let Some(lexicon) = self.prediction_dict.prediction_for_input() else {
-            return;
-        };
+        let lexicon = self.prediction_dict.prediction_for_input();
         let settings = &self.config.prediction;
-        let asynchronous = settings.model.is_some() || self.config.personal.predict;
+        let asynchronous =
+            fusion::Lane::General.enabled(&self.config) || self.config.personal.predict;
         let items = if asynchronous {
-            lexicon.recall(self.prefix.prefix(), usize::from(settings.max_candidates))
-        } else {
+            // A still-warming lexicon must not prevent an independent proposal.
+            lexicon
+                .map(|index| {
+                    index.recall(self.prefix.prefix(), usize::from(settings.max_candidates))
+                })
+                .unwrap_or_default()
+        } else if let Some(lexicon) = lexicon {
             lexicon.recall_filtered(
                 self.prefix.prefix(),
                 self.config.prediction_limit(),
                 settings.min_confidence,
             )
+        } else {
+            return;
         };
         if !items.is_empty() || (asynchronous && !self.prefix.prefix().trim().is_empty()) {
             let prediction = crate::assistance::prediction::Prediction::new(items);
@@ -709,13 +716,7 @@ impl Session {
                         })
                         .collect(),
                 };
-                self.prediction_wait = Some((
-                    request,
-                    std::time::Instant::now()
-                        + std::time::Duration::from_millis(u64::from(
-                            self.config.prediction.wait_ms,
-                        )),
-                ));
+                self.prediction_wait = Some((request, fusion::Round::new(&self.config)));
                 self.view = SessionView::default();
             } else {
                 self.view = prediction.view();
@@ -745,8 +746,9 @@ impl Session {
         self.personal_right = right.map(str::to_owned);
     }
     pub fn prediction_remaining_ms(&self) -> Option<u64> {
-        self.prediction_wait.as_ref().map(|(_, deadline)| {
-            deadline
+        self.prediction_wait.as_ref().map(|(_, round)| {
+            round
+                .deadline
                 .saturating_duration_since(std::time::Instant::now())
                 .as_millis() as u64
         })
@@ -754,8 +756,83 @@ impl Session {
     pub fn prediction_overdue(&self) -> bool {
         self.prediction_wait
             .as_ref()
-            .is_some_and(|(_, deadline)| std::time::Instant::now() >= *deadline)
+            .is_some_and(|(_, round)| std::time::Instant::now() >= round.deadline)
     }
+    pub fn pending_lanes(&self) -> &[fusion::Lane] {
+        self.prediction_wait
+            .as_ref()
+            .map_or(&[], |(_, round)| round.pending())
+    }
+
+    /// Collect only answers belonging to this acknowledged edit. The order is
+    /// invisible until the final result, and selection IDs never change afterwards.
+    pub fn advance_prediction(
+        &mut self,
+        key: assistance::RequestKey,
+        answers: Vec<fusion::Answer>,
+        stop: Option<assistance::Unavailable>,
+    ) -> fusion::Progress {
+        use fusion::Progress;
+        if key.edit != self.token() || key.context != self.prefix.generation() {
+            return Progress::Stale;
+        }
+        let Some((request, round)) = self.prediction_wait.as_mut() else {
+            return Progress::Stale;
+        };
+        if request.key != key {
+            return Progress::Stale;
+        }
+        if !round.collect(answers, stop) {
+            return Progress::Pending;
+        }
+        let Some((request, round)) = self.prediction_wait.take() else {
+            return Progress::Stale;
+        };
+        let Some(prediction) = self.prediction.as_mut().filter(|p| p.query == key.query) else {
+            return Progress::Stale;
+        };
+        let report = round.finish(
+            &request,
+            &self.config,
+            self.personal_right.as_deref(),
+            self.prediction_dict.prediction_for_input(),
+        );
+        prediction.origins = report.visible().map(|item| item.source()).collect();
+        prediction.items = report
+            .visible()
+            .enumerate()
+            .map(|(id, item)| Candidate {
+                expression_kind: None,
+                id: CandidateId(id),
+                text: item.text.clone(),
+                exact: true,
+                hints: Vec::new(),
+            })
+            .collect();
+        if prediction.items.is_empty() {
+            self.prediction = None;
+            self.view = SessionView::default();
+        } else {
+            self.view = prediction.view();
+        }
+        Progress::Complete(report)
+    }
+
+    pub fn prediction_origin(&self, index: usize) -> Option<PredictionSource> {
+        self.prediction
+            .as_ref()
+            .filter(|_| self.has_prediction())
+            .and_then(|p| {
+                p.items.get(index)?;
+                Some(
+                    p.origins
+                        .get(index)
+                        .copied()
+                        .unwrap_or(PredictionSource::Dictionary),
+                )
+            })
+    }
+
     pub fn expire_prediction(&mut self) -> bool {
         if self.prediction_overdue() {
             let key = self.prediction_wait.as_ref().unwrap().0.key;
@@ -814,7 +891,8 @@ impl Session {
         {
             return None;
         }
-        let (mut request, deadline) = self.prediction_wait.take()?;
+        let (mut request, round) = self.prediction_wait.take()?;
+        let deadline = round.deadline;
         if self.token() != request.key.edit || self.prefix.generation() != request.key.context {
             self.prediction = None;
             return None;

@@ -3,6 +3,8 @@
 mod corpus;
 #[path = "quality/metrics.rs"]
 mod metrics;
+#[path = "quality/parallel.rs"]
+mod parallel;
 use core_engine::{
     assistance::{
         prediction::{rank_personal, Lexicon},
@@ -19,7 +21,7 @@ use personal_input::network::Network;
 use serde_json::{json, Value};
 use std::{
     path::Path,
-    sync::atomic::AtomicBool,
+    sync::{atomic::AtomicBool, Arc},
     time::{Duration, Instant},
 };
 
@@ -97,13 +99,20 @@ fn replay(
     method: &str,
     budget_ms: u16,
 ) -> Result<Value> {
-    let algorithm = match method {
+    use core_engine::assistance::fusion::Lane;
+    let plan = parallel::plan(method, budget_ms, worker.is_some());
+    let selection = match plan.as_ref() {
+        Some(c) if Lane::Ngram.enabled(c) => "ngram",
+        Some(_) => "dictionary",
+        None => method,
+    };
+    let algorithm = match selection {
         "dictionary" | "neural" => None,
         "exact" => Some(Algorithm::ExactSuffix),
         "backoff" => Some(Algorithm::Backoff),
         "interpolated" | "incremental" => Some(Algorithm::Interpolated),
         "recent" => Some(Algorithm::Recent),
-        "baseline" | "ngram" => {
+        "baseline" | "ngram" | "calibrate" => {
             let mut train: Vec<_> = data
                 .train
                 .iter()
@@ -139,6 +148,68 @@ fn replay(
         "split":[data.train.len(),data.validation.len(),data.test.len()]
     });
     let mut validation = Groups::new(&data.train);
+    if method == "calibrate" {
+        let index = algorithm
+            .map(|a| learning::replay_model(&data.train, a))
+            .transpose()?
+            .flatten()
+            .map(IndexedModel::new);
+        let network = Network::validated(&data.train);
+        let mut counts = std::collections::BTreeMap::<&str, [usize; 2]>::new();
+        let mut timeouts = 0;
+        for sample in &data.validation {
+            let mut observe = |lane: &'static str, word: &str| {
+                let pair = counts.entry(lane).or_default();
+                pair[0] += usize::from(word == sample.target);
+                pair[1] += 1;
+            };
+            if let Some(index) = &index {
+                if let Some(first) = index.predict(&sample.left, &sample.right, 0).first() {
+                    observe("Ngram", first);
+                }
+            }
+            if let Some(net) = &network {
+                if let Some((text, p)) = net.ranked(&sample.left, &sample.right, 0).first() {
+                    observe(
+                        if *p >= 0.5 {
+                            "NeuralStrong"
+                        } else {
+                            "NeuralWeak"
+                        },
+                        text,
+                    );
+                }
+            }
+            if let Some(worker) = worker {
+                request.key.request += 1;
+                request.key.context += 1;
+                request.prefix.clone_from(&sample.left);
+                request.candidates = lexicon
+                    .recall(&sample.left, 16)
+                    .into_iter()
+                    .map(|c| ScoringCandidate {
+                        id: c.id,
+                        text: c.text,
+                    })
+                    .collect();
+                let deadline = Instant::now() + Duration::from_millis(budget_ms.into());
+                worker.submit(request.clone())?;
+                match general_words(worker, &request, deadline) {
+                    Ok(words) => {
+                        if let Some(first) = words.first() {
+                            observe("General", first);
+                        }
+                    }
+                    Err(Unavailable::Timeout) => timeouts += 1,
+                    Err(Unavailable::LowConfidence | Unavailable::Empty) => (),
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
+        report["validation_hits_and_displays"] = json!(counts);
+        report["timeouts"] = json!(timeouts);
+        return Ok(report);
+    }
     let mut test = Groups::new(&data.train);
     let mut neural_test = Groups::new(&data.train);
     for sparse in [false, true] {
@@ -158,17 +229,23 @@ fn replay(
             (None, Some(a)) => learning::replay_model(train, a)?,
             _ => None,
         }
-        .map(IndexedModel::new);
+        .map(IndexedModel::new)
+        .map(Arc::new);
         if !sparse {
             report["fit_us"] = json!(fit_start.elapsed().as_micros());
         }
         let fit_start = Instant::now();
-        let network = (method == "neural")
-            .then(|| Network::validated(train))
-            .flatten();
-        if let Some(net) = network.as_ref() {
+        let network = (method == "neural"
+            || plan.as_ref().is_some_and(|c| Lane::Neural.enabled(c)))
+        .then(|| Network::validated(train))
+        .flatten()
+        .map(Arc::new);
+        if let Some(net) = network.as_deref() {
             report["network"] = json!({"fit_us":fit_start.elapsed().as_micros(), "parameter_bytes":net.parameter_bytes(), "file_bytes":serde_json::to_vec(net)?.len()});
         }
+        let runner = plan
+            .as_ref()
+            .map(|c| parallel::Replay::new(c, worker, lexicon, fitted.clone(), network.clone()));
         for (samples, groups, is_test) in [
             (&data.validation, &mut validation, false),
             (&data.test, &mut test, true),
@@ -194,6 +271,11 @@ fn replay(
                         text: c.text,
                     })
                     .collect();
+                if let Some(queues) = &runner {
+                    let (words, timeout) = queues.run(&request, &sample.right)?;
+                    groups.record(sample, &words, start.elapsed(), timeout, sparse);
+                    continue;
+                }
                 if let Some(worker) = worker {
                     worker.submit(request.clone())?;
                 }
@@ -248,7 +330,7 @@ fn replay(
     }
     report["validation"] = validation.report();
     report["test"] = test.report();
-    if report.get("network").is_some() {
+    if method == "neural" && report.get("network").is_some() {
         report["network"]["test_without_fallback"] = neural_test.report();
     }
     report["peak_bytes"] = json!(metrics::peak_bytes());
@@ -272,9 +354,11 @@ fn main() -> Result<()> {
     let dictionary = Dictionary::load(table)?;
     let lexicon = dictionary.prediction_lexicon();
     let start = Instant::now();
-    let worker = (model != "-" && method != "dictionary")
-        .then(|| preload(Path::new(model), budget))
-        .transpose()?;
+    let worker = (model != "-"
+        && method != "dictionary"
+        && parallel::plan(method, budget, true).is_none_or(|c| c.prediction.model.is_some()))
+    .then(|| preload(Path::new(model), budget))
+    .transpose()?;
     let preload_ms = start.elapsed().as_millis();
     let mut report = replay(&data, lexicon, worker.as_ref(), method, budget)?;
     report["preload_ms"] = json!(preload_ms);
@@ -305,6 +389,29 @@ mod tests {
                 "timeout":0.25,"first_p50_us":20.0,"first_p95_us":30.0
             })
         );
+    }
+
+    #[test]
+    fn same_samples_can_run_with_each_omitted_lane() {
+        let data = Corpus::authored().unwrap();
+        let lexicon = Lexicon::new(&[]);
+        for method in [
+            "fusion",
+            "no-general",
+            "no-ngram",
+            "no-neural",
+            "only-neural",
+            "only-ngram",
+            "general",
+        ] {
+            let report = replay(&data, &lexicon, None, method, 200).unwrap();
+            assert_eq!(report["test"]["all"]["samples"], 100);
+            assert_eq!(report["test"]["sparse"]["samples"], 100);
+            assert_eq!(report["test"]["all"]["timeout"], 0.0);
+            if matches!(method, "fusion" | "no-general") {
+                assert!(report["test"]["repeated"]["top3"].as_f64().unwrap() >= 0.9);
+            }
+        }
     }
 
     #[test]

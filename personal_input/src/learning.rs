@@ -47,6 +47,8 @@ pub struct Model {
         deserialize_with = "crate::network::optional"
     )]
     pub network: Option<Network>,
+    #[serde(default)]
+    pub network_evaluated: bool,
     pub evaluation: Metrics,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -106,14 +108,7 @@ fn suffix(text: &str, length: usize) -> String {
 fn prefix(text: &str, length: usize) -> String {
     text.chars().take(length).collect()
 }
-/// A continuation must not insert a second copy of text already at the caret.
-pub fn fits_right(word: &str, right: &str) -> bool {
-    right.is_empty()
-        || (!word.starts_with(right)
-            && !word
-                .char_indices()
-                .any(|(start, _)| right.starts_with(&word[start..])))
-}
+pub use core_engine::assistance::prediction::fits_right;
 impl Model {
     pub fn predict(&self, left: &str, right: &str, limit: usize) -> Vec<String> {
         self.predict_filtered(left, right, limit, 0)
@@ -294,6 +289,7 @@ fn fit(
         sample_count: samples.len(),
         algorithm,
         network: None,
+        network_evaluated: false,
         tokenizer: "unicode-scalar-v1".into(),
         entries: counts
             .into_iter()
@@ -547,7 +543,7 @@ pub fn load(store: &Store) -> Result<Model> {
     validated_model(&path, &store.load_locked()?)
 }
 pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
-    train_checked(store, cancel, || Ok(()))
+    train_checked(store, cancel, || Ok(true))
 }
 pub(crate) fn train_configured(
     store: &Store,
@@ -555,22 +551,21 @@ pub(crate) fn train_configured(
     config: &std::path::Path,
 ) -> Result<Model> {
     train_checked(store, cancel, || {
-        if !core_engine::Config::load(config)
+        let settings = core_engine::Config::load(config)
             .map_err(|_| Error::Invalid("配置读取失败"))?
-            .personal
-            .learn
-        {
+            .personal;
+        if !settings.learn {
             return Err(Error::Invalid("后台学习已暂停，请开启并保存后更新"));
         }
-        Ok(())
+        Ok(settings.prediction_mode != core_engine::personal::PredictionMode::Ngram)
     })
 }
 fn train_checked(
     store: &Store,
     cancel: &AtomicBool,
-    permission: impl Fn() -> Result<()>,
+    permission: impl Fn() -> Result<bool>,
 ) -> Result<Model> {
-    permission()?;
+    let evaluate_network = permission()?;
     let _training = {
         use fs2::FileExt;
         std::fs::create_dir_all(&store.root)?;
@@ -594,7 +589,7 @@ fn train_checked(
     };
     let hash = digest(&serde_json::to_vec(&state.events)?);
     if let Some(model) = &old {
-        if model.data_hash == hash {
+        if model.data_hash == hash && (!evaluate_network || model.network_evaluated) {
             return Ok(model.clone());
         }
     }
@@ -620,7 +615,10 @@ fn train_checked(
     }
     let comparison = compare(&samples.kept, cancel, deadline)?;
     let metrics = comparison.metrics(comparison.selected).clone();
-    if let Some(old) = &old {
+    // Enabling the optional network on an unchanged store has no fresh
+    // events. Keep the validated suffix index untouched in that case.
+    let unchanged = old.as_ref().filter(|model| model.data_hash == hash);
+    if let Some(old) = old.as_ref().filter(|_| unchanged.is_none()) {
         let (training, validation) = samples.kept.split_at(comparison.training);
         let fresh: Vec<_> = validation
             .iter()
@@ -641,25 +639,35 @@ fn train_checked(
             return Err(Error::Invalid("新模型未通过防退化检查，保留原模型"));
         }
     }
-    let mut model = fit_or_update(
-        old.as_ref(),
-        &samples.kept,
-        comparison.selected,
-        cancel,
-        deadline,
-    )?;
-    model.data_hash = hash;
-    model.data_epoch = state.data_epoch;
-    model.evaluation = metrics;
+    let mut model = if let Some(previous) = unchanged {
+        let mut current = previous.clone();
+        current.version = crate::identity()?;
+        current
+    } else {
+        let mut current = fit_or_update(
+            old.as_ref(),
+            &samples.kept,
+            comparison.selected,
+            cancel,
+            deadline,
+        )?;
+        current.data_hash = hash;
+        current.data_epoch = state.data_epoch;
+        current.evaluation = metrics;
+        current
+    };
     // The optional classifier shares the same event identities, retirement
     // epoch and rollback file. It cannot extend the batch or model budgets.
     let net_deadline = deadline - Duration::from_millis(150);
-    model.network =
-        Network::candidate(&samples.kept, old.as_ref(), cancel, net_deadline).or_else(|| {
-            old.as_ref()
-                .filter(|m| m.trained_events.is_subset(&model.trained_events))
-                .and_then(|m| m.network.clone())
-        });
+    model.network_evaluated = evaluate_network;
+    if evaluate_network {
+        model.network = Network::candidate(&samples.kept, old.as_ref(), cancel, net_deadline)
+            .or_else(|| {
+                old.as_ref()
+                    .filter(|m| m.trained_events.is_subset(&model.trained_events))
+                    .and_then(|m| m.network.clone())
+            });
+    }
     let mut bytes = serde_json::to_vec(&model)?;
     if bytes.len() > MAX_MODEL_BYTES && model.network.take().is_some() {
         bytes = serde_json::to_vec(&model)?;
@@ -681,7 +689,9 @@ fn train_checked(
     {
         return Err(Error::Invalid("训练期间数据已替换或任务已暂停"));
     }
-    permission()?;
+    if permission()? != evaluate_network {
+        return Err(Error::Invalid("训练期间预测设置已变更，保留原模型"));
+    }
     if let Some(old) = old {
         core_engine::data::atomic_write(
             &store.root.join("previous-model.json"),
@@ -777,6 +787,7 @@ mod index_tests {
             sample_count: 20,
             algorithm: Algorithm::Backoff,
             network: None,
+            network_evaluated: false,
             tokenizer: "unicode-scalar-v1".into(),
             entries,
             evaluation: Default::default(),

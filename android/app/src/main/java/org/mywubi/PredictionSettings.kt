@@ -47,13 +47,23 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
     }
     SettingToggle("个人预测", personal, !model.busy) { model.change("personal", "predict", it) }
     if (personal) {
+        val mode = config.getJSONObject("personal").optString("prediction_mode", "ngram")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("ngram" to "个人词频", "neural" to "轻量网络", "both" to "两路融合").forEach { (key, label) ->
+                FilterChip(
+                    selected = key == mode, enabled = !model.busy,
+                    onClick = { model.change("personal", "prediction_mode", key) },
+                    label = { Text(label) }, modifier = Modifier.weight(1f)
+                )
+            }
+        }
         LaunchedEffect(Unit) { model.refreshPersonalReadiness() }
         Text(model.personalReadiness.ifBlank { "正在读取个人模型状态…" },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
     }
     SettingToggle("通用预测（含词典）", enabled, !model.busy) { model.change("prediction", "enabled", it) }
     Text(when {
-        personal && enabled && selected != null -> "个人预测和模型同时运行，优先用个人结果。两边都没有合适的词时，再用词典。"
+        personal && enabled && selected != null -> "个人预测和通用模型同时运行。相同的词合并计分，按综合得分排序。都没有合适的词时再查词典。"
         personal && enabled -> "先查个人习惯。没有合适的词时，按上方顺序继续。"
         personal -> "只查个人习惯。未学到相关用法时，候选栏会留空。"
         enabled -> "上屏后按顺序预测。空格选第一项，继续打码会收起预测。"
@@ -79,7 +89,7 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
             onValueChangeFinished = { if (draftConfidence != confidence) model.change("prediction", "min_confidence", draftConfidence) },
             steps = 99, valueRange = 0f..100f, enabled = !model.busy)
         Text("先过滤低分词，再限制数量。分数越高，显示越少。0 仅保留模型自带的筛选规则。")
-        Text("个人和词典看匹配权重占比，打分模型看相对分数，生成模型看整次生成的词元概率。各来源分别判断，分数不代表正确率。",
+        Text("同一个词被多路推荐时会加分。最低置信度按合并后的得分筛选，词典回退按匹配权重筛选。得分不代表正确率。",
             style = MaterialTheme.typography.bodySmall)
     }
     PersonalSettings(model, config)

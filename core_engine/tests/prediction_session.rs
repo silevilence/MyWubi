@@ -629,6 +629,111 @@ fn prediction_commit_keeps_the_entire_confirmed_prefix() {
     }
 }
 
+#[test]
+fn three_routes_publish_one_order_with_joint_support_and_stable_selection() {
+    use core_engine::assistance::{fusion::*, PredictionResponse, ProposalResponse};
+    for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
+        let mut r = runtime(true, 1);
+        r.config.personal.predict = true;
+        r.config.personal.prediction_mode = personal::PredictionMode::Both;
+        r.config.prediction.model = Some(config::ModelSelection {
+            id: "local".into(),
+            version: "v1".into(),
+        });
+        r.config.prediction.display_limit = 2;
+        let mut s = Session::new(&r, profile, HostContext::default());
+        s.observe_personal_right(Some(""));
+        apply(&mut s, Action::InsertLiteral("明天去".into()));
+        let key = s.prediction_request().unwrap().key;
+        let reply = |lane, words: &[&str]| Answer {
+            lane,
+            neural_peak: (lane == Lane::Neural).then_some(0.9),
+            result: Ok(PredictionResponse::Proposed(ProposalResponse {
+                protocol: 1,
+                key,
+                words: words.iter().map(|w| (*w).into()).collect(),
+            })),
+        };
+        assert!(matches!(
+            s.advance_prediction(key, vec![reply(Lane::General, &["公园", "医院"])], None),
+            Progress::Pending
+        ));
+        assert!(!s.has_prediction());
+        let Progress::Complete(report) = s.advance_prediction(
+            key,
+            vec![
+                reply(Lane::Ngram, &["公园", "学校"]),
+                reply(Lane::Neural, &["公园"]),
+            ],
+            None,
+        ) else {
+            panic!("waiting after all lanes completed")
+        };
+        assert_eq!(report.ranking[0].text, "公园");
+        assert_eq!(report.ranking[0].contributions.len(), 3);
+        assert_eq!(
+            report.ranking.iter().filter(|w| w.rank.is_some()).count(),
+            2
+        );
+        assert_eq!(s.candidate_window(0, 10).total, 2);
+        assert!(matches!(
+            s.advance_prediction(key, vec![reply(Lane::General, &["晚霞"])], None),
+            Progress::Stale
+        ));
+        assert!(
+            matches!(apply(&mut s,Action::Space),EditSessionOp::CommitAndReplace{text,..} if text=="公园")
+        );
+    }
+}
+#[test]
+fn fusion_holds_ready_general_answer_through_timeout_and_forgets_interrupted_edits() {
+    use core_engine::assistance::{fusion::*, *};
+    for cancel in ["deadline", "typing", "cursor", "right"] {
+        let mut s = routed_session(true, 0);
+        let key = s.prediction_request().unwrap().key;
+        let reply = |lane, word: &str| Answer {
+            lane,
+            neural_peak: None,
+            result: Ok(PredictionResponse::Proposed(ProposalResponse {
+                key,
+                protocol: PROTOCOL_VERSION,
+                words: vec![word.into()],
+            })),
+        };
+        assert!(matches!(
+            s.advance_prediction(key, vec![reply(Lane::General, "晴空")], None),
+            Progress::Pending
+        ));
+        assert!(!s.has_prediction());
+        match cancel {
+            "typing" => {
+                apply(&mut s, Action::InputCode('b'));
+            }
+            "cursor" => {
+                s.observe_prefix(0, 0, Some("光标已移动"));
+            }
+            "right" => {
+                s.observe_personal_right(Some("右边"));
+            }
+            _ => std::thread::sleep(std::time::Duration::from_millis(215)),
+        }
+        let result = s.advance_prediction(key, vec![reply(Lane::Ngram, "迟到")], None);
+        if cancel == "deadline" {
+            let Progress::Complete(report) = result else {
+                panic!("missing fallback")
+            };
+            assert_eq!(report.lanes[0].error, Some(Unavailable::Timeout));
+            assert_eq!(s.prediction_origin(0), Some(PredictionSource::Model));
+            assert_eq!(s.candidate_window(0, 2).candidates[0].text, "晴空");
+            assert!(
+                matches!(apply(&mut s,Action::Space),EditSessionOp::CommitAndReplace{text,..} if text=="晴空")
+            );
+        } else {
+            assert!(matches!(result, Progress::Stale));
+            assert!(!s.waiting_for_prediction() && !s.has_prediction());
+        }
+    }
+}
 fn routed_session(general: bool, minimum: u8) -> Session {
     let mut r = runtime(general, 1);
     r.config.personal.predict = true;

@@ -3,6 +3,11 @@
 use crate::candidate_data::{CandidateData, CandidateItem, ScreenPoint, ThemeSnapshot};
 use crate::RuntimeSnapshot;
 use arc_swap::ArcSwap;
+use core_engine::assistance::{
+    fusion::{Answer, Lane, Progress},
+    Unavailable,
+};
+use core_engine::session::PredictionSource;
 use core_engine::session::{
     AckStatus, HostContext, HostOutcome, PreparedEdit, Session, SessionStatus,
 };
@@ -37,7 +42,7 @@ impl EditFailure for SessionEditError {
 }
 
 pub(crate) struct InputSession {
-    personal_predictor: Mutex<Option<personal_input::predictor::Predictor>>,
+    personal_predictor: personal_input::predictor::Queues,
     personal: Mutex<Option<personal_input::capture::Capture>>,
     model: Mutex<Option<crate::model_client::Client>>,
     core: Mutex<Session>,
@@ -49,7 +54,7 @@ impl InputSession {
         candidates: Arc<ArcSwap<CandidateData>>,
     ) -> Self {
         let session = Self {
-            personal_predictor: Mutex::new(None),
+            personal_predictor: Default::default(),
             personal: Mutex::new(if snapshot.config.personal.collect {
                 personal_input::capture::Capture::new(snapshot.config_path.clone()).ok()
             } else {
@@ -80,9 +85,7 @@ impl InputSession {
     }
     fn prepare_model(&self) {
         let core = self.core.lock();
-        if !core.config().personal.predict
-            && core.config().prediction.enabled
-            && core.config().prediction.model.is_some()
+        if Lane::General.enabled(core.config())
             && core.config().prediction.loading == core_engine::config::ModelLoading::PreloadKeep
         {
             let mut client = self.model.lock();
@@ -90,7 +93,10 @@ impl InputSession {
                 *client = crate::model_client::Client::new().ok();
             }
             if let Some(client) = client.as_ref() {
-                client.prepare(core.model_store_path(), core.config().prediction.clone());
+                client.prepare(
+                    core.model_store_path(),
+                    core.config().prediction.for_recall(),
+                );
             }
         }
     }
@@ -172,9 +178,7 @@ impl InputSession {
         handled
     }
     pub fn clear_prediction_context(&self) {
-        if let Some(predictor) = self.personal_predictor.lock().as_ref() {
-            predictor.invalidate();
-        }
+        self.personal_predictor.invalidate();
         if let Some(client) = self.model.lock().as_ref() {
             client.invalidate();
         }
@@ -189,73 +193,82 @@ impl InputSession {
         }
     }
     pub fn abandon_prediction(&self) {
-        let mut core = self.core.lock();
-        if let Some(request) = core.prediction_request() {
-            core.complete_prediction(
-                request.key,
-                Err(core_engine::assistance::Unavailable::Cancelled),
-            );
-        }
-        if let Some(client) = self.model.lock().as_ref() {
-            client.invalidate();
-        }
+        self.clear_prediction_context();
     }
     pub fn pump_prediction(&self) -> bool {
         self.prepare_model();
         let mut core = self.core.lock();
-        let mut changed = core.expire_prediction();
-        if let Some(request) = core.prediction_request() {
-            if core.config().personal.predict {
-                let mut personal = self.personal_predictor.lock();
-                if personal.is_none() {
-                    *personal = personal_input::predictor::Predictor::new().ok();
+        let Some(request) = core.prediction_request() else {
+            self.personal_predictor.invalidate();
+            if let Some(client) = self.model.lock().as_ref() {
+                if Lane::General.enabled(core.config()) {
+                    client.invalidate();
+                } else {
+                    client.release();
                 }
-                if let (Some(predictor), Some(root)) =
-                    (personal.as_ref(), core.personal_store_path())
-                {
-                    predictor.submit_filtered(
+            }
+            return false;
+        };
+        let mut answers = Vec::new();
+        if !core.prediction_overdue() {
+            // Submit every outstanding lane before polling any one of them.
+            // Each latest-only queue ignores a repeat of the same request.
+            for &lane in core.pending_lanes() {
+                if lane == Lane::General {
+                    let mut slot = self.model.lock();
+                    if slot.is_none() {
+                        *slot = crate::model_client::Client::new().ok();
+                    }
+                    if let Some(client) = slot.as_ref() {
+                        client.submit(
+                            core.model_store_path(),
+                            core.config().prediction.for_recall(),
+                            request.clone(),
+                        );
+                    } else {
+                        answers.push(Answer::failed(lane, Unavailable::Load));
+                    }
+                } else if let (Some(worker), Some(root)) = (
+                    self.personal_predictor.get(lane),
+                    core.personal_store_path(),
+                ) {
+                    worker.submit(
                         root,
                         request.clone(),
                         core.personal_right().map(str::to_owned),
-                        core.config().prediction.min_confidence,
                     );
-                    if let Some(result) = predictor.take(request.key) {
-                        changed |= core.complete_model_prediction(request.key, result);
-                    }
                 } else {
-                    changed |= core.complete_model_prediction(
-                        request.key,
-                        Err(core_engine::assistance::Unavailable::Load),
-                    );
-                }
-            } else {
-                let mut client = self.model.lock();
-                if client.is_none() {
-                    *client = crate::model_client::Client::new().ok();
-                }
-                if let Some(client) = client.as_ref() {
-                    client.submit(
-                        core.model_store_path(),
-                        core.config().prediction.clone(),
-                        request.clone(),
-                    );
-                    if let Some(result) = client.take(request.key) {
-                        changed |= core.complete_model_prediction(request.key, result);
-                    }
-                } else {
-                    changed |= core.complete_prediction(
-                        request.key,
-                        Err(core_engine::assistance::Unavailable::Load),
-                    );
+                    answers.push(Answer::failed(lane, Unavailable::Load));
                 }
             }
-        } else if let Some(client) = self.model.lock().as_ref() {
-            if !core.config().prediction.enabled || core.config().prediction.model.is_none() {
-                client.release();
-            } else {
-                client.invalidate();
+            for &lane in core.pending_lanes() {
+                if lane == Lane::General {
+                    if let Some(result) =
+                        self.model.lock().as_ref().and_then(|c| c.take(request.key))
+                    {
+                        answers.push(Answer {
+                            lane,
+                            result,
+                            neural_peak: None,
+                        });
+                    }
+                } else if let Some(done) = self
+                    .personal_predictor
+                    .get(lane)
+                    .and_then(|p| p.take_timed(request.key))
+                {
+                    answers.push(Answer {
+                        lane,
+                        result: done.result,
+                        neural_peak: done.neural_peak,
+                    });
+                }
             }
         }
+        let changed = matches!(
+            core.advance_prediction(request.key, answers, None),
+            Progress::Complete(_)
+        );
         if changed {
             let mut data = candidate_view(
                 core.snapshot(),
@@ -265,6 +278,10 @@ impl InputSession {
             bind_selection(&core, &mut data, &self.candidates.load());
             self.observe_display(&core, &data);
             self.candidates.store(Arc::new(data));
+            self.personal_predictor.invalidate();
+            if let Some(client) = self.model.lock().as_ref() {
+                client.invalidate();
+            }
         }
         core.prediction_request().is_some()
     }
@@ -274,17 +291,7 @@ impl InputSession {
                 core.snapshot().page * usize::from(core.config().basic.candidate_count),
                 data.items.len(),
             );
-            let source = if core.has_prediction() {
-                if core.config().personal.predict {
-                    core_engine::personal::Source::PersonalPrediction
-                } else if core.config().prediction.model.is_some() {
-                    core_engine::personal::Source::ModelPrediction
-                } else {
-                    core_engine::personal::Source::DictionaryPrediction
-                }
-            } else {
-                core_engine::personal::Source::Code
-            };
+            let source = core.prediction_origin(0);
             capture.display(
                 core.snapshot().mode.label(),
                 core_engine::personal::Display {
@@ -292,19 +299,24 @@ impl InputSession {
                         "{}:{}",
                         window.query_revision.engine, window.query_revision.version
                     ),
-                    model: if core.has_prediction() && core.config().personal.predict {
-                        self.personal_predictor
-                            .lock()
-                            .as_ref()
-                            .and_then(|p| p.version())
-                    } else {
-                        core.config()
+                    model: match source {
+                        Some(PredictionSource::Personal) => {
+                            self.personal_predictor.version(window.query_revision)
+                        }
+                        Some(PredictionSource::Model) => core
+                            .config()
                             .prediction
                             .model
                             .as_ref()
-                            .map(|m| format!("{}:{}", m.id, m.version))
+                            .map(|m| format!("{}:{}", m.id, m.version)),
+                        _ => None,
                     },
-                    policy: "v1".into(),
+                    policy: if core.has_prediction() {
+                        "fusion-v1"
+                    } else {
+                        "v1"
+                    }
+                    .into(),
                     candidates: window
                         .candidates
                         .into_iter()
@@ -316,7 +328,18 @@ impl InputSession {
                         .map(|c| core_engine::personal::Candidate {
                             id: c.id.0.to_string(),
                             text: c.text,
-                            source: source.clone(),
+                            source: match core.prediction_origin(c.id.0) {
+                                Some(PredictionSource::Personal) => {
+                                    core_engine::personal::Source::PersonalPrediction
+                                }
+                                Some(PredictionSource::Model) => {
+                                    core_engine::personal::Source::ModelPrediction
+                                }
+                                Some(PredictionSource::Dictionary) => {
+                                    core_engine::personal::Source::DictionaryPrediction
+                                }
+                                _ => core_engine::personal::Source::Code,
+                            },
                         })
                         .collect(),
                 },
@@ -1043,9 +1066,12 @@ impl InputSession {
                     personal_input::capture::Capture::new(snapshot.config_path.clone()).ok();
             }
         }
-        if self.core.lock().config().prediction != snapshot.config.prediction
-            || self.core.lock().config().personal.predict != snapshot.config.personal.predict
+        let current = self.config();
+        if current.prediction != snapshot.config.prediction
+            || current.personal.predict != snapshot.config.personal.predict
+            || current.personal.prediction_mode != snapshot.config.personal.prediction_mode
         {
+            self.personal_predictor.invalidate();
             if let Some(client) = self.model.lock().as_ref() {
                 client.release();
             }
@@ -1881,6 +1907,67 @@ mod tests {
         );
         assert_eq!(view.load().items.len(), 2);
         assert_eq!(view.load().items[1].text, "😀");
+    }
+
+    #[test]
+    fn missing_personal_lanes_publish_the_same_selectable_dictionary_in_windows() {
+        use core_engine::personal::PredictionMode;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.basic.auto_commit_unique = false;
+        config.personal.predict = true;
+        config.personal.prediction_mode = PredictionMode::Both;
+        config.prediction.enabled = true;
+        config.prediction.wait_ms = 1000;
+        config.prediction.display_limit = 1;
+        let view = Arc::new(ArcSwap::from_pointee(CandidateData::default()));
+        let snapshot = RuntimeSnapshot {
+            dict: Dictionary::from_text("b\t北\nbj\t北京\n").unwrap(),
+            config,
+            temporary: Arc::default(),
+            expressions: Arc::default(),
+            revision: 1,
+            config_path: scratch.path().join("config.toml"),
+            system_table_path: scratch.path().join("main.dict"),
+            user_table_path: scratch.path().join("user.dict"),
+        };
+        let session = InputSession::from_snapshot(&snapshot, view.clone());
+        session.sync_prediction_context(
+            0,
+            crate::prediction_context::Prefix {
+                allowed: true,
+                text: Some(String::new()),
+                personal: core_engine::personal::Context {
+                    right: Some(String::new()),
+                    ..Default::default()
+                },
+            },
+        );
+        for key in [InputEvent::Char('b'), InputEvent::Space] {
+            assert!(session.handle(key, false, None, |_| Ok::<_, SessionEditError>(None)));
+        }
+        assert_eq!(
+            session.core.lock().pending_lanes(),
+            [Lane::Ngram, Lane::Neural]
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while session.pump_prediction() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(
+            session.core.lock().prediction_origin(0),
+            Some(PredictionSource::Dictionary)
+        );
+        let first = view.load().items[0].text.clone();
+        let mut committed = String::new();
+        assert!(session.handle(InputEvent::Space, false, None, |op| {
+            if let EditSessionOp::CommitAndReplace { text, .. } = op {
+                committed = text.clone();
+            }
+            Ok::<_, SessionEditError>(None)
+        }));
+        assert_eq!(committed, first);
     }
 
     #[test]

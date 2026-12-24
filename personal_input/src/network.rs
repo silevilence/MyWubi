@@ -215,6 +215,12 @@ impl Network {
                 .all(|x| x.is_finite())
     }
     pub fn predict(&self, left: &str, right: &str, minimum: u8) -> Vec<String> {
+        self.ranked(left, right, minimum)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+    pub fn ranked(&self, left: &str, right: &str, minimum: u8) -> Vec<(String, f32)> {
         let scores = self.probabilities(&self.hidden(&features(left, right)));
         let mut ranked: Vec<_> = self
             .words
@@ -231,7 +237,7 @@ impl Network {
         ranked
             .into_iter()
             .take(3)
-            .map(|(word, _)| word.clone())
+            .map(|(word, probability)| (word.clone(), probability))
             .collect()
     }
     pub fn parameter_bytes(&self) -> usize {

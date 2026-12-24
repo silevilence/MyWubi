@@ -902,7 +902,7 @@ class MyWubiService : InputMethodService() {
                     "词典 · 命中" else dictionaryMiss(general)
             }
         }
-        personalCapture.display(state, candidates, published?.personalVersion, published?.source)
+        personalCapture.display(state, candidates, published?.personalVersion)
         session?.let { predictionController.update(it.value,active && viewVisible && inputPolicy.allowsAssistance) }
     }
     private fun invalidatePrediction() {

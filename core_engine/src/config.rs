@@ -55,13 +55,23 @@ pub struct PredictionConfig {
     pub max_candidates: u8,
     /// Zero follows the ordinary candidate count for older configurations.
     pub display_limit: u8,
-    /// Optional per-source confidence floor, expressed in hundredths.
+    /// Minimum final score after merging identical proposals, in hundredths.
     pub min_confidence: u8,
     pub idle_seconds: u16,
     pub loading: ModelLoading,
     pub device: ModelDevice,
     /// Backend-local device name (for example Vulkan0), never a library path.
     pub device_name: String,
+}
+impl PredictionConfig {
+    /// Package-specific safety/acceptance policy is still enforced by the
+    /// backend. The user threshold is applied once to the combined score.
+    pub fn for_recall(&self) -> Self {
+        Self {
+            min_confidence: 0,
+            ..self.clone()
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -679,6 +689,22 @@ toggle_simplify = "ctrl_shift_s"
 
 #[cfg(test)]
 mod prediction_config_tests {
+    #[test]
+    fn personal_mode_is_opt_in_and_older_configs_keep_suffix_prediction() {
+        use crate::personal::PredictionMode;
+        let old = Config::from_str("[personal]\npredict=true").unwrap();
+        assert_eq!(old.personal.prediction_mode, PredictionMode::Ngram);
+        for mode in ["ngram", "neural", "both"] {
+            let cfg = Config::from_str(&format!("[personal]\nprediction_mode='{mode}'")).unwrap();
+            assert!(!cfg.personal.predict);
+            assert_eq!(
+                Config::from_str(&cfg.to_string_toml().unwrap())
+                    .unwrap()
+                    .personal,
+                cfg.personal
+            );
+        }
+    }
     use super::*;
     #[test]
     fn defaults_and_package_identity_are_portable_and_resource_bounded() {

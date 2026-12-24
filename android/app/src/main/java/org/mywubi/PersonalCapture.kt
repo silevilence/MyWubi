@@ -84,11 +84,13 @@ class PersonalCapture {
         lastDisplay="";context=JSONObject()
         send(JSONObject().put("op","NonLearningCommit").put("outcome",if(outcome=="Applied")"CommandAccepted" else "Unknown"))
     }
-    fun display(state: JSONObject, window: JSONObject, personalVersion: String? = null, predictionSource: String? = null) {
+    fun display(state: JSONObject, window: JSONObject, personalVersion: String? = null) {
         if (!enabled) return
         val list = window.optJSONArray("candidates") ?: return
-        val source = if(state.optJSONObject("view")?.optBoolean("prediction") == true) {
-            when (predictionSource) {
+        val prediction = state.optJSONObject("view")?.optBoolean("prediction") == true
+        val origins = window.optJSONArray("origins")
+        fun source(index: Int) = if (prediction) {
+            when (origins?.optString(index)) {
                 "Personal" -> "PersonalPrediction"
                 "Model" -> "ModelPrediction"
                 else -> "DictionaryPrediction"
@@ -99,14 +101,14 @@ class PersonalCapture {
             val item = list.getJSONObject(i)
             val hints=item.optJSONArray("hints") ?: JSONArray()
             if((0 until hints.length()).any {hints.optJSONObject(it)?.has("DateTime")==true})continue
-            candidates.put(JSONObject().put("id",item.get("id").toString()).put("text",item.getString("text")).put("source",source))
+            candidates.put(JSONObject().put("id",item.get("id").toString()).put("text",item.getString("text")).put("source",source(i)))
         }
         val display = JSONObject().put("request",window.optJSONObject("query_revision")?.toString() ?: "unknown")
-            .put("model",(when (source) {
+            .put("model",(when (source(0)) {
                 "PersonalPrediction" -> personalVersion
                 "ModelPrediction" -> modelId
                 else -> null
-            }) ?: JSONObject.NULL).put("policy","v1").put("candidates",candidates)
+            }) ?: JSONObject.NULL).put("policy", if (prediction) "fusion-v1" else "v1").put("candidates",candidates)
         if(display.toString() == lastDisplay) return
         lastDisplay = display.toString()
         send(JSONObject().put("op","Display").put("mode",state.optJSONObject("view")?.optString("mode") ?: "android").put("display",display))

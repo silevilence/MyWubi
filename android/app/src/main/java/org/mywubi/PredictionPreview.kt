@@ -58,7 +58,7 @@ internal object PredictionPreview {
         try {
             val ready = hasModel && !limited && runCatching {
                 workers.model("Configure", "root" to File(file.parentFile, "models").absolutePath,
-                    "config" to general).getBoolean("ok")
+                    "config" to general.forRecall()).getBoolean("ok")
             }.getOrDefault(false)
             val configuredAt = SystemClock.elapsedRealtimeNanos()
             var preparation = ""

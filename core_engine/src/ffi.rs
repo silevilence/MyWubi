@@ -99,6 +99,12 @@ enum Request {
         #[serde(default)]
         routed: bool,
     },
+    AdvancePrediction {
+        session: u64,
+        key: crate::assistance::RequestKey,
+        answers: Vec<crate::assistance::fusion::Answer>,
+        stop: Option<crate::assistance::Unavailable>,
+    },
     FinishPrediction {
         session: u64,
         key: crate::assistance::RequestKey,
@@ -465,6 +471,16 @@ impl Registry {
                 }
                 json!(null)
             }
+            Request::AdvancePrediction {
+                session,
+                key,
+                answers,
+                stop,
+            } => {
+                json!(self
+                    .session(session)?
+                    .advance_prediction(key, answers, stop))
+            }
             Request::FinishPrediction {
                 session,
                 key,
@@ -484,7 +500,7 @@ impl Registry {
                 } else {
                     s.expire_prediction()
                 };
-                json!({"expired":expired,"remaining_ms":s.prediction_remaining_ms(),"request":s.prediction_request(),"config":s.config().prediction,"root":s.model_store_path(),"personal":s.config().personal,"personal_root":s.personal_store_path(),"right":s.personal_right()})
+                json!({"expired":expired,"remaining_ms":s.prediction_remaining_ms(),"request":s.prediction_request(),"lanes":s.pending_lanes(),"config":s.config().prediction,"root":s.model_store_path(),"personal":s.config().personal,"personal_root":s.personal_store_path(),"right":s.personal_right()})
             }
             Request::PredictionResult {
                 session,
@@ -525,7 +541,15 @@ impl Registry {
                 if count > MAX_WINDOW {
                     return Err(err(2, "candidate window exceeds 256"));
                 }
-                json!(self.session(session)?.candidate_window(offset, count))
+                let session = self.session(session)?;
+                let window = session.candidate_window(offset, count);
+                let mut value = json!(&window);
+                if session.has_prediction() {
+                    value["origins"] = json!((0..window.candidates.len())
+                        .map(|i| session.prediction_origin(offset + i))
+                        .collect::<Vec<_>>());
+                }
+                value
             }
             Request::CandidateRank {
                 session,
