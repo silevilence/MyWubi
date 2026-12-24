@@ -15,6 +15,7 @@ from prepare_generation_evaluation import BASE, ROOT, eligible_sentences
 DATA = ROOT / 'evaluation'
 SOURCE = 'zh_gsdsimp-ud-test.conllu'
 CUES = ('她提醒我，', '记事本上写着，', '我想起来了，', '他说，', '我们说好，')
+REPLICATION_SEEDS = range(20261225, 20261229)
 
 
 def shuffled(rows, epoch):
@@ -59,14 +60,15 @@ def personal():
     return training, shuffled(future, 'future')
 
 
-def confirmation():
-    lines = (DATA / 'adaptive-confirmation.tsv').read_text(encoding='utf-8').splitlines()
+def confirmation(seed=20261224):
+    name = 'replication' if seed in REPLICATION_SEEDS else 'confirmation'
+    lines = (DATA / f'adaptive-{name}.tsv').read_text(encoding='utf-8').splitlines()
     patterns = [line.split('\t') for line in lines if not line.startswith('#')]
     if len(patterns) != 64 or len(set(p[1] for p in patterns)) != 64:
         raise ValueError('Expected 64 new confirmation contexts')
 
     def draw(i, epoch):
-        key = f'20261224/{i}/{epoch}'.encode()
+        key = f'{seed}/{i}/{epoch}'.encode()
         return int.from_bytes(hashlib.sha256(key).digest(), 'big')
 
     def choose(i, epoch):
@@ -160,11 +162,18 @@ def main():
     history, fresh = confirmation()
     if any(p in used for p, _ in history + fresh):
         raise ValueError('Confirmation context overlaps an earlier fixture')
+    used.update(p for p, _ in history + fresh)
+    fixtures = [('daily', train, daily), ('transfer', train, transfer), ('fresh', history, fresh)]
+    for i, seed in enumerate(REPLICATION_SEEDS, 1):
+        prior, rows = confirmation(seed)
+        if any(p in used for p, _ in prior + rows):
+            raise ValueError('Replication context overlaps an earlier fixture')
+        fixtures.append((f'replica-{i}', prior, rows))
     args.out.mkdir(parents=True, exist_ok=True)
     summary = dict(history=len(train), daily=len(daily), transfer=len(transfer), external=info)
     summary['fresh'] = len(fresh)
-    for name, prior, rows in [('daily', train, daily), ('transfer', train, transfer),
-                              ('fresh', history, fresh)]:
+    summary['replication_seeds'] = list(REPLICATION_SEEDS)
+    for name, prior, rows in fixtures:
         digest = write_fixture(args.out / f'{name}.tsv', prior + rows)
         summary[f'{name}_sha256'] = digest
         print(f'{name} {len(prior)} + {len(rows)}   {digest}')

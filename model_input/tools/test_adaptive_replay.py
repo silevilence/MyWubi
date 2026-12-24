@@ -2,11 +2,35 @@ import hashlib
 import unittest
 from collections import Counter
 
-from prepare_adaptive_replay import confirmation, personal
+from prepare_adaptive_replay import REPLICATION_SEEDS, confirmation, personal
 from report_adaptive_replay import combine_histories, paired_changes, verify_run
 
 
 class AdaptiveReplayTest(unittest.TestCase):
+    def test_replicas_share_templates_but_draw_distinct_histories_and_future_words(self):
+        self.assertEqual(list(REPLICATION_SEEDS), list(range(20261225, 20261229)))
+        old = {p for batch in (personal(), confirmation()) for rows in batch for p, _ in rows}
+        histories, futures, templates = set(), set(), set()
+        checksums = [
+            '73b504c905542c8d828377d4599dafacb036d1211c4364e1e8b72f3e1865832a',
+            '508593ac39d66a66d6ae2745c54a419afc4aefc7ed2da3b7da48bbb805dac4a5',
+            '3b3d17de915d2c89b17a2571ec4e53b2109c811d2e0ac678a4a1e46dd2f7df82',
+            '5aaf8939210ed25c929901400e85b1cb9e792fe7a6f18ba9811ca6a523b220b4',
+        ]
+        for seed, digest in zip(REPLICATION_SEEDS, checksums, strict=True):
+            train, future = confirmation(seed)
+            self.assertEqual((train, future), confirmation(seed))
+            fixture = ''.join(f'{p}\t{w}\n' for p, w in train + future).encode('utf-8')
+            self.assertEqual(hashlib.sha256(fixture).hexdigest(), digest)
+            self.assertEqual((len(train), len(future)), (1280, 320))
+            self.assertTrue(old.isdisjoint(p for p, _ in train + future))
+            histories.add(tuple(train))
+            futures.add(tuple(future))
+            templates.add(tuple(p for p, _ in train + future))
+            self.assertEqual(Counter(Counter(p for p, _ in train).values()), {20: 64})
+            self.assertEqual(Counter(Counter(p for p, _ in future).values()), {1: 192, 2: 64})
+        self.assertEqual((len(histories), len(futures), len(templates)), (4, 4, 1))
+
     def test_history_comparison_sums_hits_once_and_keeps_process_timings_separate(self):
         meta = dict(rounds=2, requests=3, wait_ms=200, sparse_only=False, methods=['fusion'])
 
