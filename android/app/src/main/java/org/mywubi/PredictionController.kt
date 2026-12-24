@@ -89,14 +89,20 @@ class PredictionController(
         val hasModel = config.optBoolean("enabled") && !config.isNull("model")
         val preload = hasModel && config.optString("loading") == "preload_keep"
         main.removeCallbacks(poll)
-        if (!hasModel) closeModel()
+        val needsModel = preload || (hasModel && work.requestsGeneral())
+        val modelIdentity = if (hasModel && (configured || needsModel)) {
+            work.getString("root") + config.toString() + OnnxRuntime.status.value.name + NpuValidation.revision.get()
+        } else null
+        // A fast personal result may never request general inference. Retire
+        // a previous resident model even when this round needs no worker.
+        if (configured && configuredFor != modelIdentity) closeModel()
         if (request == null && route != null) cancel()
         if (request == null && !preload) return
 
         val limited = resourcePressure()
         if (limited && configured) runCatching { workers.model("Pause", "paused" to true) }
-        val ready = hasModel && !limited && (preload || work.requestsGeneral()) &&
-            runCatching { configure(work.getString("root"), config) }.getOrDefault(false)
+        val ready = needsModel && !limited && modelIdentity != null &&
+            runCatching { configure(work.getString("root"), config, modelIdentity) }.getOrDefault(false)
         if (request == null) {
             main.postDelayed(poll, 1000)
             return
@@ -123,10 +129,8 @@ class PredictionController(
         changed()
     }
 
-    private fun configure(root: String, config: JSONObject): Boolean {
-        val identity = root + config.toString() + OnnxRuntime.status.value.name + NpuValidation.revision.get()
-        if (configuredFor != identity) {
-            closeModel()
+    private fun configure(root: String, config: JSONObject, identity: String): Boolean {
+        if (!configured) {
             val ok = workers.model("Configure", "root" to root, "config" to config.forRecall()).getBoolean("ok")
             if (reportedConfiguration != (identity to ok)) {
                 reportedConfiguration = identity to ok

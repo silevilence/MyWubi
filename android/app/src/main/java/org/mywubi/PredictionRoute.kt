@@ -177,7 +177,8 @@ internal class PredictionRoute(
         }
         val before = SystemClock.elapsedRealtimeNanos()
         val reply = NativeBridge.objectCall("AdvancePrediction", "session" to session, "key" to key,
-            "answers" to replies, "stop" to stop, "diagnostics" to diagnostics)
+            "answers" to replies, "stop" to stop, "diagnostics" to diagnostics,
+            "general_started" to ("General" in pending))
         val finishUs = (SystemClock.elapsedRealtimeNanos() - before) / 1000
         if (reply.getString("state") == "Pending") {
             if (pending.isEmpty()) nextPollMs = 0L
@@ -187,6 +188,7 @@ internal class PredictionRoute(
         val report = reply.optJSONObject("report") ?: return PredictionOutcome("Stale", "输入位置已改变")
         val lanes = report.getJSONArray("lanes")
         var modelOutcome: String? = null
+        var generalStep: String? = null
         val steps = mutableListOf<String>()
         for (i in 0 until lanes.length()) {
             val branch = lanes.getJSONObject(i)
@@ -207,12 +209,14 @@ internal class PredictionRoute(
                 }
                 else -> continue
             }
-            steps.add("$name · $reason · ${branch.optLong("elapsed_us") / 1000} ms")
+            val step = "$name · $reason · ${branch.optLong("elapsed_us") / 1000} ms"
+            if (branch.getString("lane") == "General") generalStep = step else steps.add(step)
         }
         val source = report.getString("source")
         if (source == "Model") modelOutcome = "已显示预测候选"
         val path = buildList {
             if (steps.isNotEmpty()) add(steps.joinToString(" ∥ "))
+            generalStep?.let { add(it) }
             if (report.optBoolean("general_skipped")) add("个人预测把握较高，已跳过通用模型 " + model?.optString("id"))
             if (source == "Dictionary") add("词典 · 命中")
             if (source == "Empty" && config.optBoolean("enabled")) add(dictionaryMiss(config))

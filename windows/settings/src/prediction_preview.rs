@@ -28,11 +28,36 @@ struct PreviewReport {
     details: String,
 }
 
-struct Pending {
+struct Pending<T> {
     cancel: Arc<AtomicBool>,
-    reply: mpsc::Receiver<Result<PreviewReport, String>>,
+    reply: mpsc::Receiver<Result<T, String>>,
 }
-impl Drop for Pending {
+impl<T: Send + 'static> Pending<T> {
+    fn start(
+        ctx: Option<egui::Context>,
+        task: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
+    ) -> Self {
+        let (tx, reply) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(task(&flag));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        Self { reply, cancel }
+    }
+
+    fn poll(&self) -> Option<Result<T, String>> {
+        match self.reply.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("测试已中断".into())),
+        }
+    }
+}
+impl<T> Drop for Pending<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
     }
@@ -41,7 +66,7 @@ impl Drop for Pending {
 pub(crate) struct Panel {
     prefix: String,
     right: String,
-    pending: Option<Pending>,
+    pending: Option<Pending<PreviewReport>>,
     result: Option<PreviewReport>,
 }
 impl Default for Panel {
@@ -65,11 +90,7 @@ impl Panel {
         let Some(pending) = &self.pending else {
             return;
         };
-        let report = match pending.reply.try_recv() {
-            Ok(report) => report,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("测试已中断".into()),
-        };
+        let Some(report) = pending.poll() else { return };
         if !pending.cancel.load(Ordering::Acquire) {
             self.result = Some(report.unwrap_or_else(|summary| PreviewReport {
                 summary,
@@ -79,20 +100,12 @@ impl Panel {
         self.pending = None;
     }
     fn start(&mut self, ctx: egui::Context, path: &Path, config: &Config) {
-        let (tx, reply) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.pending = Some(Pending {
-            reply,
-            cancel: cancel.clone(),
-        });
         self.result = None;
         let (prefix, right) = (self.prefix.clone(), self.right.clone());
         let (path, config) = (path.to_owned(), config.clone());
-        std::thread::spawn(move || {
-            let result = run(&path, config, &prefix, &right, &cancel);
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
+        self.pending = Some(Pending::start(Some(ctx), move |cancel| {
+            run(&path, config, &prefix, &right, cancel)
+        }));
     }
     pub fn show(&mut self, ui: &mut egui::Ui, path: &Path, config: &Config) {
         self.poll();
@@ -179,6 +192,17 @@ fn run(
     right: &str,
     cancel: &AtomicBool,
 ) -> Result<PreviewReport, String> {
+    run_with(path, config, prefix, right, cancel, Process::prepare)
+}
+
+fn run_with(
+    path: &Path,
+    config: Config,
+    prefix: &str,
+    right: &str,
+    cancel: &AtomicBool,
+    prepare: impl FnOnce(&Path, &Config, &AtomicBool) -> Result<Process, String> + Send + 'static,
+) -> Result<PreviewReport, String> {
     let started = Instant::now();
     config
         .validate_for(ValidationContext::Read)
@@ -194,13 +218,20 @@ fn run(
     let config = &runtime.config;
     let mut note = String::new();
     let mut general = None;
-    let preload = config.prediction.loading == ModelLoading::PreloadKeep;
-    if Lane::General.enabled(config) && preload && !cancel.load(Ordering::Acquire) {
-        match Process::prepare(path, config, cancel) {
-            Ok(process) => general = Some(process),
-            Err(error) => note = format!("\n通用模型未就绪 · {error}"),
-        }
-    }
+    let preload =
+        Lane::General.enabled(config) && config.prediction.loading == ModelLoading::PreloadKeep;
+    let prepared = |result: Result<Process, String>, note: &mut String| {
+        result
+            .map_err(|error| *note = format!("\n通用模型未就绪 · {error}"))
+            .ok()
+    };
+    let mut deferred = if preload && !cancel.load(Ordering::Acquire) {
+        general = prepared(prepare(path, config, cancel), &mut note);
+        None
+    } else {
+        Some(prepare)
+    };
+    let mut preparing = None;
     if cancel.load(Ordering::Acquire) {
         return Err("已取消测试".into());
     }
@@ -217,25 +248,10 @@ fn run(
             return Err("已取消测试".into());
         }
         answers.extend(personal.ready(&session, key));
-        if !session.prediction_overdue() && session.pending_lanes().contains(&Lane::General) {
-            if let Some(request) = unsent.take() {
-                if !preload {
-                    match Process::prepare(path, config, cancel) {
-                        Ok(process) => general = Some(process),
-                        Err(error) => note = format!("\n通用模型未就绪 · {error}"),
-                    }
-                }
-                if session.prediction_overdue() {
-                    continue;
-                }
-                let result = general
-                    .as_mut()
-                    .ok_or(Unavailable::MissingModel)
-                    .and_then(|p| p.submit(request));
-                if let Err(error) = result {
-                    answers.push(Answer::failed(Lane::General, error));
-                }
-            }
+        if unsent.is_none()
+            && !session.prediction_overdue()
+            && session.pending_lanes().contains(&Lane::General)
+        {
             if let Some(result) = general.as_mut().and_then(|p| p.poll(key)) {
                 answers.push(Answer {
                     lane: Lane::General,
@@ -247,13 +263,36 @@ fn run(
         match session.advance_prediction(key, std::mem::take(&mut answers), None) {
             Progress::Complete(report) => break report,
             Progress::Stale => return Err("测试请求已失效".into()),
-            Progress::Pending
-                if unsent.is_some() && session.pending_lanes().contains(&Lane::General) =>
-            {
-                continue
-            }
-            Progress::Pending => std::thread::sleep(Duration::from_millis(2)),
+            Progress::Pending => (),
         }
+        // Admit personal results before preparing a component. Cold process
+        // startup and configuration must not block the shared deadline.
+        if !session.prediction_overdue() && session.pending_lanes().contains(&Lane::General) {
+            if let Some(prepare) = deferred.take() {
+                let (path, config) = (path.to_owned(), config.clone());
+                preparing = Some(Pending::start(None, move |flag| {
+                    prepare(&path, &config, flag)
+                }));
+            }
+            if let Some(result) = preparing.as_ref().and_then(Pending::poll) {
+                preparing = None;
+                general = prepared(result, &mut note);
+            }
+            if preparing.is_none() {
+                if let Some(request) = unsent.take() {
+                    match general
+                        .as_mut()
+                        .ok_or(Unavailable::MissingModel)
+                        .and_then(|p| p.submit(request))
+                    {
+                        Ok(()) => session.mark_general_started(key),
+                        Err(error) => answers.push(Answer::failed(Lane::General, error)),
+                    }
+                    continue;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
     };
     let words = report
         .visible()
@@ -263,13 +302,22 @@ fn run(
     let elapsed = start.elapsed();
     let total = started.elapsed();
     let ms = |duration: Duration| duration.as_secs_f64() * 1000.;
-    let general_setup = start.duration_since(started).saturating_sub(setup);
+    let general_setup = if preload {
+        format!(
+            "　模型准备与预热 {:.2} ms",
+            ms(start.duration_since(started).saturating_sub(setup))
+        )
+    } else if report.lanes.iter().any(|b| b.lane == Lane::General) {
+        "　按需加载计入等待时间".to_owned()
+    } else {
+        String::new()
+    };
     let ranking_time = elapsed.saturating_sub(recall + Duration::from_micros(report.wait_us));
     let words = if words.is_empty() { "无" } else { &words };
     Ok(PreviewReport {
         summary: format!(
-            "候选　{words}{note}\n并行等待 {:.2} ms　预测 {:.2} ms　总计 {:.2} ms\n准备环境 {:.2} ms　模型准备与预热 {:.2} ms\n词典初次召回 {:.2} ms　结果校验与回退 {:.2} ms",
-            report.wait_us as f64/1000.,ms(elapsed),ms(total),ms(setup),ms(general_setup),
+            "候选　{words}{note}\n等待结果 {:.2} ms　预测 {:.2} ms　总计 {:.2} ms\n准备环境 {:.2} ms{general_setup}\n词典初次召回 {:.2} ms　结果校验与回退 {:.2} ms",
+            report.wait_us as f64/1000.,ms(elapsed),ms(total),ms(setup),
             ms(recall),ms(ranking_time)
         ),
         details: report.explanation(),

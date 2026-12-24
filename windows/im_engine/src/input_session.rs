@@ -212,39 +212,53 @@ impl InputSession {
         let key = request.key;
         let mut answers = Vec::new();
         if !core.prediction_overdue() {
-            // Recheck dispatch on every tick. A slow personal store can
-            // release the general lane even without a new personal reply.
             answers = self.personal_predictor.submit_pending(&core, request);
+            answers.extend(self.personal_predictor.ready(&core, key));
             if core.pending_lanes().contains(&Lane::General) {
-                let mut slot = self.model.lock();
-                if slot.is_none() {
-                    *slot = crate::model_client::Client::new().ok();
+                if let Some(result) = self
+                    .model
+                    .lock()
+                    .as_ref()
+                    .and_then(|client| client.take(key))
+                {
+                    answers.push(Answer {
+                        lane: Lane::General,
+                        result,
+                        evidence: Default::default(),
+                    });
                 }
-                if let Some(client) = slot.as_ref() {
+            }
+        }
+        let mut progress = core.advance_prediction(key, answers, None);
+        // Collect first so a miss can start the general job immediately. A
+        // slow personal store can also release it on a tick with no replies.
+        if matches!(progress, Progress::Pending)
+            && !core.prediction_overdue()
+            && core.pending_lanes().contains(&Lane::General)
+        {
+            let mut slot = self.model.lock();
+            if slot.is_none() {
+                *slot = crate::model_client::Client::new().ok();
+            }
+            if let Some(client) = slot.as_ref() {
+                if let Some(request) = core.pending_prediction_request() {
                     client.submit(request, || {
                         (
                             core.model_store_path(),
                             core.config().prediction.for_recall(),
                         )
                     });
-                    if let Some(result) = client.take(request.key) {
-                        answers.push(Answer {
-                            lane: Lane::General,
-                            result,
-                            evidence: Default::default(),
-                        });
-                    }
-                } else {
-                    answers.push(Answer::failed(Lane::General, Unavailable::Load));
+                    core.mark_general_started(key);
                 }
+            } else {
+                progress = core.advance_prediction(
+                    key,
+                    vec![Answer::failed(Lane::General, Unavailable::Load)],
+                    None,
+                );
             }
-            answers.extend(self.personal_predictor.ready(&core, request.key));
         }
-        let changed = matches!(
-            core.advance_prediction(key, answers, None),
-            Progress::Complete(_)
-        );
-        if changed {
+        if matches!(progress, Progress::Complete(_)) {
             let mut data = candidate_view(
                 core.snapshot(),
                 core.config(),
@@ -1990,6 +2004,43 @@ mod tests {
         updated.revision += 1;
         session.reload(&updated, |op| editor.apply(op));
         assert!(!prepared());
+    }
+
+    #[test]
+    fn personal_miss_submits_general_without_an_extra_timer_tick() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.basic.auto_commit_unique = false;
+        config.personal.predict = true;
+        config.prediction.enabled = true;
+        config.prediction.wait_ms = 1000;
+        config.prediction.model = Some(core_engine::config::ModelSelection {
+            id: "fixture".into(),
+            version: "v1".into(),
+        });
+        let session = InputSession::from_snapshot(
+            &RuntimeSnapshot {
+                dict: Dictionary::from_text("b\t北\n").unwrap(),
+                config,
+                temporary: Arc::default(),
+                expressions: Arc::default(),
+                revision: 1,
+                config_path: scratch.path().join("config.toml"),
+                system_table_path: scratch.path().join("main.dict"),
+                user_table_path: scratch.path().join("user.dict"),
+            },
+            Arc::new(ArcSwap::from_pointee(CandidateData::default())),
+        );
+        *session.model.lock() = Some(crate::model_client::Client::without_transport());
+        for event in [InputEvent::Char('b'), InputEvent::Space] {
+            assert!(session.handle(event, false, None, |_| Ok::<_, SessionEditError>(None)));
+        }
+        while session.core.lock().pending_lanes().contains(&Lane::Ngram) {
+            assert!(session.pump_prediction());
+            std::thread::yield_now();
+        }
+        assert_eq!(session.core.lock().pending_lanes(), [Lane::General]);
+        assert!(session.model.lock().as_ref().unwrap().has_submission());
     }
 
     #[test]

@@ -165,6 +165,7 @@ impl<'a> Replay<'a> {
                 self.worker
                     .ok_or("general model missing")?
                     .submit(request.clone())?;
+                round.mark_general_started();
                 submitted = true;
                 continue;
             }

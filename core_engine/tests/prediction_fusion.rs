@@ -88,7 +88,7 @@ fn ranking_is_order_independent_merges_before_threshold_and_caps_after_filtering
             "图书馆",
             "第 1 名",
             "低于最低置信度",
-            "并行等待",
+            "等待结果",
         ] {
             assert!(text.contains(label), "{text}");
         }
@@ -326,12 +326,35 @@ fn network_can_break_a_close_personal_tie_but_not_override_clear_support() {
 }
 
 #[test]
+fn crossing_the_grace_period_does_not_imply_general_was_submitted() {
+    let c = config();
+    let mut round = Round::new(&c);
+    std::thread::sleep(std::time::Duration::from_millis(75));
+    let report = round
+        .advance(
+            vec![
+                proposed(Lane::Ngram, &["学校"]),
+                proposed(Lane::Neural, &["学校"]),
+            ],
+            None,
+            &request(),
+            &c,
+            Some(""),
+            None,
+        )
+        .unwrap();
+    assert!(report.general_skipped);
+    assert!(report.lanes.iter().all(|b| b.lane != Lane::General));
+}
+
+#[test]
 fn late_personal_consensus_cancels_speculation_instead_of_waiting_out_the_deadline() {
     let c = config();
     let mut round = Round::new(&c);
     assert_eq!(round.pending(), [Lane::Ngram, Lane::Neural]);
     std::thread::sleep(std::time::Duration::from_millis(75));
     assert!(round.pending().contains(&Lane::General));
+    round.mark_general_started();
     let report = round
         .advance(
             vec![

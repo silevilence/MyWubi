@@ -73,13 +73,20 @@ internal object PredictionPreview {
         val workers = PredictionWorkers(preview = true)
         val preload = hasModel && !limited && general.optString("loading") == "preload_keep"
         try {
-            val ready = hasModel && !limited && runCatching {
-                workers.model("Configure", "root" to File(file.parentFile, "models").absolutePath,
-                    "config" to general.forRecall()).getBoolean("ok")
-            }.getOrDefault(false)
+            var configurationUs: Long? = null
+            val ready by lazy(LazyThreadSafetyMode.NONE) {
+                val before = SystemClock.elapsedRealtimeNanos()
+                runCatching {
+                    workers.model("Configure", "root" to File(file.parentFile, "models").absolutePath,
+                        "config" to general.forRecall()).getBoolean("ok")
+                }.getOrDefault(false).also {
+                    configurationUs = (SystemClock.elapsedRealtimeNanos() - before) / 1000
+                }
+            }
+            val prepare = preload && ready
             val configuredAt = SystemClock.elapsedRealtimeNanos()
             var preparation = ""
-            if (preload && ready) {
+            if (prepare) {
                 var phase: Any?
                 do {
                     phase = workers.model("Status").opt("value")
@@ -105,7 +112,9 @@ internal object PredictionPreview {
                     val route = PredictionRoute(session, work, workers, diagnostics = true)
                     var result: PredictionOutcome?
                     do {
-                        result = route.poll(work, limited, ready)
+                        val configured = hasModel && !limited && !work.optBoolean("expired") &&
+                            work.requestsGeneral() && ready
+                        result = route.poll(work, limited, configured)
                         if (result == null) {
                             Thread.sleep(route.nextPollMs)
                             work = predictionWork(session)
@@ -128,11 +137,11 @@ internal object PredictionPreview {
                 val summary = buildString {
                     appendLine("候选　${words.ifEmpty { "无" }}")
                     appendLine(path.replace(" ∥ ", "\n").replace(" → ", "\n→ "))
-                    if (parallel > 0 && report != null) appendLine("并行等待 ${report.time("wait_us")}")
+                    if (parallel > 0 && report != null) appendLine("等待结果 ${report.time("wait_us")}")
                     appendLine("预测 ${duration(predictionUs)}　总计 ${duration((end - start) / 1000)}")
                 }.trimEnd()
                 val stages = buildString {
-                    if (hasModel && !limited) appendLine("模型配置 ${duration((configuredAt - start) / 1000)}")
+                    configurationUs?.let { appendLine("模型配置 ${duration(it)}") }
                     append(preparation)
                     appendLine("准备测试环境 ${duration(setupUs)}")
                     appendLine("词典初次召回 ${duration(recall)}")

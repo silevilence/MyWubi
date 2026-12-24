@@ -94,7 +94,7 @@ class PredictionRouteTest {
                     stages.text.contains("准备预测请求") && stages.text.contains("读取候选"))
                 device.takeScreenshot(File(app.filesDir, "prediction-stages.png"))
                 expandSettingsControl(device, "单路与融合对照")
-                findSettingsControl(device, By.textStartsWith("并行等待"))
+                findSettingsControl(device, By.textStartsWith("等待结果"))
                 findSettingsControl(device, By.text("最终排名"))
                 assertTrue(findSettingsControl(device, By.textStartsWith("第 1 名")).text.contains("分"))
                 device.takeScreenshot(File(app.filesDir, "prediction-ranking.png"))

@@ -791,6 +791,16 @@ impl Session {
             .map_or(&[], |(_, round)| round.pending())
     }
 
+    /// Mark a submitted general job so early completion reports cancellation
+    /// only for work that actually started on the current request.
+    pub fn mark_general_started(&mut self, key: assistance::RequestKey) {
+        if let Some((request, round)) = &mut self.prediction_wait {
+            if request.key == key {
+                round.mark_general_started();
+            }
+        }
+    }
+
     /// Collect only answers belonging to this acknowledged edit. The order is
     /// invisible until the final result, and selection IDs never change afterwards.
     pub fn advance_prediction(

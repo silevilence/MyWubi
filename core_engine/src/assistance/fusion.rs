@@ -213,6 +213,7 @@ pub struct Round {
     pub(crate) deadline: Instant,
     pending: Vec<Lane>,
     defer_general_until: Option<Instant>,
+    general_started: bool,
     received: BTreeMap<Lane, (Answer, u64)>,
     revoked: Option<Arc<AtomicBool>>,
 }
@@ -230,6 +231,7 @@ impl Round {
             started,
             deadline: started + budget,
             defer_general_until,
+            general_started: false,
             pending: [Lane::Ngram, Lane::Neural, Lane::General]
                 .into_iter()
                 .filter(|l| l.enabled(config))
@@ -258,6 +260,11 @@ impl Round {
         &self.pending
     }
 
+    /// Record an actual dispatch, not just a poll that crossed the grace period.
+    pub fn mark_general_started(&mut self) {
+        self.general_started = true;
+    }
+
     /// Use the exact visible order and filters to decide whether to dispatch
     /// the general model. Never publish the provisional list on a weak result.
     pub fn advance(
@@ -275,13 +282,12 @@ impl Round {
         if self.pending != [Lane::General] {
             return None;
         }
-        let until = self.defer_general_until.take()?;
-        let released = Instant::now() >= until;
+        self.defer_general_until.take()?;
         let mut report = self.finish(request, config, right, None);
         if !report.decisive() {
             return None;
         }
-        if released {
+        if self.general_started {
             report.lanes.push(Branch {
                 lane: Lane::General,
                 elapsed_us: report.wait_us,

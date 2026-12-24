@@ -38,6 +38,10 @@ impl Client {
     pub fn has_preload(&self) -> bool {
         self.shared.0.lock().unwrap().configuration.is_some()
     }
+    #[cfg(test)]
+    pub fn has_submission(&self) -> bool {
+        self.shared.0.lock().unwrap().pending.is_some()
+    }
     pub fn new() -> std::io::Result<Self> {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let worker = Arc::clone(&shared);

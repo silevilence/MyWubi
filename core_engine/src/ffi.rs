@@ -105,6 +105,8 @@ enum Request {
         answers: Vec<crate::assistance::fusion::Answer>,
         stop: Option<crate::assistance::Unavailable>,
         #[serde(default)]
+        general_started: bool,
+        #[serde(default)]
         diagnostics: bool,
     },
     FinishPrediction {
@@ -478,13 +480,15 @@ impl Registry {
                 key,
                 answers,
                 stop,
+                general_started,
                 diagnostics,
             } => {
                 use crate::assistance::fusion::Progress;
-                match self
-                    .session(session)?
-                    .advance_prediction(key, answers, stop)
-                {
+                let s = self.session(session)?;
+                if general_started {
+                    s.mark_general_started(key);
+                }
+                match s.advance_prediction(key, answers, stop) {
                     Progress::Complete(report) if diagnostics => {
                         let mut data = json!(&report);
                         data["details"] = json!(report.explanation());

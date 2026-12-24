@@ -60,7 +60,7 @@ impl Report {
         if self.lanes.iter().any(|b| b.lane != Lane::Dictionary) {
             let _ = writeln!(
                 output,
-                "并行等待 {:.2} ms（各路用时不相加）",
+                "等待结果 {:.2} ms（各路用时从本轮开始计算）",
                 self.wait_us as f64 / 1000.
             );
         }

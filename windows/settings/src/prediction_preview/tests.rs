@@ -47,7 +47,7 @@ fn preview_respects_draft_filters_without_saving_or_requiring_components() {
     });
     let cancel = AtomicBool::new(false);
     let report = run(&path, config.clone(), "北京", "", &cancel).unwrap();
-    for text in ["通用模型未就绪", "并行等待", "总计"] {
+    for text in ["通用模型未就绪", "等待结果", "总计"] {
         assert!(report.summary.contains(text), "{report:?}");
     }
     for text in [
@@ -69,6 +69,49 @@ fn preview_respects_draft_filters_without_saving_or_requiring_components() {
     cancel.store(true, Ordering::Release);
     assert!(run(&path, config, "北京", "", &cancel).is_err());
     assert_eq!(std::fs::read(path).unwrap(), saved);
+}
+
+#[test]
+fn slow_on_demand_setup_is_cancelled_at_the_shared_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.toml");
+    let mut config = Config::default();
+    config.dictionary.system_table = "sample.dict".into();
+    config.dictionary.enable_user_dict = false;
+    std::fs::write(root.path().join("sample.dict"), "bjd\t北京大学\n").unwrap();
+    config.prediction.enabled = true;
+    config.prediction.loading = ModelLoading::OnDemand;
+    config.prediction.model = Some(core_engine::config::ModelSelection {
+        id: "slow".into(),
+        version: "v1".into(),
+    });
+    config.prediction.wait_ms = 100;
+    let (done, stopped) = mpsc::channel();
+    let report = run_with(
+        &path,
+        config,
+        "北京",
+        "",
+        &AtomicBool::new(false),
+        move |_, _, cancel| {
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until && !cancel.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let _ = done.send(cancel.load(Ordering::Acquire));
+            Err("慢启动".into())
+        },
+    )
+    .unwrap();
+    assert!(stopped.recv_timeout(Duration::from_secs(1)).unwrap());
+    assert!(
+        report.details.contains("超时") && report.details.contains("回退词典"),
+        "{report:?}"
+    );
+    assert!(
+        report.summary.contains("大学") && !report.summary.contains("慢启动"),
+        "{report:?}"
+    );
 }
 
 // Exercise the real panel and background job without opening a desktop window.

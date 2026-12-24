@@ -177,6 +177,24 @@ class ModelBackendTest {
                     started=SystemClock.uptimeMillis()
                     instrumentation.runOnMainSync {controller.update(session.value,true)}
                     ready("reshow",started)
+                    // Switching to on-demand must release the previous resident
+                    // model even with no pending commit or general request.
+                    val demand = File(root, "demand.toml").apply {
+                        writeText(config.readText().replace("preload_keep", "on_demand"))
+                    }
+                    NativeHandle(NativeBridge.objectCall("BuildRuntime", "path" to demand.path).getLong("handle")).use { rt ->
+                        NativeHandle(NativeBridge.objectCall("CreateSession", "runtime" to rt.value, "context" to host).getLong("handle")).use { idle ->
+                            assertTrue(predictionWork(idle.value).isNull("request"))
+                            instrumentation.runOnMainSync { controller.update(idle.value, true) }
+                            val until = SystemClock.uptimeMillis() + 3000
+                            while (command("Status").optString("value") != "Paused" && SystemClock.uptimeMillis() < until)
+                                SystemClock.sleep(10)
+                            assertEquals("Paused", command("Status").getString("value"))
+                        }
+                    }
+                    started = SystemClock.uptimeMillis()
+                    instrumentation.runOnMainSync { controller.update(session.value, true) }
+                    ready("preload_after_demand", started)
                     // Memory callback uses pause; recreate the controller to
                     // exercise service-owner recreation without preserving KV.
                     started=SystemClock.uptimeMillis()
