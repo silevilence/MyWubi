@@ -267,6 +267,43 @@ fn learned_preference_applies_only_to_disagreements_in_the_matching_context() {
 }
 
 #[test]
+fn sustained_change_needs_a_matching_network_vote_to_break_an_old_majority() {
+    for (recent, network, peak, right, expected) in [
+        (None, "书店", 0.93, "", "学校"),
+        (Some(2), "书店", 0.93, "", "书店"),
+        (Some(2), "书店", 0.64, "", "学校"),
+        (Some(2), "书店", 0.93, "书店", "学校"),
+        (Some(2), "公园", 0.93, "", "学校"),
+        (Some(2), "学校", 0.93, "", "学校"),
+        (Some(9), "书店", 0.93, "", "学校"),
+    ] {
+        let mut freq = proposed(Lane::Ngram, &["学校", "书店"]);
+        freq.evidence = serde_json::from_value(serde_json::json!({
+            "suffix":{"length":3, "weight":72, "total":100, "runner_up":28},
+            "recent_position":recent
+        }))
+        .unwrap();
+        let mut neural = proposed(Lane::Neural, &[network]);
+        neural.evidence.neural_peak = Some(peak);
+        let report = finish(
+            &config(),
+            vec![
+                freq,
+                neural,
+                Answer::failed(Lane::General, Unavailable::MissingModel),
+            ],
+            Some(right),
+            None,
+        );
+        assert_eq!(report.visible().next().unwrap().text, expected);
+        assert_eq!(
+            report.explanation().contains("近期连续"),
+            expected == "书店"
+        );
+    }
+}
+
+#[test]
 fn repeated_specific_majority_beats_a_confident_network_but_a_single_character_does_not() {
     for (length, expected) in [(4, "学校"), (1, "书店")] {
         let mut freq = proposed(Lane::Ngram, &["学校", "书店"]);

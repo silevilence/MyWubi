@@ -177,6 +177,7 @@ pub struct Report {
     pub wait_us: u64,
     /// A reliable personal result closed the round before general dispatch.
     pub general_skipped: bool,
+    pub recent_agreement: bool,
     pub adjustment: Option<Adjustment>,
 }
 impl Report {
@@ -372,10 +373,13 @@ impl Round {
                 });
             }
         }
-        let adjustment = self
-            .received
-            .get(&Lane::Ngram)
-            .and_then(|(a, _)| a.evidence.suffix)
+        let ngram = self.received.get(&Lane::Ngram).map(|(a, _)| a.evidence);
+        let recent_agreement = ngram
+            .zip(right)
+            .is_some_and(|(evidence, right)| evidence.confirm_change(right, &mut merged));
+        let adjustment = ngram
+            .filter(|_| !recent_agreement)
+            .and_then(|e| e.suffix)
             .and_then(|support| {
                 self.received
                     .get(&Lane::Neural)?
@@ -491,6 +495,7 @@ impl Round {
             ranking,
             wait_us,
             general_skipped: false,
+            recent_agreement,
             adjustment,
         }
     }

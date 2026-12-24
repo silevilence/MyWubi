@@ -49,6 +49,9 @@ impl Report {
         if self.general_skipped {
             output.push_str("个人预测把握较高，已跳过通用模型。\n");
         }
+        if self.recent_agreement {
+            output.push_str("轻量网络首选与近期连续手动输入一致，已减弱旧词的频次优势。\n");
+        }
         if let Some(adjustment) = self.adjustment {
             let _ = writeln!(
                 output,

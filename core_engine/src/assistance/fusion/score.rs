@@ -113,6 +113,8 @@ impl Reliability {
 #[serde(default)]
 pub struct Evidence {
     pub suffix: Option<SuffixSupport>,
+    /// One-based rank of a recently confirmed alternative at this suffix.
+    pub recent_position: Option<usize>,
     pub neural_peak: Option<f32>,
     pub neural_next: Option<f32>,
     pub reliability: Reliability,
@@ -121,13 +123,50 @@ pub struct Evidence {
 // Smoothed validation hit rates for each source and position. Beyond the
 // last measured position, decay with rank rather than inventing a new prior.
 const UNIQUE: f32 = 56. / 62.;
+const CONTESTED: f32 = 11. / 17.;
 impl Evidence {
+    /// Neutralize a historical lead only if the admitted classifier agrees
+    /// with a repeat manual choice at that very suffix. Both words still
+    /// compete through the usual combination and display filters.
+    pub(super) fn confirm_change(
+        self,
+        right: &str,
+        merged: &mut BTreeMap<&str, Vec<Contribution>>,
+    ) -> bool {
+        let Some(position) = self.recent_position.filter(|&p| (2..=16).contains(&p)) else {
+            return false;
+        };
+        if !self
+            .suffix
+            .is_some_and(|s| s.length >= 2 && s.runner_up >= 6)
+        {
+            return false;
+        }
+        let agrees = merged.iter().any(|(word, votes)| {
+            votes
+                .iter()
+                .any(|v| v.lane == Lane::Ngram && v.position == position)
+                && votes
+                    .iter()
+                    .any(|v| v.lane == Lane::Neural && v.position == 1 && v.score > 0.)
+                && fits_right(word, right)
+        });
+        if agrees {
+            for vote in merged.values_mut().flatten() {
+                if vote.lane == Lane::Ngram && (vote.position == 1 || vote.position == position) {
+                    vote.score = CONTESTED;
+                }
+            }
+        }
+        agrees
+    }
+
     pub(super) fn score(self, lane: Lane, count: usize, position: usize) -> f32 {
         match lane {
             Lane::Ngram => {
                 let prior = match (count, position) {
                     (1, _) => UNIQUE,
-                    (_, 1) => 11. / 17.,
+                    (_, 1) => CONTESTED,
                     _ => (6. / 17.) * 2. / position as f32,
                 };
                 self.suffix.map_or(prior, |s| s.adjust(prior, position))

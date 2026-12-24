@@ -475,6 +475,162 @@ fn learned_network_handles_an_unseen_prefix_and_ignores_unconfirmed_labels() {
 }
 
 #[test]
+fn suffix_orders_and_right_context_count_each_unicode_event_once() {
+    use personal_input::learning::{replay_model, Algorithm};
+    for (left, suffixes) in [
+        ("去", vec!["去"]),
+        ("去🏠拿", vec!["拿", "🏠拿", "去🏠拿"]),
+        (
+            "甲乙丙丁戊己庚辛壬",
+            vec!["壬", "辛壬", "己庚辛壬", "乙丙丁戊己庚辛壬"],
+        ),
+    ] {
+        let history = samples::build((1..=20).map(|n| {
+            let mut input = event(n);
+            input.before.left = Some(left.into());
+            input.before.right = Some("甲乙丙丁戊己庚🙂壬".into());
+            input
+        }))
+        .kept;
+        for algorithm in [
+            Algorithm::ExactSuffix,
+            Algorithm::Backoff,
+            Algorithm::Recent,
+        ] {
+            let model = replay_model(&history, algorithm).unwrap().unwrap();
+            let orders = if algorithm == Algorithm::ExactSuffix {
+                &suffixes[suffixes.len() - 1..]
+            } else {
+                &suffixes[..]
+            };
+            assert_eq!(model.entries.len(), orders.len());
+            for entry in model.entries {
+                assert_eq!(entry.right, "甲乙丙丁戊己庚🙂");
+                assert!(orders.contains(&entry.left.as_str()));
+                let recent = algorithm == Algorithm::Recent && entry.left.chars().count() > 1;
+                assert_eq!(entry.count, if recent { 70 } else { 40 });
+            }
+        }
+    }
+}
+
+#[test]
+fn recent_support_requires_repeated_manual_confirmation_and_expires_on_update() {
+    use personal_input::learning::{replay_model, replay_update, Algorithm, IndexedModel};
+    let make = |changed: u64, source: Source| {
+        samples::build((1..=50).map(|n| {
+            let mut e = event(n);
+            e.before.left = Some("请把包裹交给".into());
+            if let Change::Commit {
+                text,
+                source: origin,
+                ..
+            } = &mut e.change
+            {
+                if n > 50 - changed {
+                    *text = "前台".into();
+                    *origin = source.clone();
+                } else {
+                    *text = "门房".into();
+                }
+            }
+            e
+        }))
+        .kept
+    };
+    let lookup = |model, left: &str| {
+        let index = IndexedModel::new(model);
+        let (words, evidence) = index.predict_with_evidence(left, "", 0);
+        assert_eq!(words, ["门房", "前台"]);
+        evidence.recent_position
+    };
+    let mut history = make(14, Source::Code);
+    let model = replay_model(&history, Algorithm::Backoff).unwrap().unwrap();
+    assert_eq!(lookup(model.clone(), "请把包裹交给"), Some(2));
+    assert_eq!(lookup(model.clone(), "明早请把包裹交给"), Some(2));
+    assert_eq!(lookup(model.clone(), "快给"), None);
+    let from_disk = serde_json::from_slice(&serde_json::to_vec(&model).unwrap()).unwrap();
+    assert_eq!(lookup(from_disk, "请把包裹交给"), Some(2));
+    let mut legacy = serde_json::to_value(&model).unwrap();
+    for phrase in legacy["entries"].as_array_mut().unwrap() {
+        phrase.as_object_mut().unwrap().remove("confirmed_recently");
+    }
+    assert_eq!(
+        lookup(serde_json::from_value(legacy).unwrap(), "请把包裹交给"),
+        None
+    );
+    for data in [
+        make(1, Source::Code),
+        make(2, Source::Code),
+        make(14, Source::PersonalPrediction),
+        make(14, Source::ModelPrediction),
+        make(14, Source::DictionaryPrediction),
+    ] {
+        let unchanged = replay_model(&data, Algorithm::Backoff).unwrap().unwrap();
+        assert_eq!(lookup(unchanged, "请把包裹交给"), None);
+    }
+    let mut correction = history[0].clone();
+    correction.event = "new".into();
+    history.push(correction);
+    let updated = replay_update(&model, &history).unwrap().unwrap();
+    assert_eq!(lookup(updated, "请把包裹交给"), None);
+}
+
+#[test]
+fn a_trained_classifier_and_recent_manual_inputs_can_displace_the_old_leader() {
+    use core_engine::assistance::{
+        fusion::{Answer, Lane, Round},
+        PredictionResponse, ProposalResponse, PROTOCOL_VERSION,
+    };
+    use personal_input::learning::{replay_model, Algorithm, IndexedModel};
+    let history = samples::build((0..160).map(|n| {
+        let mut e = event(n + 1);
+        let (left, word) = match n % 4 {
+            0 => ("柜台请找", if n < 112 { "店长" } else { "主管" }),
+            1 => ("取件请出示", "证件"),
+            2 => ("出发时间定在", "中午"),
+            _ => ("合同放进", "抽屉"),
+        };
+        e.before.left = Some(left.to_owned());
+        if let Change::Commit { text, .. } = &mut e.change {
+            *text = word.to_owned();
+        }
+        e
+    }))
+    .kept;
+    let model = replay_model(&history, Algorithm::Backoff).unwrap().unwrap();
+    let index = IndexedModel::new(model);
+    let net = network::Network::validated(&history).unwrap();
+    let mut req = personal_request(1);
+    req.prefix = "柜台请找".into();
+    let freq = index.predict_with_evidence(&req.prefix, "", 0);
+    let neural = net.predict_with_evidence(&req.prefix, "", 0);
+    assert_eq!(freq.0, ["店长", "主管"]);
+    assert_eq!(neural.0[0], "主管");
+    let answers = [(Lane::Ngram, freq), (Lane::Neural, neural)]
+        .into_iter()
+        .map(|(lane, (words, evidence))| Answer {
+            lane,
+            evidence,
+            result: Ok(PredictionResponse::Proposed(ProposalResponse {
+                protocol: PROTOCOL_VERSION,
+                key: req.key,
+                words,
+            })),
+        })
+        .collect();
+    let mut cfg = core_engine::Config::default();
+    cfg.prediction.wait_ms = 1000;
+    cfg.personal.predict = true;
+    cfg.personal.prediction_mode = core_engine::personal::PredictionMode::Both;
+    let report = Round::new(&cfg)
+        .advance(answers, None, &req, &cfg, Some(""), None)
+        .unwrap();
+    assert!(report.recent_agreement);
+    assert_eq!(report.visible().next().unwrap().text, "主管");
+}
+
+#[test]
 fn training_follows_a_new_habit_only_after_it_predicts_later_commits() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -908,6 +1064,7 @@ fn personal_confidence_precedes_truncation_and_requires_matching_right_context()
                 right: String::new(),
                 text: text.into(),
                 count,
+                confirmed_recently: false,
             })
             .collect(),
     };

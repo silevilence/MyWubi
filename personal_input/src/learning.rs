@@ -29,6 +29,9 @@ pub struct Phrase {
     pub right: String,
     pub text: String,
     pub count: u32,
+    /// Recomputed from manual confirmations at each publication.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed_recently: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Model {
@@ -97,17 +100,23 @@ pub fn select_algorithm(exact: &Metrics, backoff: &Metrics) -> Algorithm {
     }
 }
 
-fn suffix(text: &str, length: usize) -> String {
-    text.chars()
+/// Visit each training order only once. A short full prefix stands in for
+/// every order longer than it, even when it ends in a multibyte character.
+fn suffixes(text: &str, algorithm: Algorithm) -> impl Iterator<Item = (usize, &str)> {
+    text.char_indices()
         .rev()
-        .take(length)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect()
+        .take(8)
+        .enumerate()
+        .filter_map(move |(offset, (start, _))| {
+            let n = offset + 1;
+            let backoff = algorithm != Algorithm::ExactSuffix && matches!(n, 1 | 2 | 4);
+            (backoff || n == 8 || start == 0).then_some((n, &text[start..]))
+        })
 }
-fn prefix(text: &str, length: usize) -> String {
-    text.chars().take(length).collect()
+fn right_prefix(text: &str) -> &str {
+    text.char_indices()
+        .nth(8)
+        .map_or(text, |(end, _)| &text[..end])
 }
 pub use core_engine::assistance::prediction::fits_right;
 impl Model {
@@ -124,8 +133,15 @@ impl Model {
         if left.is_empty() {
             return Vec::new();
         }
-        let right = prefix(right, 8);
-        rank(&self.entries, self.algorithm, left, &right, limit, minimum).0
+        rank(
+            &self.entries,
+            self.algorithm,
+            left,
+            right_prefix(right),
+            limit,
+            minimum,
+        )
+        .0
     }
 }
 fn rank<'a>(
@@ -217,10 +233,21 @@ fn rank<'a>(
             runner_up,
         })
     });
+    let recent_position = suffix.and_then(|support| {
+        let (recent, _) = matches
+            .iter()
+            .find(|(phrase, n)| *n == usize::from(support.length) && phrase.confirmed_recently)?;
+        words
+            .iter()
+            .position(|w| *w == recent.text)
+            .filter(|&i| i != 0)
+            .map(|i| i + 1)
+    });
     (
         words,
         Evidence {
             suffix,
+            recent_position,
             ..Default::default()
         },
     )
@@ -266,15 +293,15 @@ fn predict_sorted(
     minimum: u8,
 ) -> (Vec<String>, Evidence) {
     let entries = &model.entries;
-    let right = prefix(right, 8);
+    let right = right_prefix(right);
     let matches = left.char_indices().rev().take(8).flat_map(|(i, _)| {
-        let key = (&left[i..], right.as_str());
+        let key = (&left[i..], right);
         let first = entries.partition_point(|p| (p.left.as_str(), p.right.as_str()) < key);
         entries[first..]
             .iter()
             .take_while(move |p| (p.left.as_str(), p.right.as_str()) == key)
     });
-    rank(matches, model.algorithm, left, &right, limit, minimum)
+    rank(matches, model.algorithm, left, right, limit, minimum)
 }
 
 impl Model {
@@ -299,29 +326,17 @@ pub(crate) fn fit(
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Model> {
-    let mut counts = BTreeMap::<(String, String, String), u32>::new();
+    let mut counts = BTreeMap::<(&str, &str, &str), u32>::new();
     for (index, sample) in samples.iter().enumerate() {
         if index % 32 == 0 && (cancel.load(Ordering::Acquire) || Instant::now() >= deadline) {
             return Err(Error::Invalid("学习已暂停或达到批次预算"));
         }
-        let lengths: &[usize] = match algorithm {
-            Algorithm::ExactSuffix => &[8],
-            Algorithm::Backoff | Algorithm::Interpolated | Algorithm::Recent => &[1, 2, 4, 8],
-        };
-        let mut keys = std::collections::BTreeSet::new();
-        for length in lengths {
-            let key = (
-                suffix(&sample.left, *length),
-                prefix(&sample.right, 8),
-                sample.target.clone(),
-            );
-            if !key.0.is_empty() && keys.insert(key.clone()) {
-                // Keep the single-character evidence floor independent of age.
-                let recent = algorithm == Algorithm::Recent
-                    && index >= samples.len() * 3 / 4
-                    && key.0.chars().count() > 1;
-                *counts.entry(key).or_default() += sample.weight * if recent { 4 } else { 1 };
-            }
+        let right = right_prefix(&sample.right);
+        for (n, left) in suffixes(&sample.left, algorithm) {
+            let key = (left, right, sample.target.as_str());
+            // Keep the single-character evidence floor independent of age.
+            let recent = algorithm == Algorithm::Recent && index >= samples.len() * 3 / 4 && n > 1;
+            *counts.entry(key).or_default() += sample.weight * if recent { 4 } else { 1 };
         }
     }
     Ok(Model {
@@ -339,18 +354,85 @@ pub(crate) fn fit(
         entries: counts
             .into_iter()
             .map(|((left, right, text), count)| Phrase {
-                left,
-                right,
-                text,
+                left: left.to_owned(),
+                right: right.to_owned(),
+                text: text.to_owned(),
                 count,
+                confirmed_recently: false,
             })
             .collect(),
         evaluation: Metrics::default(),
     })
 }
+fn fit_or_update(
+    previous: Option<&Model>,
+    samples: &[Sample],
+    algorithm: Algorithm,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<Model> {
+    let mut model = build_counts(previous, samples, algorithm, cancel, deadline)?;
+    // Recent already reweights the end of the history. Avoid counting it twice.
+    if algorithm != Algorithm::Recent {
+        confirm_recent(
+            &mut model,
+            &samples[samples.len() * 4 / 5..],
+            cancel,
+            deadline,
+        )?;
+    }
+    Ok(model)
+}
+
+/// Keep only the final run at a given suffix and right context. Selecting
+/// our own proposal cannot manufacture additional manual confirmations.
+fn confirm_recent(
+    model: &mut Model,
+    samples: &[Sample],
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<()> {
+    let mut runs = BTreeMap::new();
+    for (index, sample) in samples.iter().enumerate() {
+        if index % 32 == 0 && (cancel.load(Ordering::Acquire) || Instant::now() >= deadline) {
+            return Err(Error::Invalid("学习已暂停或达到批次预算"));
+        }
+        let right = right_prefix(&sample.right);
+        let target = sample.target.as_str();
+        for (n, left) in suffixes(&sample.left, model.algorithm) {
+            if n == 1 {
+                continue;
+            }
+            let run = runs.entry((left, right)).or_insert((target, 0u32));
+            if run.0 != target {
+                *run = (target, 0);
+            }
+            if matches!(sample.source, crate::Source::Code | crate::Source::Literal) {
+                run.1 += 1;
+            }
+        }
+    }
+    // Both a full fit and the incremental merge sort by (left, right, text).
+    // Recompute even the false values so old marks expire on an update.
+    for group in model
+        .entries
+        .chunk_by_mut(|a, b| a.left == b.left && a.right == b.right)
+    {
+        let ambiguous = group.len() > 1;
+        for phrase in group {
+            phrase.confirmed_recently = ambiguous
+                && phrase.count >= 6
+                && runs
+                    .get(&(phrase.left.as_str(), phrase.right.as_str()))
+                    .is_some_and(|(word, count)| *count >= 2 && *word == phrase.text);
+        }
+    }
+    Ok(())
+}
+
 /// Only immutable, append-only event prefixes can reuse counts. A moving
 /// recency window changes old weights and must always be rebuilt.
-fn fit_or_update(
+fn build_counts(
     previous: Option<&Model>,
     samples: &[Sample],
     algorithm: Algorithm,
@@ -789,6 +871,7 @@ mod index_tests {
             right: String::new(),
             text: text.into(),
             count,
+            confirmed_recently: false,
         };
         let entries = [
             phrase("去", "学校", 60),
@@ -815,6 +898,7 @@ mod index_tests {
             right: String::new(),
             text: "学校".into(),
             count: 2,
+            confirmed_recently: false,
         }];
         assert_eq!(
             rank(&entries, Algorithm::Backoff, "去", "", 3, 0).0,
@@ -843,6 +927,7 @@ mod index_tests {
                 right: right.into(),
                 text: text.into(),
                 count,
+                confirmed_recently: false,
             });
         }
         let model = Model {
