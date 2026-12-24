@@ -14,6 +14,9 @@ pub struct SuffixSupport {
 }
 
 impl SuffixSupport {
+    /// Minimum lifetime support of a recent alternative, in weighted events.
+    pub const MIN_RECENT_WEIGHT: u32 = 6;
+
     fn context(self, left: &str) -> usize {
         if self.length <= 1 {
             0
@@ -138,7 +141,7 @@ impl Evidence {
         };
         if !self
             .suffix
-            .is_some_and(|s| s.length >= 2 && s.runner_up >= 6)
+            .is_some_and(|s| s.length >= 2 && s.runner_up >= SuffixSupport::MIN_RECENT_WEIGHT)
         {
             return false;
         }

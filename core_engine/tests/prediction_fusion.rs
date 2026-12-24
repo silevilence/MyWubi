@@ -304,6 +304,29 @@ fn sustained_change_needs_a_matching_network_vote_to_break_an_old_majority() {
 }
 
 #[test]
+fn a_recent_mark_cannot_override_insufficient_suffix_weight() {
+    for (runner_up, changed) in [(5, false), (6, true)] {
+        let mut freq = proposed(Lane::Ngram, &["学校", "书店"]);
+        freq.evidence.suffix = Some(SuffixSupport {
+            length: 3,
+            weight: 72,
+            total: 72 + u64::from(runner_up),
+            runner_up,
+        });
+        freq.evidence.recent_position = Some(2);
+        let mut c = config();
+        c.prediction.model = None;
+        let report = finish(
+            &c,
+            vec![freq, proposed(Lane::Neural, &["书店"])],
+            Some(""),
+            None,
+        );
+        assert_eq!(report.recent_agreement, changed);
+    }
+}
+
+#[test]
 fn repeated_specific_majority_beats_a_confident_network_but_a_single_character_does_not() {
     for (length, expected) in [(4, "学校"), (1, "书店")] {
         let mut freq = proposed(Lane::Ngram, &["学校", "书店"]);

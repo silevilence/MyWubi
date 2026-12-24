@@ -549,6 +549,10 @@ fn recent_support_requires_repeated_manual_confirmation_and_expires_on_update() 
     assert_eq!(lookup(model.clone(), "请把包裹交给"), Some(2));
     assert_eq!(lookup(model.clone(), "明早请把包裹交给"), Some(2));
     assert_eq!(lookup(model.clone(), "快给"), None);
+    let minimum = replay_model(&make(3, Source::Literal), Algorithm::Backoff)
+        .unwrap()
+        .unwrap();
+    assert_eq!(lookup(minimum, "请把包裹交给"), Some(2));
     let from_disk = serde_json::from_slice(&serde_json::to_vec(&model).unwrap()).unwrap();
     assert_eq!(lookup(from_disk, "请把包裹交给"), Some(2));
     let mut legacy = serde_json::to_value(&model).unwrap();

@@ -421,7 +421,7 @@ fn confirm_recent(
         let ambiguous = group.len() > 1;
         for phrase in group {
             phrase.confirmed_recently = ambiguous
-                && phrase.count >= 6
+                && phrase.count >= SuffixSupport::MIN_RECENT_WEIGHT
                 && runs
                     .get(&(phrase.left.as_str(), phrase.right.as_str()))
                     .is_some_and(|(word, count)| *count >= 2 && *word == phrase.text);
