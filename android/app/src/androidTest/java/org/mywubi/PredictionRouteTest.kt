@@ -155,8 +155,9 @@ class PredictionRouteTest {
             val prediction = config.getJSONObject("prediction").put("enabled", true)
                 .put("model", JSONObject().put("id", "test-model").put("version", "v1"))
                 .put("display_limit", 3).put("min_confidence", 0)
-            for (scenario in listOf("Strong", "LateStrong", "Miss", "General", "Personal")) {
-                val strong = scenario == "Strong" || scenario == "LateStrong"
+            for (scenario in listOf("Strong", "LateStrong", "Recent", "Miss", "General", "Personal")) {
+                val recent = scenario == "Recent"
+                val strong = scenario == "Strong" || scenario == "LateStrong" || recent
                 var personalReady = scenario != "Personal" && scenario != "LateStrong"
                 prediction.put("wait_ms", 500)
                 val sample = NativeBridge.objectCall("PredictionPreview", "path" to store.configFile.path,
@@ -165,16 +166,23 @@ class PredictionRouteTest {
                     val work = predictionWork(owner.value)
                     val key = work.getJSONObject("request").getJSONObject("key")
                     val calls = mutableListOf<String>()
-                    fun answer(word: String) = JSONObject().put("Ok", JSONObject().put("key", key)
-                        .put("protocol", 1).put("words", org.json.JSONArray().put(word)))
+                    fun answer(vararg words: String) = JSONObject().put("Ok", JSONObject().put("key", key)
+                        .put("protocol", 1).put("words", org.json.JSONArray(words.toList())))
                     val backend = object : PredictionBackend {
                         override fun personal(op: String, vararg fields: Pair<String, Any?>): JSONObject {
                             val lane = if (fields.toMap()["neural"] == true) "Neural" else "Ngram"
                             calls.add("$lane/$op")
                             val reply = JSONObject().put("ok", true)
                             if (op == "Poll" && personalReady) {
-                                val value = if (scenario == "Miss") JSONObject().put("Err", "Empty") else answer("市")
-                                val evidence = if (lane == "Ngram") {
+                                val value = when {
+                                    scenario == "Miss" -> JSONObject().put("Err", "Empty")
+                                    recent && lane == "Ngram" -> answer("大学", "市")
+                                    else -> answer("市")
+                                }
+                                val evidence = if (recent && lane == "Ngram") {
+                                    JSONObject().put("recent_position", 2).put("suffix", JSONObject()
+                                        .put("length", 2).put("weight", 24).put("total", 32).put("runner_up", 8))
+                                } else if (lane == "Ngram") {
                                     val n = if (strong) 2 else 1
                                     JSONObject().put("suffix", JSONObject().put("length", n)
                                         .put("weight", 12).put("total", 12).put("runner_up", 0))
@@ -218,7 +226,12 @@ class PredictionRouteTest {
                         val origins = NativeBridge.objectCall("Candidates", "session" to owner.value,
                             "offset" to 0, "count" to 3).getJSONArray("origins")
                         assertEquals("Personal", origins.getString(0))
-                        assertEquals(1, origins.length())
+                        assertEquals(recent, first.report!!.getBoolean("recent_agreement"))
+                        assertEquals(if (recent) 2 else 1, origins.length())
+                        if (recent) {
+                            assertEquals("大学", ranking.getJSONObject(1).getString("text"))
+                            assertTrue(first.report!!.getString("details").contains("近期连续"))
+                        }
                     } else {
                         assertNull(first)
                         if (scenario == "Personal") android.os.SystemClock.sleep(90)
