@@ -7,6 +7,8 @@ param(
     [string]$Table = 'tables/wubi86.dict',
     [ValidateRange(50,1000)][int]$WaitMs = 200,
     [ValidateRange(1,20)][int]$Rounds = 3,
+    [switch]$Holdout,
+    [ValidateRange(1,1000)][int]$TestPasses = 1,
     [string[]]$Methods = @('dictionary','only-ngram','only-neural','no-general',
                            'baseline','fusion','no-neural','no-ngram','general')
 )
@@ -14,6 +16,14 @@ $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Replay).Path
 $model = (Resolve-Path -LiteralPath $ModelDirectory).Path
 $dictionary = (Resolve-Path -LiteralPath $Table).Path
+$corpus = if ($Holdout) { '--holdout' } else { '-' }
+$extra = @()
+if ($TestPasses -gt 1) {
+    if ($Holdout -or ($Methods | Where-Object { $_ -notin @('dictionary','only-ngram','only-neural','no-general') })) {
+        throw 'Repeated passes support only personal routes and dictionary on the original fixture.'
+    }
+    $extra = @($TestPasses)
+}
 $manifest = Get-Content -LiteralPath (Join-Path $model 'manifest.json') -Raw | ConvertFrom-Json
 $directory = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $directory) { throw 'Choose a new directory to preserve previous measurements.' }
@@ -41,9 +51,12 @@ try {
         model_version=$manifest.version
         wait_ms=$WaitMs
         rounds=$Rounds
+        holdout=[bool]$Holdout
+        test_passes=$TestPasses
+        requests=300 + 100 * $TestPasses
         methods=$Methods
         counter=if ($energy) { $counter } else { $null }
-        boundary='Entire machine CPU package during one process, including load, training, 400 validation/test requests and exit. Not battery energy.'
+        boundary='Entire machine CPU package during one process, including load, training, all validation/test requests and exit. Not battery energy.'
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'meta.json') -Encoding utf8
     for ($round=1; $round -le $Rounds; $round++) {
         $order = $Methods.Clone()
@@ -56,13 +69,13 @@ try {
             $before = if ($energy) { $energy.RawValue }
             $start = if ($meterTime) { $meterTime.RawValue }
             $watch = [Diagnostics.Stopwatch]::StartNew()
-            & $exe $method $dictionary $model - $WaitMs > "$path.json" 2> "$path.stderr"
+            & $exe $method $dictionary $model $corpus $WaitMs @extra > "$path.json" 2> "$path.stderr"
             $watch.Stop()
             $end = if ($meterTime) { $meterTime.RawValue }
             $after = if ($energy) { $energy.RawValue }
             if ($LASTEXITCODE -ne 0) { throw "Replay failed for $method, see $path.stderr" }
             $report = Get-Content -Raw -LiteralPath "$path.json" | ConvertFrom-Json
-            if (!$report.authored -or $report.test.all.samples -ne 100 -or $report.test.sparse.samples -ne 100) {
+            if (!$report.authored -or $report.holdout -ne [bool]$Holdout -or $report.test.all.samples -ne (100 * $TestPasses) -or $report.test.sparse.samples -ne 100) {
                 throw 'Unpaired replay inputs.'
             }
             $measured = $null -ne $energy -and $after -gt $before -and $end -gt $start

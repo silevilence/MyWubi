@@ -93,6 +93,43 @@ impl Corpus {
         })
     }
 
+    fn commit(events: &mut Vec<Event>, left: &str, target: &str) {
+        let sequence = events.len() as u64 + 1;
+        let source = "0".repeat(32);
+        events.push(Event {
+            format: FORMAT,
+            id: format!("{source}:{sequence}"),
+            source,
+            session: "fixture".into(),
+            sequence,
+            time_ms: sequence * 60_000,
+            mode: "main".into(),
+            evidence: Evidence::Observed,
+            before: Context {
+                left: Some(left.into()),
+                right: Some(String::new()),
+                ..Default::default()
+            },
+            after: None,
+            change: Change::Commit {
+                text: target.into(),
+                source: Source::Code,
+                method: "space".into(),
+                outcome: Outcome::Confirmed,
+                request: None,
+                candidate: None,
+            },
+            extensions: Default::default(),
+        });
+    }
+
+    /// A later, separate authored timeline reserved for the fixed policy.
+    pub fn holdout() -> Result<Self> {
+        let mut events = Vec::new();
+        super::holdout::record(|left, target| Self::commit(&mut events, left, target));
+        Self::split(events)
+    }
+
     /// Authored engineering fixture. Never substitute these rates for user data.
     pub fn authored() -> Result<Self> {
         let patterns = [
@@ -118,35 +155,7 @@ impl Corpus {
             ("这个软件", "更新"),
         ];
         let mut events = Vec::new();
-        let mut commit = |left: &str, target: &str| {
-            let sequence = events.len() as u64 + 1;
-            let source = "0".repeat(32);
-            events.push(Event {
-                format: FORMAT,
-                id: format!("{source}:{sequence}"),
-                source,
-                session: "fixture".into(),
-                sequence,
-                time_ms: sequence * 60_000,
-                mode: "main".into(),
-                evidence: Evidence::Observed,
-                before: Context {
-                    left: Some(left.into()),
-                    right: Some(String::new()),
-                    ..Default::default()
-                },
-                after: None,
-                change: Change::Commit {
-                    text: target.into(),
-                    source: Source::Code,
-                    method: "space".into(),
-                    outcome: Outcome::Confirmed,
-                    request: None,
-                    candidate: None,
-                },
-                extensions: Default::default(),
-            });
-        };
+        let mut commit = |left: &str, target: &str| Self::commit(&mut events, left, target);
         for round in 0..15 {
             for (i, (left, target)) in patterns.iter().enumerate() {
                 let target = match (i, round) {

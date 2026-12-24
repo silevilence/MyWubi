@@ -23,6 +23,8 @@ $run = 'target/release/examples/prediction_quality.exe'
 
 合成样本刻意包含重复短语、近期习惯变化和未见前缀。结果用于复测机制，不能代表真实用户命中率。参见[逐路收益、能耗与验收记录](validation/prediction-fusion.md)。
 
+另有一条[独立时间序列](../model_input/examples/quality/holdout.rs)，用 `--holdout` 代替导出包参数。500 条确认事件与第一组的光标前文没有交集。按同样的 300、100、100 条切分。末段含 40 条重复、10 条目标变更、50 条不同的新语境。样本不足组只让模型看到最近 10 条训练记录。两种留出模式都拒绝 `calibrate`。使用固定的分数和筛选规则，保留各方法的首轮结果。
+
 ## 个人 N-gram
 
 将上面的方案名依次改为 `exact`、`backoff`、`interpolated`、`recent`、`incremental`、`ngram`，模型和导出包均传 `-`。各方案保留同样的词典兜底。主码表 SHA-256 为 `fd6da44922a630b75b8dc4a778cb9ddb01296aafa2a339cb202a45bbd9ac46d3`。
@@ -43,7 +45,7 @@ $run = 'target/release/examples/prediction_quality.exe'
 
 独立 100 条中首选命中 67 条，前三命中 72 条。重复表达首选命中 40/40，新语境首选命中 27/50，目标已变时首选命中 0/10。网络单独使用时误报较多。评测只使用合成提交。
 
-预测网络使用光标前四字、后两字的位置特征，固定种子，16 维隐藏层，最多 128 个个人词。每次取最近至多 2,048 条已确认的有效样本，训练子集至少 20 条且有两个不同目标。保留后段验证，必须命中过首选。与已用网络比较时仅对新增验证样本评估，至少 4 条，使用和 N-gram 相同的防退化规则。训练不通过时，只能沿用事件仍然有效的旧网络或停用该路。
+预测网络使用光标前四字、后两字的位置特征，固定种子，16 维隐藏层，最多 128 个个人词。每次取最近至多 2,048 条已确认的有效样本，训练子集至少 20 条且有两个不同目标。保留后段验证，必须命中过首选。与已用网络比较时仅对新增验证样本评估，至少 4 条，使用和 N-gram 相同的防退化规则。新旧网络都先过实际使用的 0.65 门槛，未通过的样本只计入分母。训练不通过时，只能沿用事件仍然有效的旧网络或停用该路。
 
 网络和词频表共用模型文件、8 MiB 上限、两秒批次和回退版本。学习前和发布前都检查保存的学习开关。输入活动或系统资源受限时使用已有取消信号。网络不可读或没有满足条件的训练数据时，个人词频表仍可独立工作。
 
@@ -52,6 +54,8 @@ $run = 'target/release/examples/prediction_quality.exe'
 `[personal].predict` 控制个人预测，`prediction_mode` 可选 `ngram`（个人词频，兼容旧配置）、`neural`（轻量网络）或 `both`。只用个人词频时不额外训练网络。保存切换后，可在允许学习的前提下更新已有模型，不必再输入一批新句子。收集和学习开关相互独立，预测本身不会开启它们。
 
 `[prediction].enabled` 控制通用预测和词典回退。选中模型才会提交通用模型请求。单独开启个人预测时没有词典回退。全都关闭时没有上屏后预测。这里的排序只影响宿主确认提交之后的续写。
+
+每次上屏共用一个截止时间，收齐结果或到期后只发布一次。新的打码、移动光标、切换编辑框都会让旧请求失效。清除、回滚、恢复和撤销会更新个人库的版本。等待其他来源期间已经收到的旧个人答案也随之作废，其他来源仍可使用。Windows 通过目录变更通知接收来自设置进程的版本变化。Android 的测试页和键盘各自关闭预测队列，只共享只读索引。
 
 ### 验证集校准
 
@@ -83,8 +87,12 @@ $run = 'target/release/examples/prediction_quality.exe'
 ```powershell
 $model = '本地模型库/qwen25-words--q4km-v1'
 ./scripts/measure_prediction_fusion.ps1 -ModelDirectory $model -OutputDirectory target/prediction-replay -Rounds 3
+./scripts/measure_prediction_fusion.ps1 -ModelDirectory $model -OutputDirectory target/prediction-holdout -Holdout -Rounds 1
+./scripts/measure_prediction_fusion.ps1 -ModelDirectory $model -OutputDirectory target/prediction-energy -Methods dictionary,only-ngram,only-neural,no-general -TestPasses 1000 -Rounds 5
 & $run fusion tables/wubi86.dict $model --transfer 1000
 ```
+
+资源对照的 `-TestPasses` 可取 1 至 1,000。额外轮次仅限第一组合成数据的词典和个人路径。每个进程只加载和训练一次，同时复用索引和工作线程。设置为 1,000 时，同一批 100 个正常测试请求共执行 100,000 次，另有正常验证、样本不足验证和样本不足测试各 100 次。这些重复请求仅用于估算持续工作时的开销，独立测试样本数不变。
 
 `--transfer` 只用合成训练段建模，替换测试输入为仓库现有的 [中文留出样本](../model_input/evaluation/generation-holdout.json)。24 条续写按首个参考词精确计分，9 条应停句单列在 `stops`，其中覆盖率即错误出词率。该模式不允许校准。合成测试段曾在首版融合中回放，之后按验证段调整过分组和权重，因此同时报告这组未参与调整的跨语境结果。
 

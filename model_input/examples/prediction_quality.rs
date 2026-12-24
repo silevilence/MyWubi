@@ -3,6 +3,8 @@
 mod calibration;
 #[path = "quality/corpus.rs"]
 mod corpus;
+#[path = "quality/holdout.rs"]
+mod holdout;
 #[path = "quality/metrics.rs"]
 mod metrics;
 #[path = "quality/parallel.rs"]
@@ -100,8 +102,20 @@ fn replay(
     worker: Option<&Worker>,
     method: &str,
     budget_ms: u16,
+    test_passes: usize,
 ) -> Result<Value> {
     use core_engine::assistance::fusion::Lane;
+    if !(1..=1000).contains(&test_passes)
+        || (test_passes != 1
+            && !matches!(
+                method,
+                "dictionary" | "only-ngram" | "only-neural" | "no-general"
+            ))
+    {
+        return Err(
+            "extra passes are for dictionary and personal resource measurements only".into(),
+        );
+    }
     let plan = parallel::plan(method, budget_ms, worker.is_some());
     let selection = match plan.as_ref() {
         Some(c) if Lane::Ngram.enabled(c) => "ngram",
@@ -147,7 +161,7 @@ fn replay(
     request.code.clear();
     let mut report = json!({
         "method":method, "algorithm":algorithm, "budget_ms":budget_ms, "model":worker.is_some(),
-        "split":[data.train.len(),data.validation.len(),data.test.len()]
+        "split":[data.train.len(),data.validation.len(),data.test.len()], "test_passes": test_passes
     });
     let mut validation = Groups::new(&data.train);
     if method == "calibrate" {
@@ -202,7 +216,10 @@ fn replay(
             (&data.validation, &mut validation, false),
             (&data.test, &mut test, true),
         ] {
-            for sample in samples {
+            // Extend the measured interval for cheap in-memory routes. Reuse
+            // the same fitted model, index and workers without copying the corpus.
+            let passes = if is_test && !sparse { test_passes } else { 1 };
+            for sample in samples.iter().cycle().take(samples.len() * passes) {
                 let start = Instant::now();
                 let deadline = start + Duration::from_millis(budget_ms.into());
                 request.key.request += 1;
@@ -291,19 +308,28 @@ fn replay(
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [method, table, model, package, budget] = args.as_slice() else {
+    let [method, table, model, package, budget, optional @ ..] = args.as_slice() else {
         return Err(
-            "prediction_quality METHOD TABLE MODEL_DIR|- PACKAGE|-|--transfer WAIT_MS".into(),
+            "prediction_quality METHOD TABLE MODEL_DIR|- PACKAGE|-|--transfer|--holdout WAIT_MS [TEST_PASSES]"
+                .into(),
         );
     };
     let budget = budget.parse()?;
+    let test_passes = match optional {
+        [] => 1,
+        [passes] if package == "-" => passes.parse()?,
+        _ => return Err("repeat only the original synthetic fixture".into()),
+    };
     if !(1..=1000).contains(&budget) {
         return Err("expected 1..1000 ms".into());
     }
     let data = match package.as_str() {
         "-" => Corpus::authored()?,
-        "--transfer" if method != "calibrate" => Corpus::transfer()?,
-        "--transfer" => return Err("external holdout cannot be used for calibration".into()),
+        "--transfer" | "--holdout" if method == "calibrate" => {
+            return Err("holdout cannot be used for calibration".into())
+        }
+        "--transfer" => Corpus::transfer()?,
+        "--holdout" => Corpus::holdout()?,
         _ => Corpus::package(Path::new(package))?,
     };
     let dictionary = Dictionary::load(table)?;
@@ -315,9 +341,10 @@ fn main() -> Result<()> {
     .then(|| preload(Path::new(model), budget))
     .transpose()?;
     let preload_ms = start.elapsed().as_millis();
-    let mut report = replay(&data, lexicon, worker.as_ref(), method, budget)?;
+    let mut report = replay(&data, lexicon, worker.as_ref(), method, budget, test_passes)?;
     report["preload_ms"] = json!(preload_ms);
-    report["authored"] = json!(package == "-");
+    report["authored"] = json!(matches!(package.as_str(), "-" | "--holdout"));
+    report["holdout"] = json!(package == "--holdout");
     if package == "--transfer" {
         report["external_holdout"] = json!("generation-holdout.json");
     }
@@ -350,13 +377,72 @@ mod tests {
     }
 
     #[test]
+    fn frozen_timeline_is_separate_and_has_fifty_unique_unseen_contexts() {
+        use std::collections::BTreeSet;
+        let history = Corpus::authored().unwrap();
+        let previous: BTreeSet<_> = history
+            .train
+            .iter()
+            .chain(&history.validation)
+            .chain(&history.test)
+            .map(|s| &s.left)
+            .collect();
+        let data = Corpus::holdout().unwrap();
+        assert_eq!(
+            [data.train.len(), data.validation.len(), data.test.len()],
+            [300, 100, 100]
+        );
+        assert!(data
+            .train
+            .iter()
+            .chain(&data.validation)
+            .chain(&data.test)
+            .all(|s| !previous.contains(&s.left)));
+        let known: BTreeSet<_> = data
+            .train
+            .iter()
+            .chain(&data.validation)
+            .map(|s| &s.left)
+            .collect();
+        let unseen: BTreeSet<_> = data
+            .test
+            .iter()
+            .filter(|s| !known.contains(&s.left))
+            .map(|s| &s.left)
+            .collect();
+        assert_eq!(unseen.len(), 50);
+        let mut groups = Groups::new(&data.train);
+        for sample in &data.test {
+            groups.record(sample, &[], Duration::ZERO, false, false);
+        }
+        let report = groups.report();
+        for (key, count) in [("repeated", 40), ("changed", 10), ("new_context", 50)] {
+            assert_eq!(report[key]["samples"], count);
+        }
+    }
+
+    #[test]
+    fn repeated_resource_workload_reuses_the_same_fitted_history() {
+        let data = Corpus::authored().unwrap();
+        let lexicon = Lexicon::new(&[]);
+        let one = replay(&data, &lexicon, None, "no-general", 200, 1).unwrap();
+        let many = replay(&data, &lexicon, None, "no-general", 200, 3).unwrap();
+        assert_eq!(many["split"], one["split"]);
+        assert_eq!(many["test"]["all"]["samples"], 300);
+        assert_eq!(many["test"]["sparse"]["samples"], 100);
+        assert_eq!(many["validation"]["all"]["samples"], 100);
+        assert_eq!(many["test"]["all"]["top1"], one["test"]["all"]["top1"]);
+        assert!(replay(&data, &lexicon, None, "fusion", 200, 2).is_err());
+    }
+
+    #[test]
     fn external_transfer_never_calibrates_or_counts_stops_as_missing_words() {
         let data = Corpus::transfer().unwrap();
         assert!(data.validation.is_empty());
-        let report = replay(&data, &Lexicon::new(&[]), None, "only-ngram", 200).unwrap();
+        let report = replay(&data, &Lexicon::new(&[]), None, "only-ngram", 200, 1).unwrap();
         assert_eq!(report["test"]["all"]["samples"], 24);
         assert_eq!(report["test"]["stops"]["samples"], 9);
-        let personal = replay(&data, &Lexicon::new(&[]), None, "no-general", 200).unwrap();
+        let personal = replay(&data, &Lexicon::new(&[]), None, "no-general", 200, 1).unwrap();
         assert_eq!(personal["test"]["stops"]["false_positive"], 0.0);
     }
 
@@ -373,7 +459,7 @@ mod tests {
             "only-ngram",
             "general",
         ] {
-            let report = replay(&data, &lexicon, None, method, 200).unwrap();
+            let report = replay(&data, &lexicon, None, method, 200, 1).unwrap();
             assert_eq!(report["test"]["all"]["samples"], 100);
             assert_eq!(report["test"]["sparse"]["samples"], 100);
             assert_eq!(report["test"]["all"]["timeout"], 0.0);
@@ -386,11 +472,11 @@ mod tests {
     #[test]
     fn same_future_inputs_are_measured_with_full_and_sparse_history() {
         let data = Corpus::authored().unwrap();
-        let report = replay(&data, &Lexicon::new(&[]), None, "baseline", 200).unwrap();
+        let report = replay(&data, &Lexicon::new(&[]), None, "baseline", 200, 1).unwrap();
         assert_eq!(report["split"], json!([300, 100, 100]));
         // A tie on this training slice must not silently upgrade the historical reference.
         assert_eq!(report["algorithm"], "ExactSuffix");
-        let current = replay(&data, &Lexicon::new(&[]), None, "only-ngram", 200).unwrap();
+        let current = replay(&data, &Lexicon::new(&[]), None, "only-ngram", 200, 1).unwrap();
         assert_eq!(current["algorithm"], "Backoff");
         assert_eq!(
             current["test"]["repeated"]["top1"],
