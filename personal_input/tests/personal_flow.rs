@@ -581,16 +581,88 @@ fn recent_support_requires_repeated_manual_confirmation_and_expires_on_update() 
 }
 
 #[test]
+fn recent_ranking_multiplier_does_not_count_as_manual_confirmations() {
+    use personal_input::learning::{replay_model, replay_update, Algorithm, IndexedModel};
+    let changed = |indices: &[u64]| {
+        samples::build((1..=50).map(|n| {
+            let mut e = event(n);
+            e.before.left = Some("发票交到".into());
+            if let Change::Commit { text, .. } = &mut e.change {
+                *text = if indices.contains(&n) {
+                    "财务室"
+                } else {
+                    "办公室"
+                }
+                .into();
+            }
+            e
+        }))
+        .kept
+    };
+    let check = |model, expected| {
+        let index = IndexedModel::new(model);
+        let (words, evidence) = index.predict_with_evidence("发票交到", "", 0);
+        assert_eq!(words, ["办公室", "财务室"]);
+        assert_eq!(evidence.recent_position, expected);
+    };
+    for (indices, expected) in [
+        (vec![49, 50], None),
+        (vec![48, 49, 50], Some(2)),
+        (vec![39, 49, 50], Some(2)),
+        (vec![2, 49, 50], Some(2)),
+        (vec![2, 45, 50], None),
+    ] {
+        let mut history = changed(&indices);
+        let model = replay_model(&history, Algorithm::Recent).unwrap().unwrap();
+        let mut correction = history[0].clone();
+        correction.event = "correction".into();
+        correction.sequence = 51;
+        history.push(correction);
+        let updated = replay_update(&model, &history).unwrap().unwrap();
+        check(model, expected);
+        check(updated, None);
+    }
+    // The last quarter starts at event 38. Confirmations only start at
+    // event 41. Interleaved edits with another right context do not break
+    // the run, and accepting a suggestion is not a manual confirmation.
+    for algorithm in [
+        Algorithm::ExactSuffix,
+        Algorithm::Backoff,
+        Algorithm::Interpolated,
+        Algorithm::Recent,
+    ] {
+        for (start, expected) in [(40, None), (41, Some(2))] {
+            let mut history = changed(&[2, start, 50]);
+            for sample in &mut history[start as usize..49] {
+                sample.right = "另一个地址".into();
+            }
+            check(
+                replay_model(&history, algorithm).unwrap().unwrap(),
+                expected,
+            );
+            history[49].source = Source::DictionaryPrediction;
+            check(replay_model(&history, algorithm).unwrap().unwrap(), None);
+        }
+    }
+}
+
+#[test]
 fn a_trained_classifier_and_recent_manual_inputs_can_displace_the_old_leader() {
+    use personal_input::learning::Algorithm;
+    check_changed_habit(Algorithm::Backoff, 112);
+    check_changed_habit(Algorithm::Recent, 136);
+}
+
+fn check_changed_habit(algorithm: learning::Algorithm, switch_at: u64) {
     use core_engine::assistance::{
         fusion::{Answer, Lane, Round},
         PredictionResponse, ProposalResponse, PROTOCOL_VERSION,
     };
-    use personal_input::learning::{replay_model, Algorithm, IndexedModel};
+    use personal_input::learning::{replay_model, IndexedModel};
     let history = samples::build((0..160).map(|n| {
         let mut e = event(n + 1);
         let (left, word) = match n % 4 {
-            0 => ("柜台请找", if n < 112 { "店长" } else { "主管" }),
+            0 => ("柜台请找", if n < switch_at { "店长" } else { "主管" }),
             1 => ("取件请出示", "证件"),
             2 => ("出发时间定在", "中午"),
             _ => ("合同放进", "抽屉"),
@@ -602,9 +674,9 @@ fn a_trained_classifier_and_recent_manual_inputs_can_displace_the_old_leader() {
         e
     }))
     .kept;
-    let model = replay_model(&history, Algorithm::Backoff).unwrap().unwrap();
+    let model = replay_model(&history, algorithm).unwrap().unwrap();
     let index = IndexedModel::new(model);
-    let net = network::Network::validated(&history).unwrap();
+    let net = network::Network::validated_for(&history, algorithm).unwrap();
     let mut req = personal_request(1);
     req.prefix = "柜台请找".into();
     let freq = index.predict_with_evidence(&req.prefix, "", 0);

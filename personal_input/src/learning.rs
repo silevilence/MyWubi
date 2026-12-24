@@ -320,6 +320,18 @@ impl Model {
             })
     }
 }
+// The recent index gives four votes to an event in its last quarter. The
+// extra three affect order only, never the evidence for an actual habit.
+const RECENT_EXTRA: u32 = 3;
+
+fn boost_start(algorithm: Algorithm, samples: usize) -> usize {
+    if algorithm == Algorithm::Recent {
+        samples * 3 / 4
+    } else {
+        samples
+    }
+}
+
 pub(crate) fn fit(
     samples: &[Sample],
     algorithm: Algorithm,
@@ -327,6 +339,7 @@ pub(crate) fn fit(
     deadline: Instant,
 ) -> Result<Model> {
     let mut counts = BTreeMap::<(&str, &str, &str), u32>::new();
+    let boost = boost_start(algorithm, samples.len());
     for (index, sample) in samples.iter().enumerate() {
         if index % 32 == 0 && (cancel.load(Ordering::Acquire) || Instant::now() >= deadline) {
             return Err(Error::Invalid("学习已暂停或达到批次预算"));
@@ -335,8 +348,9 @@ pub(crate) fn fit(
         for (n, left) in suffixes(&sample.left, algorithm) {
             let key = (left, right, sample.target.as_str());
             // Keep the single-character evidence floor independent of age.
-            let recent = algorithm == Algorithm::Recent && index >= samples.len() * 3 / 4 && n > 1;
-            *counts.entry(key).or_default() += sample.weight * if recent { 4 } else { 1 };
+            let recent = index >= boost && n > 1;
+            *counts.entry(key).or_default() +=
+                sample.weight * if recent { 1 + RECENT_EXTRA } else { 1 };
         }
     }
     Ok(Model {
@@ -372,16 +386,16 @@ fn fit_or_update(
     deadline: Instant,
 ) -> Result<Model> {
     let mut model = build_counts(previous, samples, algorithm, cancel, deadline)?;
-    // Recent already reweights the end of the history. Avoid counting it twice.
-    if algorithm != Algorithm::Recent {
-        confirm_recent(
-            &mut model,
-            &samples[samples.len() * 4 / 5..],
-            cancel,
-            deadline,
-        )?;
-    }
+    confirm_recent(&mut model, samples, cancel, deadline)?;
     Ok(model)
+}
+
+#[derive(Default)]
+struct RecentRun<'a> {
+    word: &'a str,
+    manual: usize,
+    ended: bool,
+    extra_weight: u32,
 }
 
 /// Keep only the final run at a given suffix and right context. Selecting
@@ -393,7 +407,16 @@ fn confirm_recent(
     deadline: Instant,
 ) -> Result<()> {
     let mut runs = BTreeMap::new();
-    for (index, sample) in samples.iter().enumerate() {
+    let confirmation = samples.len() * 4 / 5;
+    let boost = boost_start(model.algorithm, samples.len());
+    // Read backwards to identify the latest word once. For the recent
+    // index we also need its full bonus, even before the final run began.
+    for (index, sample) in samples
+        .iter()
+        .enumerate()
+        .skip(confirmation.min(boost))
+        .rev()
+    {
         if index % 32 == 0 && (cancel.load(Ordering::Acquire) || Instant::now() >= deadline) {
             return Err(Error::Invalid("学习已暂停或达到批次预算"));
         }
@@ -403,12 +426,22 @@ fn confirm_recent(
             if n == 1 {
                 continue;
             }
-            let run = runs.entry((left, right)).or_insert((target, 0u32));
-            if run.0 != target {
-                *run = (target, 0);
+            let run = runs.entry((left, right)).or_insert_with(|| RecentRun {
+                word: target,
+                ..Default::default()
+            });
+            if run.word != target {
+                run.ended = true;
+                continue;
             }
-            if matches!(sample.source, crate::Source::Code | crate::Source::Literal) {
-                run.1 += 1;
+            if index >= boost {
+                run.extra_weight += sample.weight * RECENT_EXTRA;
+            }
+            if !run.ended
+                && index >= confirmation
+                && matches!(sample.source, crate::Source::Code | crate::Source::Literal)
+            {
+                run.manual += 1;
             }
         }
     }
@@ -421,10 +454,14 @@ fn confirm_recent(
         let ambiguous = group.len() > 1;
         for phrase in group {
             phrase.confirmed_recently = ambiguous
-                && phrase.count >= SuffixSupport::MIN_RECENT_WEIGHT
                 && runs
                     .get(&(phrase.left.as_str(), phrase.right.as_str()))
-                    .is_some_and(|(word, count)| *count >= 2 && *word == phrase.text);
+                    .is_some_and(|run| {
+                        run.manual >= 2
+                            && run.word == phrase.text
+                            && phrase.count.saturating_sub(run.extra_weight)
+                                >= SuffixSupport::MIN_RECENT_WEIGHT
+                    });
         }
     }
     Ok(())
