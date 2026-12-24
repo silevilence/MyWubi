@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     #[ignore = "run model_input/tools/prepare_adaptive_replay.py first"]
-    fn adaptive_replay_uses_disjoint_futures_and_one_training_history() -> Result<()> {
+    fn adaptive_replay_uses_disjoint_futures_and_separate_confirmation_history() -> Result<()> {
         use std::collections::BTreeSet;
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/adaptive-replay");
         let mut previous = BTreeSet::new();
@@ -408,8 +408,12 @@ mod tests {
                     .map(|s| s.left),
             );
         }
-        let mut history = None;
-        for (name, expected) in [("daily", [120, 40, 160]), ("transfer", [0, 0, 320])] {
+        let mut shared = None;
+        for (name, expected) in [
+            ("daily", [120, 40, 160]),
+            ("transfer", [0, 0, 320]),
+            ("fresh", [81, 47, 192]),
+        ] {
             let rows = std::fs::read_to_string(root.join(format!("{name}.tsv")))?;
             let data = Corpus::paired(&rows, false)?;
             let few = Corpus::paired(&rows, true)?;
@@ -423,13 +427,18 @@ mod tests {
                 serde_json::to_vec(&data.train[1270..])?,
                 serde_json::to_vec(&few.train)?
             );
-            let train = serde_json::to_vec(&data.train)?;
-            assert_eq!(history.get_or_insert_with(|| train.clone()), &train);
-            assert!(data
-                .train
-                .iter()
-                .chain(&data.test)
-                .all(|s| !previous.contains(&s.left)));
+            if name == "transfer" {
+                assert_eq!(shared.as_ref(), Some(&serde_json::to_vec(&data.train)?));
+            } else {
+                assert!(data.train.iter().all(|s| !previous.contains(&s.left)));
+            }
+            assert!(data.test.iter().all(|s| !previous.contains(&s.left)));
+            if name == "daily" {
+                shared = Some(serde_json::to_vec(&data.train)?);
+            }
+            if name == "fresh" {
+                assert_eq!(learning::training_window(&data.test).len(), 320);
+            }
             let mut groups = Groups::new(&data.train);
             for sample in &data.test {
                 groups.record(sample, &[], Duration::ZERO, false, false);
@@ -441,12 +450,7 @@ mod tests {
             {
                 assert_eq!(report[key]["samples"], n);
             }
-            previous.extend(data.test.into_iter().map(|s| s.left));
-            // Only the two test windows must be disjoint; keep shared train
-            // contexts out of this second check.
-            for sample in data.train {
-                previous.remove(&sample.left);
-            }
+            previous.extend(data.train.into_iter().chain(data.test).map(|s| s.left));
         }
         Ok(())
     }

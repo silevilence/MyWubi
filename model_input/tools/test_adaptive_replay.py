@@ -1,10 +1,28 @@
+import hashlib
 import unittest
+from collections import Counter
 
-from prepare_adaptive_replay import personal
+from prepare_adaptive_replay import confirmation, personal
 from report_adaptive_replay import paired_changes, verify_run
 
 
 class AdaptiveReplayTest(unittest.TestCase):
+    def test_confirmation_has_new_history_and_deterministic_independent_draws(self):
+        train, future = confirmation()
+        self.assertEqual((train, future), confirmation())
+        fixture = ''.join(f'{p}\t{w}\n' for p, w in train + future).encode('utf-8')
+        self.assertEqual(hashlib.sha256(fixture).hexdigest(),
+                         '89d35a6554194fa0b502cb36e4bc38f25dc3306f942e4b07fb28b4a996682b8c')
+        self.assertEqual((len(train), len(future)), (1280, 320))
+        old = {p for rows in personal() for p, _ in rows}
+        self.assertTrue(old.isdisjoint(p for p, _ in train + future))
+        history = Counter(p for p, _ in train)
+        self.assertEqual(Counter(history.values()), {20: 64})
+        counts = Counter(p for p, _ in future)
+        self.assertEqual(Counter(counts.values()), {1: 192, 2: 64})
+        self.assertEqual({p for p, n in counts.items() if n == 2}, set(history))
+        self.assertTrue(any(len({t for prefix, t in future if prefix == p}) > 1 for p in history))
+
     def test_daily_uses_one_history_and_four_future_requests_per_context(self):
         train, future = personal()
         self.assertEqual((len(train), len(future)), (1280, 320))

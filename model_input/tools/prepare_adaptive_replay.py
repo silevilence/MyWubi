@@ -1,4 +1,4 @@
-"""Build two fixed, disjoint future windows after the ranking policy is frozen.
+"""Build fixed, disjoint future windows after the ranking policy is frozen.
 
 All UD Chinese GSDSimp material stays in the external test window. Reuse
 the verified local source file. No personal profile or model is read.
@@ -57,6 +57,38 @@ def personal():
     if (repeated, len(unseen), sum(w not in words for _, w in future)) != (120, 160, 40):
         raise ValueError('Unexpected repeated, new-context or unknown-word count')
     return training, shuffled(future, 'future')
+
+
+def confirmation():
+    lines = (DATA / 'adaptive-confirmation.tsv').read_text(encoding='utf-8').splitlines()
+    patterns = [line.split('\t') for line in lines if not line.startswith('#')]
+    if len(patterns) != 64 or len(set(p[1] for p in patterns)) != 64:
+        raise ValueError('Expected 64 new confirmation contexts')
+
+    def draw(i, epoch):
+        key = f'20261224/{i}/{epoch}'.encode()
+        return int.from_bytes(hashlib.sha256(key).digest(), 'big')
+
+    def choose(i, epoch):
+        switch = 12 + draw(i, 'switch') % 7
+        probability = (95, 75, 50, 90 if epoch < switch else 10)[i % 4]
+        return patterns[i][2 if draw(i, epoch) % 100 < probability else 3]
+
+    training, future = [], []
+    for epoch in range(20):
+        batch = [(p[1], choose(i, epoch)) for i, p in enumerate(patterns)]
+        training.extend(shuffled(batch, epoch))
+    for i, (_, prefix, _, _, paraphrase, novel, target) in enumerate(patterns):
+        future.extend([
+            (prefix, choose(i, 20)),
+            (prefix, choose(i, 21)),
+            (CUES[i % len(CUES)] + prefix, choose(i, 22)),
+            (paraphrase, choose(i, 23)),
+            (novel, target),
+        ])
+    if len({p for p, _ in future}) != 256:
+        raise ValueError('Unexpected duplicate confirmation context')
+    return training, shuffled(future, 'confirmation')
 
 
 def external(used, fetch):
@@ -123,13 +155,19 @@ def main():
     parser.add_argument('--fetch', action='store_true', help='download only if missing')
     args = parser.parse_args()
     train, daily = personal()
-    transfer, info = external({p for p, _ in train + daily}, args.fetch)
+    used = {p for p, _ in train + daily}
+    transfer, info = external(used, args.fetch)
+    history, fresh = confirmation()
+    if any(p in used for p, _ in history + fresh):
+        raise ValueError('Confirmation context overlaps an earlier fixture')
     args.out.mkdir(parents=True, exist_ok=True)
     summary = dict(history=len(train), daily=len(daily), transfer=len(transfer), external=info)
-    for name, rows in [('daily', daily), ('transfer', transfer)]:
-        digest = write_fixture(args.out / f'{name}.tsv', train + rows)
+    summary['fresh'] = len(fresh)
+    for name, prior, rows in [('daily', train, daily), ('transfer', train, transfer),
+                              ('fresh', history, fresh)]:
+        digest = write_fixture(args.out / f'{name}.tsv', prior + rows)
         summary[f'{name}_sha256'] = digest
-        print(f'{name} {len(train)} + {len(rows)}   {digest}')
+        print(f'{name} {len(prior)} + {len(rows)}   {digest}')
     (args.out / 'manifest.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n',
                                            encoding='utf-8', newline='\n')
 
