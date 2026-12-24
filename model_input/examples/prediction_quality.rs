@@ -98,7 +98,7 @@ fn general_words(
 
 enum Workload {
     Standard(usize),
-    Paired,
+    Paired { sparse: bool },
 }
 
 fn replay(
@@ -110,10 +110,11 @@ fn replay(
     workload: Workload,
 ) -> Result<Value> {
     use core_engine::assistance::fusion::Lane;
-    let paired = matches!(workload, Workload::Paired);
-    let test_passes = match workload {
-        Workload::Standard(passes) => passes,
-        Workload::Paired => 1,
+    let paired = matches!(workload, Workload::Paired { .. });
+    let (test_passes, cohorts): (usize, &[bool]) = match workload {
+        Workload::Standard(passes) => (passes, &[false, true]),
+        Workload::Paired { sparse: false } => (1, &[false]),
+        Workload::Paired { sparse: true } => (1, &[true]),
     };
     if !(1..=1000).contains(&test_passes)
         || (test_passes != 1
@@ -183,8 +184,8 @@ fn replay(
     }
     let mut test = Groups::new(&data.train);
     let mut neural_test = Groups::new(&data.train);
-    for sparse in [false, true].into_iter().take(if paired { 1 } else { 2 }) {
-        let train = if sparse {
+    for &sparse in cohorts {
+        let train = if sparse && !paired {
             &data.train[data.train.len().saturating_sub(10)..]
         } else {
             &data.train
@@ -319,7 +320,7 @@ fn replay(
             let elapsed_us = began.elapsed().as_micros();
             let cpu_us = cpu_start.and_then(|base| metrics::cpu_us()?.checked_sub(base));
             report["paired"] = json!({
-                "ranks":ranks, "general_submissions":submissions,
+                "sparse":sparse, "ranks":ranks, "general_submissions":submissions,
                 "elapsed_us":elapsed_us, "cpu_us":cpu_us,
             });
         }
@@ -344,7 +345,9 @@ fn main() -> Result<()> {
     let budget = budget.parse()?;
     let paired = matches!(package.as_str(), "--paired" | "--sparse");
     let workload = match optional {
-        [_] if paired => Workload::Paired,
+        [_] if paired => Workload::Paired {
+            sparse: package == "--sparse",
+        },
         _ if paired => return Err("paired replay requires one TSV fixture".into()),
         [] if !paired => Workload::Standard(1),
         [passes] if package == "-" => Workload::Standard(passes.parse()?),
@@ -379,9 +382,6 @@ fn main() -> Result<()> {
     report["preload_ms"] = json!(preload_ms);
     report["authored"] = json!(matches!(package.as_str(), "-" | "--holdout"));
     report["holdout"] = json!(package == "--holdout" || paired);
-    if paired {
-        report["paired"]["sparse"] = json!(package == "--sparse");
-    }
     if package == "--transfer" {
         report["external_holdout"] = json!("generation-holdout.json");
     }
@@ -402,7 +402,7 @@ mod tests {
             None,
             "no-general",
             200,
-            Workload::Paired,
+            Workload::Paired { sparse: false },
         )
         .unwrap();
         assert_eq!(report["split"], json!([20, 0, 5]));
@@ -415,6 +415,17 @@ mod tests {
         let sparse = Corpus::paired(&fixture, true).unwrap();
         assert_eq!(sparse.train.len(), 10);
         assert_eq!(sparse.test.len(), data.test.len());
+        let report = replay(
+            &sparse,
+            &Lexicon::new(&[]),
+            None,
+            "only-ngram",
+            200,
+            Workload::Paired { sparse: true },
+        )
+        .unwrap();
+        assert_eq!(report["test"]["all"]["samples"], 0);
+        assert_eq!(report["test"]["sparse"]["samples"], 5);
     }
 
     #[test]
