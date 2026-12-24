@@ -97,6 +97,35 @@ def collect(directory, *, require_network=False):
     return {'name': directory.name, 'inputs': meta, 'runs': list(runs.values())}
 
 
+def combine_histories(groups):
+    """Pool different histories by round. Re-running a trial adds no examples."""
+    metadata = [dict(group['inputs']) for group in groups]
+    fixtures = {meta.pop('fixture_sha256') for meta in metadata}
+    if (len(groups) < 2 or len(fixtures) != len(groups) or metadata[0]['sparse_only']
+            or any(meta != metadata[0] for meta in metadata[1:])):
+        raise ValueError('Expected distinct full histories with identical replay settings and binaries')
+
+    def pool(method, build):
+        rows = [r for group in groups for r in group['runs']
+                if r['build'] == build and r['method'] == method]
+        ranks = [''.join(r['ranks'] for r in rows if r['round'] == i)
+                 for i in range(1, metadata[0]['rounds'] + 1)]
+
+        def median(field):
+            values = [r[field] for r in rows]
+            return None if None in values else statistics.median(values)
+
+        fields = ('p50_us', 'p95_us', 'cpu_us', 'peak_bytes', 'submissions', 'joules', 'timeout')
+        return dict(requests_per_round=metadata[0]['requests'] * len(groups),
+                    hits=[(s.count('1'), sum(c in '123' for c in s)) for s in ranks],
+                    shown=[len(s) - s.count('-') for s in ranks],
+                    wrong=[s.count('0') for s in ranks],
+                    median_per_run={field: median(field) for field in fields})
+
+    return {method: {build: pool(method, build) for build in ('before', 'after')}
+            for method in metadata[0]['methods']}
+
+
 def summary(group):
     n = group['inputs']['requests']
     for method in group['inputs']['methods']:
@@ -123,12 +152,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directories', nargs='+', type=Path)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--combine-histories', action='store_true',
+                        help='sum hits over distinct full histories, keeping rounds separate')
     parser.add_argument('--require-network', action='store_true',
                         help='reject a full-history comparison if an enabled personal classifier was missing')
     args = parser.parse_args()
     groups = [collect(path, require_network=args.require_network) for path in args.directories]
-    for group in groups:
-        summary(group)
+    if args.combine_histories:
+        print(json.dumps(combine_histories(groups), indent=2))
+    else:
+        for group in groups:
+            summary(group)
     if args.output:
         # One line per process, preserving alternating order and paired ranks.
         def compact(value):

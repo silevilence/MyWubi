@@ -3,10 +3,37 @@ import unittest
 from collections import Counter
 
 from prepare_adaptive_replay import confirmation, personal
-from report_adaptive_replay import paired_changes, verify_run
+from report_adaptive_replay import combine_histories, paired_changes, verify_run
 
 
 class AdaptiveReplayTest(unittest.TestCase):
+    def test_history_comparison_sums_hits_once_and_keeps_process_timings_separate(self):
+        meta = dict(rounds=2, requests=3, wait_ms=200, sparse_only=False, methods=['fusion'])
+
+        def example(digest, first, second):
+            rows = [dict(round=i, build=build, method='fusion', ranks=ranks,
+                         p50_us=10 * i, p95_us=50 * i, cpu_us=100 * i,
+                         peak_bytes=1048576, submissions=2, joules=1, timeout=0)
+                    for i, ranks in enumerate((first, second), 1) for build in ('before', 'after')]
+            return dict(inputs=dict(meta, fixture_sha256=digest), runs=rows)
+
+        one = example('a', '1-2', '112')
+        two = example('b', '101', '000')
+        two['runs'][-1]['joules'] = None
+        result = combine_histories([one, two])['fusion']['after']
+        self.assertEqual(result['requests_per_round'], 6)
+        self.assertEqual(result['hits'], [(3, 4), (2, 3)])
+        self.assertEqual(result['shown'], [5, 6])
+        self.assertEqual(result['wrong'], [1, 3])
+        self.assertIsNone(result['median_per_run']['joules'])
+        self.assertEqual(result['median_per_run']['p95_us'], 75)
+        self.assertEqual(result['median_per_run']['submissions'], 2)
+        with self.assertRaises(ValueError):
+            combine_histories([one, one])
+        two['inputs']['wait_ms'] = 50
+        with self.assertRaises(ValueError):
+            combine_histories([one, two])
+
     def test_confirmation_has_new_history_and_deterministic_independent_draws(self):
         train, future = confirmation()
         self.assertEqual((train, future), confirmation())
