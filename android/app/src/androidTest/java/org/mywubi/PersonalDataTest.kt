@@ -49,7 +49,7 @@ class PersonalDataTest {
             assertEquals(40,manage("Status").getJSONObject("model").getInt("samples"))
             config.writeText("[personal]\ncollect=false\nlearn=true\npredict=true\n")
             capture("Configure","config" to config.absolutePath,"settings" to JSONObject().put("collect",false),"allowed" to true,"session" to "off")
-            manage("Clear","models" to false);assertFalse(manage("Status").isNull("model"))
+            manage("Clear","models" to false);assertTrue(manage("Status").isNull("model"))
             manage("Clear","models" to true);assertTrue(manage("Status").isNull("model"))
         } finally {capture("Close");root.deleteRecursively()}
     }

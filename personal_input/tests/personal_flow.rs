@@ -5,6 +5,9 @@ use personal_input::{
 };
 use std::sync::atomic::AtomicBool;
 
+// The keyboard and preview deliberately retain only one profile per process.
+static PROFILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn event(n: u64) -> Event {
     let source = "0123456789abcdef0123456789abcdef".to_owned();
     Event {
@@ -229,6 +232,66 @@ fn samples_keep_original_context_and_exclude_failed_unselected_and_corrected_com
     assert_eq!(samples.excluded.len(), 3);
 }
 #[test]
+fn incremental_learning_matches_rebuild_after_an_append_and_an_undo() {
+    use learning::{Algorithm, IndexedModel};
+    let mut events: Vec<_> = (1..=32).map(event).collect();
+    for e in &mut events[24..] {
+        e.before.left = Some("周末去".into());
+        if let Change::Commit { text, .. } = &mut e.change {
+            *text = "公园".into();
+        }
+    }
+    let samples = samples::build(events.clone()).kept;
+    let first = learning::replay_model(&samples[..24], Algorithm::Interpolated)
+        .unwrap()
+        .unwrap();
+    let updated = learning::replay_update(&first, &samples).unwrap().unwrap();
+    assert_eq!(updated.sample_count, 32);
+    let rebuilt = learning::replay_model(&samples, Algorithm::Interpolated)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&updated.entries).unwrap(),
+        serde_json::to_value(rebuilt.entries).unwrap()
+    );
+    assert_eq!(
+        IndexedModel::new(updated.clone()).predict("周末去", "", 0),
+        ["公园", "图书馆"]
+    );
+    for n in 25..=32 {
+        let mut undo = event(n + 8);
+        undo.change = Change::Edit {
+            operation: EditKind::Undo,
+            related: Some(event(n).id),
+        };
+        events.push(undo);
+    }
+    let kept = samples::build(events).kept;
+    let corrected = learning::replay_update(&updated, &kept).unwrap().unwrap();
+    assert_eq!(corrected.predict("周末去", "", 3), ["图书馆"]);
+}
+
+#[test]
+fn training_follows_a_new_habit_only_after_it_predicts_later_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let events = (1..=40)
+        .map(|n| {
+            let mut e = event(n);
+            if let Change::Commit { text, .. } = &mut e.change {
+                if n >= 24 {
+                    *text = "公园".into();
+                }
+            }
+            e
+        })
+        .collect();
+    store.append(events, 0, &config()).unwrap();
+    let model = learning::train(&store, &AtomicBool::new(false)).unwrap();
+    assert_eq!(model.predict("明天去", "", 2), ["公园", "图书馆"]);
+}
+
+#[test]
 fn repeated_context_can_expand_coverage_without_losing_precision() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -262,6 +325,51 @@ fn repeated_context_can_expand_coverage_without_losing_precision() {
 }
 
 #[test]
+fn replacing_prediction_backup_retires_the_resident_model_before_retraining() {
+    let _profile = PROFILE.lock().unwrap();
+    use backup::{execute, Mode, Options, Request};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let table = dir.path().join("tables");
+    std::fs::create_dir_all(&table).unwrap();
+    std::fs::write(table.join("wubi86.dict"), "a\t工\t10\n").unwrap();
+    core_engine::Config::default().save(&path).unwrap();
+    let store = Store::beside_config(&path).unwrap();
+    let file = dir.path().join("empty.mwb");
+    let options = Options {
+        selected: ["prediction".to_owned()].into(),
+        modes: [("prediction".to_owned(), Mode::Replace)].into(),
+        ..Default::default()
+    };
+    execute(
+        &path,
+        Request::Export {
+            file: file.clone(),
+            selected: options.selected.clone(),
+        },
+    )
+    .unwrap();
+    fill(&store, 40);
+    learning::train(&store, &AtomicBool::new(false)).unwrap();
+    predictor::warm(store.root.clone()).unwrap();
+    let restore = |revision| {
+        execute(
+            &path,
+            Request::Restore {
+                file: file.clone(),
+                options: options.clone(),
+                revision,
+            },
+        )
+        .unwrap()
+    };
+    let preview = restore(None);
+    restore(Some(preview["revision"].as_str().unwrap().into()));
+    assert!(predictor::warm(store.root.clone()).is_err());
+    assert_eq!(store.stats().unwrap().records, 0);
+}
+
+#[test]
 fn first_train_repeat_import_update_rollback_and_clear_are_traceable() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -281,7 +389,10 @@ fn first_train_repeat_import_update_rollback_and_clear_are_traceable() {
     learning::rollback(&store).unwrap();
     assert_eq!(learning::load(&store).unwrap().version, first.version);
     store.clear(false).unwrap();
-    assert_eq!(learning::load(&store).unwrap().version, first.version);
+    assert!(store.root.join("model.json").exists());
+    assert!(learning::load(&store).is_err());
+    assert!(learning::rollback(&store).is_err());
+    assert!(predictor::warm(store.root.clone()).is_err());
     store.clear(true).unwrap();
     assert!(learning::load(&store).is_err());
 }
@@ -603,6 +714,7 @@ fn personal_confidence_precedes_truncation_and_requires_matching_right_context()
 
 #[test]
 fn resident_index_reuses_ordinary_commits_and_revalidates_knowledge_changes() {
+    let _profile = PROFILE.lock().unwrap();
     use core_engine::assistance::{PredictionResponse, ScoreRequest};
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();

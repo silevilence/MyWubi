@@ -98,17 +98,35 @@ fn replay(
 ) -> Result<Value> {
     let algorithm = match method {
         "dictionary" => None,
-        "baseline" => Some(if data.train.len() >= learning::MIN_SAMPLES {
-            let train = &data.train[data.train.len().saturating_sub(learning::MAX_SAMPLES)..];
-            learning::compare(
-                train,
-                &AtomicBool::new(false),
-                Instant::now() + Duration::from_secs(learning::BATCH_SECONDS),
-            )?
-            .selected
-        } else {
-            Algorithm::ExactSuffix
-        }),
+        "exact" => Some(Algorithm::ExactSuffix),
+        "backoff" => Some(Algorithm::Backoff),
+        "interpolated" | "incremental" => Some(Algorithm::Interpolated),
+        "recent" => Some(Algorithm::Recent),
+        "baseline" | "ngram" => {
+            let mut train: Vec<_> = data
+                .train
+                .iter()
+                .rev()
+                .filter(|s| core_engine::assistance::prediction::valid_proposal(&s.left, &s.target))
+                .take(learning::MAX_SAMPLES)
+                .cloned()
+                .collect();
+            train.reverse();
+            Some(if train.len() >= learning::MIN_SAMPLES {
+                let comparison = learning::compare(
+                    &train,
+                    &AtomicBool::new(false),
+                    Instant::now() + Duration::from_secs(learning::BATCH_SECONDS),
+                )?;
+                if method == "baseline" {
+                    learning::select_algorithm(&comparison.exact, &comparison.backoff)
+                } else {
+                    comparison.selected
+                }
+            } else {
+                Algorithm::ExactSuffix
+            })
+        }
         _ => return Err("unknown method".into()),
     };
     let mut request: ScoreRequest =
@@ -127,20 +145,37 @@ fn replay(
         } else {
             &data.train
         };
-        let fitted = algorithm
-            .map(|a| learning::replay_model(train, a))
-            .transpose()?
-            .flatten()
-            .map(IndexedModel::new);
+        let previous = if method == "incremental" {
+            learning::replay_model(&train[..train.len() * 4 / 5], Algorithm::Interpolated)?
+        } else {
+            None
+        };
+        let fit_start = Instant::now();
+        let fitted = match (&previous, algorithm) {
+            (Some(old), _) => learning::replay_update(old, train)?,
+            (None, Some(a)) => learning::replay_model(train, a)?,
+            _ => None,
+        }
+        .map(IndexedModel::new);
+        if !sparse {
+            report["fit_us"] = json!(fit_start.elapsed().as_micros());
+        }
         for (samples, groups) in [(&data.validation, &mut validation), (&data.test, &mut test)] {
             for sample in samples {
                 let start = Instant::now();
                 let deadline = start + Duration::from_millis(budget_ms.into());
                 request.key.request += 1;
                 request.key.context += 1;
-                request.prefix.clone_from(&sample.left);
+                let first = sample
+                    .left
+                    .char_indices()
+                    .rev()
+                    .nth(255)
+                    .map_or(0, |(i, _)| i);
+                request.prefix.clear();
+                request.prefix.push_str(&sample.left[first..]);
                 request.candidates = lexicon
-                    .recall(&sample.left, 16)
+                    .recall(&request.prefix, 16)
                     .into_iter()
                     .map(|c| ScoringCandidate {
                         id: c.id,
@@ -152,7 +187,7 @@ fn replay(
                 }
                 let mut words = fitted
                     .as_ref()
-                    .map(|m| m.predict(&sample.left, &sample.right, 0))
+                    .map(|m| m.predict(&request.prefix, &sample.right, 0))
                     .unwrap_or_default();
                 let mut timeout = false;
                 if !words.is_empty() {

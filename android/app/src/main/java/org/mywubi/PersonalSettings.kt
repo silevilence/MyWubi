@@ -53,7 +53,7 @@ fun PersonalSettings(model:SettingsModel,config:JSONObject) {
         OutlinedButton(onClick=model::confirmPersonalImport,enabled=!model.busy && preview.optInt("conflicts")==0){Text("确认执行导入")}
     }
     toggle("清除时同时删除个人模型及上一版本",clearModels){clearModels=it}
-    Text("仅清除记录和训练缓存会保留已有模型知识。彻底清除请勾选删除模型。请先关闭并保存收集开关。")
+    Text("请先关闭收集并保存。清除后旧模型立即停用。勾选此项还会删除包含个人词语的模型文件。")
     OutlinedButton(onClick={clearing=true},enabled=!model.busy){Text("清除个人数据…")}
-    if(clearing)AlertDialog(onDismissRequest={clearing=false},title={Text("确认清除")},text={Text(if(clearModels)"删除记录、训练缓存及个人模型。" else "删除记录与训练缓存，保留已有模型。")},confirmButton={TextButton(onClick={clearing=false;model.personalAction("Clear",clearModels)}){Text("清除")}},dismissButton={TextButton(onClick={clearing=false}){Text("取消")}})
+    if(clearing)AlertDialog(onDismissRequest={clearing=false},title={Text("确认清除")},text={Text(if(clearModels)"删除记录、训练缓存及个人模型。" else "删除记录与训练缓存，停用已有模型并保留文件。")},confirmButton={TextButton(onClick={clearing=false;model.personalAction("Clear",clearModels)}){Text("清除")}},dismissButton={TextButton(onClick={clearing=false}){Text("取消")}})
 }

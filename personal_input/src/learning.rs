@@ -18,6 +18,8 @@ pub const BATCH_SECONDS: u64 = 2;
 pub enum Algorithm {
     ExactSuffix,
     Backoff,
+    Interpolated,
+    Recent,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Phrase {
@@ -120,11 +122,12 @@ impl Model {
             return Vec::new();
         }
         let right = prefix(right, 8);
-        rank(&self.entries, left, &right, limit, minimum)
+        rank(&self.entries, self.algorithm, left, &right, limit, minimum)
     }
 }
 fn rank<'a>(
     phrases: impl IntoIterator<Item = &'a Phrase>,
+    algorithm: Algorithm,
     left: &str,
     right: &str,
     limit: usize,
@@ -164,14 +167,21 @@ fn rank<'a>(
             best >= 4 && 3 * best >= 2 * total
         })
         .unwrap_or(1);
+    let interpolate = matches!(algorithm, Algorithm::Interpolated | Algorithm::Recent);
     let mut scored: BTreeMap<&str, u64> = BTreeMap::new();
     for (phrase, n) in matches {
-        if n < cutoff {
+        if !interpolate && n < cutoff {
             continue;
         }
         let score = u64::from(phrase.count) * (n * n) as u64;
         let value = scored.entry(&phrase.text).or_default();
-        *value = (*value).max(score);
+        if interpolate {
+            // Normalize each order independently so a common single character
+            // cannot swamp evidence from longer, more specific contexts.
+            *value += score * 1_000_000 / support[n].0;
+        } else {
+            *value = (*value).max(score);
+        }
     }
     if minimum > 0 {
         let total: u128 = scored.values().copied().map(u128::from).sum();
@@ -197,17 +207,18 @@ impl IndexedModel {
         Self(model)
     }
     pub fn predict(&self, left: &str, right: &str, minimum: u8) -> Vec<String> {
-        predict_sorted(&self.0.entries, left, right, 16, minimum)
+        predict_sorted(&self.0, left, right, 16, minimum)
     }
 }
 
 fn predict_sorted(
-    entries: &[Phrase],
+    model: &Model,
     left: &str,
     right: &str,
     limit: usize,
     minimum: u8,
 ) -> Vec<String> {
+    let entries = &model.entries;
     let right = prefix(right, 8);
     let matches = left.char_indices().rev().take(8).flat_map(|(i, _)| {
         let key = (&left[i..], right.as_str());
@@ -216,7 +227,7 @@ fn predict_sorted(
             .iter()
             .take_while(move |p| (p.left.as_str(), p.right.as_str()) == key)
     });
-    rank(matches, left, &right, limit, minimum)
+    rank(matches, model.algorithm, left, &right, limit, minimum)
 }
 
 impl Model {
@@ -248,7 +259,7 @@ fn fit(
         }
         let lengths: &[usize] = match algorithm {
             Algorithm::ExactSuffix => &[8],
-            Algorithm::Backoff => &[1, 2, 4, 8],
+            Algorithm::Backoff | Algorithm::Interpolated | Algorithm::Recent => &[1, 2, 4, 8],
         };
         let mut keys = std::collections::BTreeSet::new();
         for length in lengths {
@@ -258,7 +269,11 @@ fn fit(
                 sample.target.clone(),
             );
             if !key.0.is_empty() && keys.insert(key.clone()) {
-                *counts.entry(key).or_default() += sample.weight;
+                // Keep the single-character evidence floor independent of age.
+                let recent = algorithm == Algorithm::Recent
+                    && index >= samples.len() * 3 / 4
+                    && key.0.chars().count() > 1;
+                *counts.entry(key).or_default() += sample.weight * if recent { 4 } else { 1 };
             }
         }
     }
@@ -284,9 +299,62 @@ fn fit(
         evaluation: Metrics::default(),
     })
 }
+/// Only immutable, append-only event prefixes can reuse counts. A moving
+/// recency window changes old weights and must always be rebuilt.
+fn fit_or_update(
+    previous: Option<&Model>,
+    samples: &[Sample],
+    algorithm: Algorithm,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<Model> {
+    let Some(old) = previous.filter(|old| {
+        old.algorithm == algorithm
+            && algorithm != Algorithm::Recent
+            && old.sample_count == old.trained_events.len()
+            && samples.len() > old.sample_count
+            && samples[..old.sample_count]
+                .iter()
+                .all(|s| old.trained_events.contains(&s.event))
+    }) else {
+        return fit(samples, algorithm, cancel, deadline);
+    };
+    let mut model = fit(&samples[old.sample_count..], algorithm, cancel, deadline)?;
+    model.sample_count = samples.len();
+    model
+        .trained_events
+        .extend(old.trained_events.iter().cloned());
+    model.entries.extend_from_slice(&old.entries);
+    model
+        .entries
+        .sort_by(|a, b| (&a.left, &a.right, &a.text).cmp(&(&b.left, &b.right, &b.text)));
+    model.entries.dedup_by(|a, b| {
+        if (a.left.as_str(), a.right.as_str(), a.text.as_str())
+            != (b.left.as_str(), b.right.as_str(), b.text.as_str())
+        {
+            return false;
+        }
+        b.count = b.count.saturating_add(a.count);
+        true
+    });
+    Ok(model)
+}
+
+/// Replay an update using the same immutable event identities as the store.
+pub fn replay_update(previous: &Model, samples: &[Sample]) -> Result<Option<Model>> {
+    replay(Some(previous), samples, previous.algorithm)
+}
+
 /// Fit an in-memory model under the production sample, time and size budgets.
 pub fn replay_model(samples: &[Sample], algorithm: Algorithm) -> Result<Option<Model>> {
-    let supported: Vec<_> = samples
+    replay(None, samples, algorithm)
+}
+fn replay(
+    previous: Option<&Model>,
+    samples: &[Sample],
+    algorithm: Algorithm,
+) -> Result<Option<Model>> {
+    let mut supported: Vec<_> = samples
         .iter()
         .rev()
         .filter(|s| core_engine::assistance::prediction::valid_proposal(&s.left, &s.target))
@@ -296,7 +364,9 @@ pub fn replay_model(samples: &[Sample], algorithm: Algorithm) -> Result<Option<M
     if supported.len() < MIN_SAMPLES {
         return Ok(None);
     }
-    let model = fit(
+    supported.reverse();
+    let model = fit_or_update(
+        previous,
         &supported,
         algorithm,
         &AtomicBool::new(false),
@@ -337,7 +407,7 @@ fn evaluate_checked(
         }
         let start = Instant::now();
         let candidates = if sorted {
-            predict_sorted(&model.entries, &sample.left, &sample.right, 3, 0)
+            predict_sorted(model, &sample.left, &sample.right, 3, 0)
         } else {
             model.predict(&sample.left, &sample.right, 3)
         };
@@ -368,10 +438,22 @@ fn evaluate_checked(
 pub struct Comparison {
     pub exact: Metrics,
     pub backoff: Metrics,
+    pub interpolated: Metrics,
+    pub recent: Metrics,
     pub selected: Algorithm,
     pub training: usize,
     pub validation: usize,
     pub quality_accepted: bool,
+}
+impl Comparison {
+    fn metrics(&self, algorithm: Algorithm) -> &Metrics {
+        match algorithm {
+            Algorithm::ExactSuffix => &self.exact,
+            Algorithm::Backoff => &self.backoff,
+            Algorithm::Interpolated => &self.interpolated,
+            Algorithm::Recent => &self.recent,
+        }
+    }
 }
 pub fn compare(samples: &[Sample], cancel: &AtomicBool, deadline: Instant) -> Result<Comparison> {
     let split = samples.len() * 4 / 5;
@@ -382,21 +464,37 @@ pub fn compare(samples: &[Sample], cancel: &AtomicBool, deadline: Instant) -> Re
         cancel,
         deadline,
     )?;
-    let backoff = evaluate_checked(
-        &fit(train, Algorithm::Backoff, cancel, deadline)?,
+    let mut orders = fit(train, Algorithm::Backoff, cancel, deadline)?;
+    let backoff = evaluate_checked(&orders, validation, cancel, deadline)?;
+    orders.algorithm = Algorithm::Interpolated;
+    let interpolated = evaluate_checked(&orders, validation, cancel, deadline)?;
+    drop(orders);
+    let recent = evaluate_checked(
+        &fit(train, Algorithm::Recent, cancel, deadline)?,
         validation,
         cancel,
         deadline,
     )?;
     let selected = select_algorithm(&exact, &backoff);
-    Ok(Comparison {
+    let mut result = Comparison {
         exact,
         backoff,
+        interpolated,
+        recent,
         selected,
         training: train.len(),
         validation: validation.len(),
         quality_accepted: false,
-    })
+    };
+    for algorithm in [Algorithm::Interpolated, Algorithm::Recent] {
+        let candidate = result.metrics(algorithm);
+        let best = result.metrics(result.selected);
+        if (candidate.top1 > best.top1 || candidate.top3 > best.top3) && candidate.can_replace(best)
+        {
+            result.selected = algorithm;
+        }
+    }
+    Ok(result)
 }
 fn validated_model(path: &std::path::Path, state: &crate::store::Snapshot) -> Result<Model> {
     validate(read_model(path)?, state)
@@ -489,10 +587,7 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
         samples.kept.drain(..samples.kept.len() - MAX_SAMPLES);
     }
     let comparison = compare(&samples.kept, cancel, deadline)?;
-    let metrics = match comparison.selected {
-        Algorithm::ExactSuffix => comparison.exact,
-        Algorithm::Backoff => comparison.backoff,
-    };
+    let metrics = comparison.metrics(comparison.selected).clone();
     if let Some(old) = &old {
         let (training, validation) = samples.kept.split_at(comparison.training);
         let fresh: Vec<_> = validation
@@ -514,7 +609,13 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
             return Err(Error::Invalid("新模型未通过防退化检查，保留原模型"));
         }
     }
-    let mut model = fit(&samples.kept, comparison.selected, cancel, deadline)?;
+    let mut model = fit_or_update(
+        old.as_ref(),
+        &samples.kept,
+        comparison.selected,
+        cancel,
+        deadline,
+    )?;
     model.data_hash = hash;
     model.data_epoch = state.data_epoch;
     model.evaluation = metrics;
@@ -526,7 +627,13 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
     let current = store.load_locked()?;
     if current.data_epoch != model.data_epoch
         || current.generation != state.generation
+        || current
+            .events
+            .values()
+            .filter_map(withdrawal)
+            .any(|id| model.trained_events.contains(id))
         || cancel.load(Ordering::Acquire)
+        || Instant::now() >= deadline
     {
         return Err(Error::Invalid("训练期间数据已替换或任务已暂停"));
     }
@@ -572,9 +679,15 @@ mod index_tests {
             phrase("周末去", "公园", 4),
             phrase("周末去", "郊游", 2),
         ];
-        assert_eq!(rank(&entries, "周末去", "", 3, 0), ["公园", "郊游"]);
-        assert_eq!(rank(&entries, "明天去", "", 3, 0), ["学校"]);
-        assert!(rank(&entries, "周末去", "学校", 3, 0).is_empty());
+        assert_eq!(
+            rank(&entries, Algorithm::Backoff, "周末去", "", 3, 0),
+            ["公园", "郊游"]
+        );
+        assert_eq!(
+            rank(&entries, Algorithm::Backoff, "明天去", "", 3, 0),
+            ["学校"]
+        );
+        assert!(rank(&entries, Algorithm::Backoff, "周末去", "学校", 3, 0).is_empty());
     }
 
     #[test]
@@ -585,8 +698,8 @@ mod index_tests {
             text: "学校".into(),
             count: 2,
         }];
-        assert_eq!(rank(&entries, "去", "", 3, 0), ["学校"]);
-        assert!(rank(&entries, "周末去", "", 3, 0).is_empty());
+        assert_eq!(rank(&entries, Algorithm::Backoff, "去", "", 3, 0), ["学校"]);
+        assert!(rank(&entries, Algorithm::Backoff, "周末去", "", 3, 0).is_empty());
     }
 
     #[test]

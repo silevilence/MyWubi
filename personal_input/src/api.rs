@@ -142,7 +142,7 @@ pub fn execute(config: &Path, command: Command) -> Result<serde_json::Value> {
             }
             store.clear(models)?;
             Ok(
-                serde_json::json!({"message":if models {"记录、训练缓存与个人模型已清除"} else {"记录与训练缓存已清除；已有模型知识保留"}}),
+                serde_json::json!({"message":if models {"记录、训练缓存与个人模型已清除"} else {"记录与训练缓存已清除，保留的模型文件已停用"}}),
             )
         }
         Command::Train => {

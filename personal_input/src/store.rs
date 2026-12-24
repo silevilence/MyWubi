@@ -253,13 +253,13 @@ impl Store {
         }
         Ok(())
     }
-    /// Raw-data clear does not imply deleting knowledge already in a model.
+    /// Clearing history retires both generations even if their files are kept.
     pub fn clear(&self, models: bool) -> Result<()> {
         let _lock = self.lock()?;
         let old = self.load_locked()?;
         self.replace_locked(Snapshot {
             generation: old.generation,
-            data_epoch: old.data_epoch + u64::from(models),
+            data_epoch: old.data_epoch + 1,
             ..Default::default()
         })?;
         for name in if models {

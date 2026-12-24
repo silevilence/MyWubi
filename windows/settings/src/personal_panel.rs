@@ -173,7 +173,7 @@ impl PersonalPanel {
                     }
                 }
                 ui.checkbox(&mut self.clear_models,"清除时同时删除个人模型及上一版本");
-                ui.small("只清除记录与训练缓存不会删除已有模型知识；需要彻底清除时勾选同时删除模型。");
+                ui.small("清除后旧模型立即停用。勾选此项还会删除包含个人词语的模型文件。");
                 if ui.button(if self.clear_confirm{"确认清除所选个人数据"}else{"清除个人数据…"}).clicked(){
                     if self.clear_confirm{let models=self.clear_models;self.start(config_path,move||Some(Command::Clear{models}));self.clear_confirm=false;}
                     else{self.clear_confirm=true;}
