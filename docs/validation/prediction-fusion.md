@@ -1,5 +1,7 @@
 # 上屏预测的对照与验收
 
+这份记录保留最初的固定权重和三路并行等待结果。当前实现会按个人证据排序，必要时再调用通用模型。新样本和版本对照见[三路预测优化的独立对照](adaptive-prediction.md)。
+
 2026-12-24，离线回放使用 Windows x64、Core Ultra 7 165U 和 Release 构建。复用已有的五笔 86 主码表和 `qwen25-words--q4km-v1`，模型使用两个 CPU 线程。见[回放命令和口径](../prediction-fusion.md)、[独立测试结果](prediction-fusion-holdout.json)和[三轮开发样本汇总](prediction-fusion.json)。所有训练均为合成确认事件，没有使用日常个人输入，也没有联网下载。
 
 ## 选择默认路径
