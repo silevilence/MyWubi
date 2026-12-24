@@ -68,5 +68,11 @@ class AdaptiveReplayTest(unittest.TestCase):
                               changed=dict(samples=0), new_context=dict(samples=0))
         with self.assertRaisesRegex(ValueError, 'Missing network'):
             verify_run(dual, report, meta, require_network=True)
-        self.assertEqual(verify_run(dual, dict(report, network=network), meta,
-                                    require_network=True)['network'], network)
+        verified = verify_run(dual, dict(report, network=network), meta, require_network=True)
+        self.assertEqual(verified['network'], network)
+        self.assertEqual(verified['context_timing']['repeated'],
+                         dict(shown=3, timeouts=0, p50_us=18, p95_us=25))
+        for field in ('coverage', 'timeout'):
+            report['test']['repeated'] = dict(cohort, **{field: .2})
+            with self.assertRaisesRegex(ValueError, 'Cohort totals'):
+                verify_run(dual, dict(report, network=network), meta)

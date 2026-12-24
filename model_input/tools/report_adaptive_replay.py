@@ -19,6 +19,12 @@ def counts(cohort):
     return [n, round(n * cohort['top1']), round(n * cohort['top3'])]
 
 
+def timing(cohort):
+    n = cohort['samples']
+    return dict(shown=round(n * cohort['coverage']), timeouts=round(n * cohort['timeout']),
+                p50_us=cohort['first_p50_us'], p95_us=cohort['first_p95_us'])
+
+
 def verify_run(row, data, meta, *, require_network=False):
     n = meta['requests']
     few = meta['sparse_only']
@@ -60,8 +66,12 @@ def verify_run(row, data, meta, *, require_network=False):
     if not few:
         result['groups'] = {k: counts(test[k]) for k in ('repeated', 'changed', 'new_context')
                             if test[k]['samples']}
-        if [sum(v) for v in zip(*result['groups'].values())] != counts(group):
-            raise ValueError('Cohort totals do not match independent rank labels')
+        details = {key: timing(test[key]) for key in result['groups']}
+        if ([sum(v) for v in zip(*result['groups'].values())] != counts(group)
+                or sum(v['shown'] for v in details.values()) != n - ranks.count('-')
+                or sum(v['timeouts'] for v in details.values()) != timing(group)['timeouts']):
+            raise ValueError('Cohort totals do not match ranks or timeouts')
+        result['context_timing'] = details
     return result
 
 
