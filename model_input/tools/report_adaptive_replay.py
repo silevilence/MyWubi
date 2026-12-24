@@ -19,7 +19,7 @@ def counts(cohort):
     return [n, round(n * cohort['top1']), round(n * cohort['top3'])]
 
 
-def verify_run(row, data, meta):
+def verify_run(row, data, meta, *, require_network=False):
     n = meta['requests']
     few = meta['sparse_only']
     test = data['test']
@@ -29,6 +29,12 @@ def verify_run(row, data, meta):
     paired = data['paired']
     ranks = paired['ranks']
     general = row['method'] in ('fusion', 'general', 'no-ngram', 'no-neural')
+    neural = row['method'] in ('fusion', 'no-general', 'no-ngram', 'only-neural')
+    network = data.get('network')
+    if network is not None and (few or not neural or network['parameter_bytes'] <= 0):
+        raise ValueError('Unexpected network in a sparse or disabled route, or invalid weights')
+    if require_network and neural and not few and network is None:
+        raise ValueError('Missing network in full-history trial. Check training before comparing.')
     if (n != len(ranks) or set(ranks) - set('0123-')
             or counts(group) != [n, ranks.count('1'), sum(c in '123' for c in ranks)]
             or test['all']['samples'] + test['sparse']['samples'] != n
@@ -50,7 +56,7 @@ def verify_run(row, data, meta):
         if row[field] != group[key]:
             raise ValueError(f'Mismatched field: {field}')
     result = dict(row, ranks=ranks, algorithm=data['algorithm'], fit_us=data.get('fit_us'),
-                  preload_ms=data['preload_ms'], network=data.get('network'))
+                  preload_ms=data['preload_ms'], network=network)
     if not few:
         result['groups'] = {k: counts(test[k]) for k in ('repeated', 'changed', 'new_context')
                             if test[k]['samples']}
@@ -59,7 +65,7 @@ def verify_run(row, data, meta):
     return result
 
 
-def collect(directory):
+def collect(directory, *, require_network=False):
     meta = read(directory / 'meta.json')
     lines = (directory / 'measurements.jsonl').read_text(encoding='utf-8-sig').splitlines()
     order = [(build, method) for method in meta['methods'] for build in ('before', 'after')]
@@ -72,7 +78,7 @@ def collect(directory):
     for row in rows:
         key = (row['round'], row['build'], row['method'])
         filename = f"{row['build']}-{row['method']}-{row['round']}.json"
-        runs[key] = verify_run(row, read(directory / filename), meta)
+        runs[key] = verify_run(row, read(directory / filename), meta, require_network=require_network)
     for (i, build, method), row in runs.items():
         if build == 'after':
             baseline = runs[i, 'before', method]['ranks']
@@ -97,6 +103,7 @@ def summary(group):
                   'shown/wrong/timeout', median('coverage', n),
                   median('false_positive', n), median('timeout', n),
                   'p50/p95-ms', median('p50_us', .001), median('p95_us', .001),
+                  'networks', sum(r['network'] is not None for r in rows),
                   'calls', median('submissions'), 'CPU-s', median('cpu_us', 1e-6),
                   'replay-s', median('replay_us', 1e-6), 'peak-MiB', median('peak_bytes', 1 / 2**20),
                   'package-J', median('joules'), 'first', rows[0].get('first_changes', ''))
@@ -106,8 +113,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directories', nargs='+', type=Path)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--require-network', action='store_true',
+                        help='reject a full-history comparison if an enabled personal classifier was missing')
     args = parser.parse_args()
-    groups = [collect(path) for path in args.directories]
+    groups = [collect(path, require_network=args.require_network) for path in args.directories]
     for group in groups:
         summary(group)
     if args.output:

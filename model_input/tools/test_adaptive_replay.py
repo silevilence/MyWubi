@@ -55,3 +55,18 @@ class AdaptiveReplayTest(unittest.TestCase):
                     verify_run(row, dict(report, paired=dict(paired, ranks=bad)), meta)
             with self.assertRaises(ValueError):
                 verify_run(dict(row, cpu_us=1), report, meta)
+        network = dict(parameter_bytes=700, file_bytes=3500, fit_us=450)
+        dual = dict(row, method='no-general')
+        report['method'] = 'no-general'
+        with self.assertRaisesRegex(ValueError, 'Unexpected network'):
+            verify_run(dual, dict(report, network=network), meta)
+        self.assertIsNone(verify_run(dual, report, meta, require_network=True)['network'])
+        meta['sparse_only'] = False
+        paired['sparse'] = False
+        report['split'] = [20, 0, 5]
+        report['test'] = dict(all=cohort, sparse=dict(samples=0), repeated=cohort,
+                              changed=dict(samples=0), new_context=dict(samples=0))
+        with self.assertRaisesRegex(ValueError, 'Missing network'):
+            verify_run(dual, report, meta, require_network=True)
+        self.assertEqual(verify_run(dual, dict(report, network=network), meta,
+                                    require_network=True)['network'], network)
