@@ -2,11 +2,22 @@ import hashlib
 import unittest
 from collections import Counter
 
-from prepare_adaptive_replay import REPLICATION_SEEDS, confirmation, personal
+from prepare_adaptive_replay import REPLICATION_SEEDS, confirmation, fixture_bytes, personal
 from report_adaptive_replay import combine_histories, paired_changes, verify_run
 
 
 class AdaptiveReplayTest(unittest.TestCase):
+    def test_different_futures_with_same_training_history_cannot_be_combined(self):
+        history = '图书馆里\t看书\n' * 1280
+        inputs = dict(rounds=2, requests=320, wait_ms=200, sparse_only=False, methods=['fusion'])
+        groups = []
+        for future in ('看书', '自习', '查资料', '借书'):
+            rows = history + f'图书馆里\t{future}\n' * 320
+            digest = hashlib.sha256(rows.encode()).hexdigest()
+            groups.append(dict(inputs=dict(inputs, fixture_sha256=digest), runs=[]))
+        with self.assertRaises(ValueError):
+            combine_histories(groups)
+
     def test_replicas_share_templates_but_draw_distinct_histories_and_future_words(self):
         self.assertEqual(list(REPLICATION_SEEDS), list(range(20261225, 20261229)))
         old = {p for batch in (personal(), confirmation()) for rows in batch for p, _ in rows}
@@ -32,20 +43,23 @@ class AdaptiveReplayTest(unittest.TestCase):
         self.assertEqual((len(histories), len(futures), len(templates)), (4, 4, 1))
 
     def test_history_comparison_sums_hits_once_and_keeps_process_timings_separate(self):
-        meta = dict(rounds=2, requests=3, wait_ms=200, sparse_only=False, methods=['fusion'])
+        meta = dict(rounds=2, requests=320, wait_ms=200, sparse_only=False, methods=['fusion'])
 
-        def example(digest, first, second):
-            rows = [dict(round=i, build=build, method='fusion', ranks=ranks,
+        def example(seed, first, second):
+            history, future = confirmation(seed)
+            digest = hashlib.sha256(fixture_bytes(history + future)).hexdigest().upper()
+            rows = [dict(round=i, build=build, method='fusion', ranks=ranks.ljust(320, '-'),
                          p50_us=10 * i, p95_us=50 * i, cpu_us=100 * i,
                          peak_bytes=1048576, submissions=2, joules=1, timeout=0)
                     for i, ranks in enumerate((first, second), 1) for build in ('before', 'after')]
             return dict(inputs=dict(meta, fixture_sha256=digest), runs=rows)
 
-        one = example('a', '1-2', '112')
-        two = example('b', '101', '000')
+        one = example(20261225, '1-2', '112')
+        two = example(20261226, '101', '000')
+        others = [example(seed, '', '') for seed in (20261227, 20261228)]
         two['runs'][-1]['joules'] = None
-        result = combine_histories([one, two])['fusion']['after']
-        self.assertEqual(result['requests_per_round'], 6)
+        result = combine_histories([one, two, *others])['fusion']['after']
+        self.assertEqual(result['requests_per_round'], 1280)
         self.assertEqual(result['hits'], [(3, 4), (2, 3)])
         self.assertEqual(result['shown'], [5, 6])
         self.assertEqual(result['wrong'], [1, 3])
@@ -53,10 +67,12 @@ class AdaptiveReplayTest(unittest.TestCase):
         self.assertEqual(result['median_per_run']['p95_us'], 75)
         self.assertEqual(result['median_per_run']['submissions'], 2)
         with self.assertRaises(ValueError):
-            combine_histories([one, one])
+            combine_histories([one, one, *others])
+        with self.assertRaises(ValueError):
+            combine_histories([one, two, others[0], example(20261224, '', '')])
         two['inputs']['wait_ms'] = 50
         with self.assertRaises(ValueError):
-            combine_histories([one, two])
+            combine_histories([one, two, *others])
 
     def test_confirmation_has_new_history_and_deterministic_independent_draws(self):
         train, future = confirmation()

@@ -141,10 +141,14 @@ def external(used, fetch):
                           next_words=len(selected) - remainders, sentence_ids=ids)
 
 
-def write_fixture(path, rows):
+def fixture_bytes(rows):
     if any(not p or not w or '\t' in p + w or '\n' in p + w for p, w in rows):
         raise ValueError('Invalid TSV row')
-    contents = ''.join(f'{prefix}\t{target}\n' for prefix, target in rows).encode('utf-8')
+    return ''.join(f'{prefix}\t{target}\n' for prefix, target in rows).encode('utf-8')
+
+
+def write_fixture(path, rows):
+    contents = fixture_bytes(rows)
     if path.exists() and path.read_bytes() != contents:
         raise ValueError(f'Choose another directory. Existing fixture changed: {path}')
     path.write_bytes(contents)

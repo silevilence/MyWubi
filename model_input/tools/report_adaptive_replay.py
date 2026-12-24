@@ -1,8 +1,11 @@
 """Verify paired replay outputs and preserve measurements without input text."""
 import argparse
+import hashlib
 import json
 import statistics
 from pathlib import Path
+
+from prepare_adaptive_replay import REPLICATION_SEEDS, confirmation, fixture_bytes
 
 
 def read(path):
@@ -98,12 +101,20 @@ def collect(directory, *, require_network=False):
 
 
 def combine_histories(groups):
-    """Pool different histories by round. Re-running a trial adds no examples."""
+    """Only the four frozen replicas can be pooled. A different future alone
+    also changes the fixture digest, e.g. daily and transfer share a history.
+    """
+    histories, expected = set(), set()
+    for seed in REPLICATION_SEEDS:
+        history, future = confirmation(seed)
+        histories.add(tuple(history))
+        expected.add(hashlib.sha256(fixture_bytes(history + future)).hexdigest())
     metadata = [dict(group['inputs']) for group in groups]
-    fixtures = {meta.pop('fixture_sha256') for meta in metadata}
-    if (len(groups) < 2 or len(fixtures) != len(groups) or metadata[0]['sparse_only']
+    fixtures = {meta.pop('fixture_sha256').lower() for meta in metadata}
+    if (len(groups) != len(REPLICATION_SEEDS) or len(histories) != len(groups)
+            or fixtures != expected or metadata[0]['sparse_only']
             or any(meta != metadata[0] for meta in metadata[1:])):
-        raise ValueError('Expected distinct full histories with identical replay settings and binaries')
+        raise ValueError('Expected four frozen replicas with identical replay settings and binaries')
 
     def pool(method, build):
         rows = [r for group in groups for r in group['runs']
@@ -153,7 +164,7 @@ def main():
     parser.add_argument('directories', nargs='+', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--combine-histories', action='store_true',
-                        help='sum hits over distinct full histories, keeping rounds separate')
+                        help='sum hits over the four frozen replica histories, keeping rounds separate')
     parser.add_argument('--require-network', action='store_true',
                         help='reject a full-history comparison if an enabled personal classifier was missing')
     args = parser.parse_args()
