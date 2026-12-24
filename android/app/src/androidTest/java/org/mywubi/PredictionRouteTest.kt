@@ -155,7 +155,9 @@ class PredictionRouteTest {
             val prediction = config.getJSONObject("prediction").put("enabled", true)
                 .put("model", JSONObject().put("id", "test-model").put("version", "v1"))
                 .put("display_limit", 3).put("min_confidence", 0)
-            for (scenario in listOf("Strong", "Miss", "General", "Personal")) {
+            for (scenario in listOf("Strong", "LateStrong", "Miss", "General", "Personal")) {
+                val strong = scenario == "Strong" || scenario == "LateStrong"
+                var personalReady = scenario != "Personal" && scenario != "LateStrong"
                 prediction.put("wait_ms", 500)
                 val sample = NativeBridge.objectCall("PredictionPreview", "path" to store.configFile.path,
                     "config" to config, "prefix" to "北京", "right" to "")
@@ -170,13 +172,13 @@ class PredictionRouteTest {
                             val lane = if (fields.toMap()["neural"] == true) "Neural" else "Ngram"
                             calls.add("$lane/$op")
                             val reply = JSONObject().put("ok", true)
-                            if (op == "Poll" && scenario != "Personal") {
+                            if (op == "Poll" && personalReady) {
                                 val value = if (scenario == "Miss") JSONObject().put("Err", "Empty") else answer("市")
                                 val evidence = if (lane == "Ngram") {
-                                    val n = if (scenario == "Strong") 2 else 1
+                                    val n = if (strong) 2 else 1
                                     JSONObject().put("suffix", JSONObject().put("length", n)
                                         .put("weight", 12).put("total", 12).put("runner_up", 0))
-                                } else JSONObject().put("neural_peak", if (scenario == "Strong") 0.91 else 0.2)
+                                } else JSONObject().put("neural_peak", if (strong) 0.91 else 0.2)
                                 reply.put("value", value).put("evidence", evidence)
                             }
                             return reply
@@ -190,10 +192,22 @@ class PredictionRouteTest {
                         }
                     }
                     val route = PredictionRoute(owner.value, work, backend, diagnostics = true)
-                    val first = route.poll(work, false, true)
+                    fun poll(snapshot: JSONObject) = route.poll(snapshot, false) {
+                        calls.add("General/Configure")
+                        true
+                    }
+                    val initial = poll(work)
+                    val first = if (scenario == "LateStrong") {
+                        assertNull(initial)
+                        android.os.SystemClock.sleep(90)
+                        personalReady = true
+                        val late = predictionWork(owner.value)
+                        assertTrue(late.requestsGeneral())
+                        poll(late)
+                    } else initial
                     assertEquals(listOf("Ngram/Submit", "Neural/Submit"), calls.take(2))
                     assertFalse(calls.contains("General/Submit"))
-                    if (scenario == "Strong") {
+                    if (strong) {
                         assertEquals("Personal", first?.source)
                         val ranking = first!!.report!!.getJSONArray("ranking")
                         assertTrue(first.report!!.getString("details").contains("个人词频 + 轻量网络"))
@@ -208,18 +222,19 @@ class PredictionRouteTest {
                     } else {
                         assertNull(first)
                         if (scenario == "Personal") android.os.SystemClock.sleep(90)
-                        val second = route.poll(predictionWork(owner.value), false, true)
+                        val second = poll(predictionWork(owner.value))
                         if (scenario == "Miss") {
                             assertEquals("Model", second?.source)
                         } else {
                             assertNull(second)
                             android.os.SystemClock.sleep(520)
-                            val result = route.poll(predictionWork(owner.value), false, true)
+                            val result = poll(predictionWork(owner.value))
                             assertEquals(if (scenario == "Personal") "Model" else "Personal", result?.source)
                             assertTrue(result!!.path.contains("超过 500 毫秒"))
                             assertTrue(calls.contains("General/Invalidate"))
                         }
                         assertEquals(1, calls.count { it == "General/Submit" })
+                        assertEquals(1, calls.count { it == "General/Configure" })
                         assertEquals(1, calls.count { it == "General/PollTimed" })
                     }
                     assertTrue(predictionWork(owner.value).isNull("request"))

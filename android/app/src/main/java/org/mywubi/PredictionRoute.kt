@@ -117,25 +117,11 @@ internal class PredictionRoute(
     private fun failureAnswer(lane: String, reason: String) =
         JSONObject().put("lane", lane).put("result", JSONObject().put("Err", reason))
 
-    private fun submit(work: JSONObject, configured: Boolean, replies: JSONArray) {
-        // The core can release the general model after personal replies or
-        // when the store is slow. Submit each lane once.
-        val lanes = work.getJSONArray("lanes")
-        for (index in 0 until lanes.length()) {
-            val lane = lanes.getString(index)
-            if (lane in starts) continue
-            starts[lane] = SystemClock.elapsedRealtimeNanos()
-            val ok = runCatching {
-                if (lane == "General") {
-                    configured && workers.model("Submit", "request" to request).getBoolean("ok")
-                } else {
-                    workers.personal("Submit", "neural" to (lane == "Neural"),
-                        "root" to work.getString("personal_root"), "request" to request,
-                        "right" to work.opt("right")).getBoolean("ok")
-                }
-            }.getOrDefault(false)
-            if (ok) pending.add(lane) else replies.put(failureAnswer(lane, "Load"))
-        }
+    private fun submit(lane: String, replies: JSONArray, send: () -> Boolean) {
+        if (lane in starts) return
+        starts[lane] = SystemClock.elapsedRealtimeNanos()
+        if (runCatching(send).getOrDefault(false)) pending.add(lane)
+        else replies.put(failureAnswer(lane, "Load"))
     }
 
     private fun read(lane: String): JSONObject? {
@@ -158,7 +144,7 @@ internal class PredictionRoute(
         return evidence.put("lane", lane).put("result", result)
     }
 
-    fun poll(work: JSONObject, pressure: Boolean, configured: Boolean): PredictionOutcome? {
+    fun poll(work: JSONObject, pressure: Boolean, prepareGeneral: () -> Boolean): PredictionOutcome? {
         val stop = when {
             pressure -> "Cancelled"
             work.optBoolean("expired") -> "Timeout"
@@ -167,11 +153,28 @@ internal class PredictionRoute(
         val replies = JSONArray()
         if (stop == null) {
             nextPollMs = if (starts.isEmpty() && !work.requestsGeneral()) 2L else POLL_MS
-            submit(work, configured, replies)
-            for (lane in pending.toList()) {
-                val answer = runCatching { read(lane) }.getOrElse { failureAnswer(lane, "Inference") } ?: continue
+            val lanes = work.getJSONArray("lanes")
+            for (index in 0 until lanes.length()) {
+                val lane = lanes.getString(index)
+                if (lane != "General") submit(lane, replies) {
+                    workers.personal("Submit", "neural" to (lane == "Neural"),
+                        "root" to work.getString("personal_root"), "request" to request,
+                        "right" to work.opt("right")).getBoolean("ok")
+                }
+            }
+            fun collect(lane: String) {
+                val answer = runCatching { read(lane) }.getOrElse { failureAnswer(lane, "Inference") } ?: return
                 pending.remove(lane)
                 replies.put(answer)
+            }
+            pending.toList().forEach(::collect)
+            // A delayed looper may see both a newly eligible general lane
+            // and ready personal replies. Let Rust rank those replies first.
+            if (replies.length() == 0 && work.requestsGeneral() && "General" !in starts) {
+                submit("General", replies) {
+                    prepareGeneral() && workers.model("Submit", "request" to request).getBoolean("ok")
+                }
+                if ("General" in pending) collect("General")
             }
             if (replies.length() == 0 && pending.isNotEmpty()) return null
         }
@@ -181,7 +184,7 @@ internal class PredictionRoute(
             "general_started" to ("General" in pending))
         val finishUs = (SystemClock.elapsedRealtimeNanos() - before) / 1000
         if (reply.getString("state") == "Pending") {
-            if (pending.isEmpty()) nextPollMs = 0L
+            if (pending.isEmpty() || (work.requestsGeneral() && "General" !in starts)) nextPollMs = 0L
             return null
         }
         if (pending.isNotEmpty()) workers.invalidate()

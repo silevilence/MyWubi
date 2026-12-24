@@ -112,9 +112,7 @@ internal object PredictionPreview {
                     val route = PredictionRoute(session, work, workers, diagnostics = true)
                     var result: PredictionOutcome?
                     do {
-                        val configured = hasModel && !limited && !work.optBoolean("expired") &&
-                            work.requestsGeneral() && ready
-                        result = route.poll(work, limited, configured)
+                        result = route.poll(work, limited) { hasModel && ready }
                         if (result == null) {
                             Thread.sleep(route.nextPollMs)
                             work = predictionWork(session)

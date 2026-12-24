@@ -101,8 +101,9 @@ class PredictionController(
 
         val limited = resourcePressure()
         if (limited && configured) runCatching { workers.model("Pause", "paused" to true) }
-        val ready = needsModel && !limited && modelIdentity != null &&
+        fun prepareGeneral() = needsModel && !limited && modelIdentity != null &&
             runCatching { configure(work.getString("root"), config, modelIdentity) }.getOrDefault(false)
+        val prepared = preload && prepareGeneral()
         if (request == null) {
             main.postDelayed(poll, 1000)
             return
@@ -112,7 +113,7 @@ class PredictionController(
             if (route != null) cancel()
             PredictionRoute(session, work, workers).also { route = it }
         }
-        val outcome = current.poll(work, limited, ready)
+        val outcome = current.poll(work, limited) { if (preload) prepared else prepareGeneral() }
         if (outcome == null) {
             main.postDelayed(poll, current.nextPollMs)
             return
