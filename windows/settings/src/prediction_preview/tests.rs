@@ -1,5 +1,23 @@
 use super::*;
 
+fn run(
+    path: &Path,
+    config: Config,
+    prefix: &str,
+    right: &str,
+    cancel: &AtomicBool,
+) -> Result<PreviewReport, String> {
+    run_with(
+        &mut PreviewWorkers::default(),
+        path,
+        config,
+        prefix,
+        right,
+        cancel,
+        Process::prepare,
+    )
+}
+
 #[test]
 fn changing_the_draft_discards_a_finished_but_unread_result() {
     let (tx, reply) = mpsc::channel();
@@ -21,6 +39,45 @@ fn changing_the_draft_discards_a_finished_but_unread_result() {
     assert!(cancel.load(Ordering::Acquire));
     assert!(panel.result.is_none());
     assert!(panel.pending.is_none());
+}
+
+#[test]
+fn panel_returns_fallback_while_a_cold_personal_store_is_locked() {
+    // The profile must be private to this test even for portable paths.
+    let root = tempfile::tempdir_in(dirs::data_local_dir().unwrap()).unwrap();
+    let path = root.path().join("config.toml");
+    let store = core_engine::config_path::personal_store_path(&path).unwrap();
+    assert!(store.starts_with(root.path()));
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("model.json"), "{}").unwrap();
+    let lock = std::fs::File::create(store.join("store.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut config = Config::default();
+    config.dictionary.system_table = "sample.dict".into();
+    config.dictionary.enable_user_dict = false;
+    std::fs::write(root.path().join("sample.dict"), "bjd\t北京大学\n").unwrap();
+    config.prediction.enabled = true;
+    config.prediction.wait_ms = 100;
+    config.personal.predict = true;
+    config.personal.prediction_mode = core_engine::personal::PredictionMode::Both;
+
+    let mut panel = Panel::default();
+    panel.start(egui::Context::default(), &path, &config);
+    // Hold the lock through the receive. Checking report.wait_us would miss
+    // synchronous shutdown that happens between measuring and publishing.
+    let reply = panel
+        .pending
+        .as_ref()
+        .unwrap()
+        .reply
+        .recv_timeout(Duration::from_secs(2));
+    drop(lock);
+    let report = reply.expect("preview blocked on cleanup").unwrap();
+    assert!(
+        report.details.contains("超时") && report.details.contains("回退词典"),
+        "{report:?}"
+    );
+    assert!(report.summary.contains("大学"), "{report:?}");
 }
 
 #[test]
@@ -88,6 +145,7 @@ fn slow_on_demand_setup_is_cancelled_at_the_shared_deadline() {
     config.prediction.wait_ms = 100;
     let (done, stopped) = mpsc::channel();
     let report = run_with(
+        &mut PreviewWorkers::default(),
         &path,
         config,
         "北京",

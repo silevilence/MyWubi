@@ -34,18 +34,12 @@ struct Pending<T> {
 }
 impl<T: Send + 'static> Pending<T> {
     fn start(
-        ctx: Option<egui::Context>,
-        task: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
+        task: impl FnOnce(&AtomicBool, mpsc::Sender<Result<T, String>>) + Send + 'static,
     ) -> Self {
         let (tx, reply) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(task(&flag));
-            if let Some(ctx) = ctx {
-                ctx.request_repaint();
-            }
-        });
+        std::thread::spawn(move || task(&flag, tx));
         Self { reply, cancel }
     }
 
@@ -103,8 +97,22 @@ impl Panel {
         self.result = None;
         let (prefix, right) = (self.prefix.clone(), self.right.clone());
         let (path, config) = (path.to_owned(), config.clone());
-        self.pending = Some(Pending::start(Some(ctx), move |cancel| {
-            run(&path, config, &prefix, &right, cancel)
+        self.pending = Some(Pending::start(move |cancel, reply| {
+            let mut workers = PreviewWorkers::default();
+            let result = run_with(
+                &mut workers,
+                &path,
+                config,
+                &prefix,
+                &right,
+                cancel,
+                Process::prepare,
+            );
+            // Publish before a locked store or a slow child exit can delay the UI.
+            let _ = reply.send(result);
+            ctx.request_repaint();
+            workers.personal.close_async();
+            // Any preparation job and owned component are reaped on this thread.
         }));
     }
     pub fn show(&mut self, ui: &mut egui::Ui, path: &Path, config: &Config) {
@@ -185,17 +193,15 @@ impl Panel {
     }
 }
 
-fn run(
-    path: &Path,
-    config: Config,
-    prefix: &str,
-    right: &str,
-    cancel: &AtomicBool,
-) -> Result<PreviewReport, String> {
-    run_with(path, config, prefix, right, cancel, Process::prepare)
+#[derive(Default)]
+struct PreviewWorkers {
+    personal: Queues,
+    preparing: Option<Pending<Process>>,
+    general: Option<Process>,
 }
 
 fn run_with(
+    workers: &mut PreviewWorkers,
     path: &Path,
     config: Config,
     prefix: &str,
@@ -217,7 +223,11 @@ fn run_with(
     let setup = started.elapsed();
     let config = &runtime.config;
     let mut note = String::new();
-    let mut general = None;
+    let PreviewWorkers {
+        personal,
+        preparing,
+        general,
+    } = workers;
     let preload =
         Lane::General.enabled(config) && config.prediction.loading == ModelLoading::PreloadKeep;
     let prepared = |result: Result<Process, String>, note: &mut String| {
@@ -226,12 +236,11 @@ fn run_with(
             .ok()
     };
     let mut deferred = if preload && !cancel.load(Ordering::Acquire) {
-        general = prepared(prepare(path, config, cancel), &mut note);
+        *general = prepared(prepare(path, config, cancel), &mut note);
         None
     } else {
         Some(prepare)
     };
-    let mut preparing = None;
     if cancel.load(Ordering::Acquire) {
         return Err("已取消测试".into());
     }
@@ -240,7 +249,6 @@ fn run_with(
         Session::prediction_preview(&runtime, BehaviorProfile::LegacyV1, prefix, right);
     let request = session.prediction_request().ok_or("没有可用的预测请求")?;
     let key = request.key;
-    let personal = Queues::default();
     let mut answers = personal.submit_pending(&session, &request);
     let mut unsent = Some(request);
     let report = loop {
@@ -270,13 +278,13 @@ fn run_with(
         if !session.prediction_overdue() && session.pending_lanes().contains(&Lane::General) {
             if let Some(prepare) = deferred.take() {
                 let (path, config) = (path.to_owned(), config.clone());
-                preparing = Some(Pending::start(None, move |flag| {
-                    prepare(&path, &config, flag)
+                *preparing = Some(Pending::start(move |flag, reply| {
+                    let _ = reply.send(prepare(&path, &config, flag));
                 }));
             }
             if let Some(result) = preparing.as_ref().and_then(Pending::poll) {
-                preparing = None;
-                general = prepared(result, &mut note);
+                *preparing = None;
+                *general = prepared(result, &mut note);
             }
             if preparing.is_none() {
                 if let Some(request) = unsent.take() {
