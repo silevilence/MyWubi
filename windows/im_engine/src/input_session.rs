@@ -231,7 +231,7 @@ impl InputSession {
                         answers.push(Answer {
                             lane: Lane::General,
                             result,
-                            neural_peak: None,
+                            evidence: Default::default(),
                         });
                     }
                 } else {

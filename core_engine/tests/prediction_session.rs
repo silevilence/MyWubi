@@ -713,7 +713,10 @@ fn three_routes_publish_one_order_with_joint_support_and_stable_selection() {
         let key = s.prediction_request().unwrap().key;
         let reply = |lane, words: &[&str]| Answer {
             lane,
-            neural_peak: (lane == Lane::Neural).then_some(0.9),
+            evidence: Evidence {
+                neural_peak: (lane == Lane::Neural).then_some(0.9),
+                ..Default::default()
+            },
             result: Ok(PredictionResponse::Proposed(ProposalResponse {
                 protocol: 1,
                 key,
@@ -759,7 +762,7 @@ fn fusion_holds_ready_general_answer_through_timeout_and_forgets_interrupted_edi
         let key = s.prediction_request().unwrap().key;
         let reply = |lane, word: &str| Answer {
             lane,
-            neural_peak: None,
+            evidence: Evidence::default(),
             result: Ok(PredictionResponse::Proposed(ProposalResponse {
                 key,
                 protocol: PROTOCOL_VERSION,

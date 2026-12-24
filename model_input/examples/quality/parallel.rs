@@ -5,7 +5,7 @@ use super::{
 };
 use core_engine::{
     assistance::{
-        fusion::{Answer, Lane, Round},
+        fusion::{Answer, Evidence, Lane, Round},
         PredictionResponse, ProposalResponse, RequestKey, PROTOCOL_VERSION,
     },
     personal::PredictionMode,
@@ -52,12 +52,12 @@ type Inbox = mpsc::Sender<Job>;
 
 fn start(
     lane: Lane,
-    predict: impl Fn(&str, &str) -> (Vec<String>, Option<f32>) + Send + 'static,
+    predict: impl Fn(&str, &str) -> (Vec<String>, Evidence) + Send + 'static,
 ) -> Inbox {
     let (sender, receiver) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
         for job in receiver {
-            let (words, neural_peak) = predict(&job.left, &job.right);
+            let (words, evidence) = predict(&job.left, &job.right);
             let result = Ok(PredictionResponse::Proposed(ProposalResponse {
                 protocol: PROTOCOL_VERSION,
                 key: job.key,
@@ -66,7 +66,7 @@ fn start(
             let _ = job.done.send(Answer {
                 lane,
                 result,
-                neural_peak,
+                evidence,
             });
         }
     });
@@ -96,12 +96,12 @@ impl<'a> Replay<'a> {
     ) -> Self {
         let ngram = index.map(|index| {
             start(Lane::Ngram, move |left, right| {
-                (index.predict(left, right, 0), None)
+                index.predict_with_evidence(left, right, 0)
             })
         });
         let neural = network.map(|net| {
             start(Lane::Neural, move |left, right| {
-                net.proposals(left, right, 0)
+                net.predict_with_evidence(left, right, 0)
             })
         });
         Self {
@@ -150,7 +150,7 @@ impl<'a> Replay<'a> {
                 answers.push(Answer {
                     lane: Lane::General,
                     result,
-                    neural_peak: None,
+                    evidence: Evidence::default(),
                 });
             }
             if round.collect(std::mem::take(&mut answers), None) {

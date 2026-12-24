@@ -5,6 +5,7 @@ use crate::{
     store::{digest, Store},
     Error, Result,
 };
+use core_engine::assistance::fusion::{Evidence, SuffixSupport};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -124,7 +125,7 @@ impl Model {
             return Vec::new();
         }
         let right = prefix(right, 8);
-        rank(&self.entries, self.algorithm, left, &right, limit, minimum)
+        rank(&self.entries, self.algorithm, left, &right, limit, minimum).0
     }
 }
 fn rank<'a>(
@@ -134,7 +135,7 @@ fn rank<'a>(
     right: &str,
     limit: usize,
     minimum: u8,
-) -> Vec<String> {
+) -> (Vec<String>, Evidence) {
     let mut support = [(0u64, 0u64); 9];
     let mut matches = Vec::new();
     for phrase in phrases {
@@ -171,7 +172,7 @@ fn rank<'a>(
         .unwrap_or(1);
     let interpolate = matches!(algorithm, Algorithm::Interpolated | Algorithm::Recent);
     let mut scored: BTreeMap<&str, u64> = BTreeMap::new();
-    for (phrase, n) in matches {
+    for &(phrase, n) in &matches {
         if !interpolate && n < cutoff {
             continue;
         }
@@ -191,11 +192,38 @@ fn rank<'a>(
     }
     let mut scored: Vec<_> = scored.into_iter().collect();
     scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    scored
+    let words: Vec<_> = scored
         .into_iter()
         .take(limit.min(16))
         .map(|(s, _)| s.to_owned())
-        .collect()
+        .collect();
+    // Measure one suffix order, even if interpolation used several. Each
+    // training event contributes to this order at most once.
+    let suffix = words.first().and_then(|first| {
+        let &(phrase, n) = matches
+            .iter()
+            .filter(|(p, len)| p.text == *first && (interpolate || *len >= cutoff))
+            .max_by_key(|(_, len)| *len)?;
+        let runner_up = matches
+            .iter()
+            .filter(|(p, len)| *len == n && p.text != *first)
+            .map(|(p, _)| p.count)
+            .max()
+            .unwrap_or_default();
+        Some(SuffixSupport {
+            length: n as u8,
+            weight: phrase.count,
+            total: support[n].0,
+            runner_up,
+        })
+    });
+    (
+        words,
+        Evidence {
+            suffix,
+            ..Default::default()
+        },
+    )
 }
 
 /// Entries form a compact sorted index. Only matching (left suffix, right
@@ -216,6 +244,14 @@ impl IndexedModel {
         Self(model)
     }
     pub fn predict(&self, left: &str, right: &str, minimum: u8) -> Vec<String> {
+        self.predict_with_evidence(left, right, minimum).0
+    }
+    pub fn predict_with_evidence(
+        &self,
+        left: &str,
+        right: &str,
+        minimum: u8,
+    ) -> (Vec<String>, Evidence) {
         predict_sorted(&self.0, left, right, 16, minimum)
     }
 }
@@ -226,7 +262,7 @@ fn predict_sorted(
     right: &str,
     limit: usize,
     minimum: u8,
-) -> Vec<String> {
+) -> (Vec<String>, Evidence) {
     let entries = &model.entries;
     let right = prefix(right, 8);
     let matches = left.char_indices().rev().take(8).flat_map(|(i, _)| {
@@ -418,7 +454,7 @@ fn evaluate_checked(
         }
         let start = Instant::now();
         let candidates = if sorted {
-            predict_sorted(model, &sample.left, &sample.right, 3, 0)
+            predict_sorted(model, &sample.left, &sample.right, 3, 0).0
         } else {
             model.predict(&sample.left, &sample.right, 3)
         };
@@ -749,14 +785,16 @@ mod index_tests {
             phrase("周末去", "郊游", 2),
         ];
         assert_eq!(
-            rank(&entries, Algorithm::Backoff, "周末去", "", 3, 0),
+            rank(&entries, Algorithm::Backoff, "周末去", "", 3, 0).0,
             ["公园", "郊游"]
         );
         assert_eq!(
-            rank(&entries, Algorithm::Backoff, "明天去", "", 3, 0),
+            rank(&entries, Algorithm::Backoff, "明天去", "", 3, 0).0,
             ["学校"]
         );
-        assert!(rank(&entries, Algorithm::Backoff, "周末去", "学校", 3, 0).is_empty());
+        assert!(rank(&entries, Algorithm::Backoff, "周末去", "学校", 3, 0)
+            .0
+            .is_empty());
     }
 
     #[test]
@@ -767,8 +805,13 @@ mod index_tests {
             text: "学校".into(),
             count: 2,
         }];
-        assert_eq!(rank(&entries, Algorithm::Backoff, "去", "", 3, 0), ["学校"]);
-        assert!(rank(&entries, Algorithm::Backoff, "周末去", "", 3, 0).is_empty());
+        assert_eq!(
+            rank(&entries, Algorithm::Backoff, "去", "", 3, 0).0,
+            ["学校"]
+        );
+        assert!(rank(&entries, Algorithm::Backoff, "周末去", "", 3, 0)
+            .0
+            .is_empty());
     }
 
     #[test]

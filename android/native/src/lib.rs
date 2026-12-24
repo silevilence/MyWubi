@@ -37,7 +37,7 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
             Lane::Ngram
         };
         let mut timing = None;
-        let mut peak = None;
+        let mut evidence = None;
         let mut version = None;
         let value = match request["op"].as_str()? {
             "Warm" => {
@@ -76,7 +76,7 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
                     let worker = queues.get(lane)?;
                     let d = worker.take_timed(key)?;
                     version = worker.version();
-                    peak = d.neural_peak;
+                    evidence = Some(d.evidence);
                     timing = Some(d.timing);
                     Some(d.result)
                 });
@@ -100,7 +100,7 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
         };
         env.byte_array_from_slice(
             &serde_json::to_vec(
-                &serde_json::json!({"ok":true,"value":value,"model_version":version,"timing":timing,"neural_peak":peak}),
+                &serde_json::json!({"ok":true,"value":value,"model_version":version,"timing":timing,"evidence":evidence}),
             )
             .ok()?,
         )

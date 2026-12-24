@@ -35,7 +35,10 @@ fn proposed(lane: Lane, words: &[&str]) -> Answer {
             key: request().key,
             words: words.iter().map(|s| s.to_string()).collect(),
         })),
-        neural_peak: (lane == Lane::Neural).then_some(0.8),
+        evidence: Evidence {
+            neural_peak: (lane == Lane::Neural).then_some(0.8),
+            ..Default::default()
+        },
     }
 }
 fn finish(
@@ -52,7 +55,9 @@ fn finish(
 #[test]
 fn ranking_is_order_independent_merges_before_threshold_and_caps_after_filtering() {
     let mut c = config();
-    c.prediction.min_confidence = 90;
+    // Neither personal vote clears 75 on its own. Correlated evidence
+    // should clear that bar together without being counted twice in full.
+    c.prediction.min_confidence = 75;
     c.prediction.display_limit = 1;
     for reverse in [false, true] {
         let mut answers = vec![
@@ -69,7 +74,7 @@ fn ranking_is_order_independent_merges_before_threshold_and_caps_after_filtering
             ["学校"]
         );
         assert_eq!(report.ranking[0].contributions.len(), 2);
-        assert!(report.ranking[0].score > 0.9);
+        assert!((0.75..0.8).contains(&report.ranking[0].score));
         assert!(matches!(
             report.ranking[1].filtered,
             Some(Filter::Confidence)
@@ -116,7 +121,7 @@ fn weak_network_and_missing_or_invalid_replies_leave_dictionary_fallback_availab
         c.prediction.enabled = fallback;
         let repeated = lexicon.recall("明天去", 1)[0].text.clone();
         let mut weak = proposed(Lane::Neural, &["海洋博物馆", &repeated]);
-        weak.neural_peak = Some(0.2);
+        weak.evidence.neural_peak = Some(0.2);
         let report = finish(
             &c,
             vec![
@@ -187,7 +192,7 @@ fn scoring_needs_accepted_identities_and_personal_needs_context() {
                 proposed(Lane::Neural, &["医院"]),
                 Answer {
                     lane: Lane::General,
-                    neural_peak: None,
+                    evidence: Evidence::default(),
                     result: Ok(PredictionResponse::Scored(ScoreResponse {
                         protocol: PROTOCOL_VERSION,
                         key: req.key,
@@ -211,6 +216,52 @@ fn scoring_needs_accepted_identities_and_personal_needs_context() {
 }
 
 #[test]
+fn barely_admitted_network_cannot_displace_a_personal_first_as_easily_as_a_clear_one() {
+    for (peak, expected) in [(0.66, "学校"), (0.96, "书店")] {
+        let mut neural = proposed(Lane::Neural, &["书店", "学校"]);
+        neural.evidence.neural_peak = Some(peak);
+        let report = finish(
+            &config(),
+            vec![
+                proposed(Lane::Ngram, &["学校", "书店"]),
+                neural,
+                Answer::failed(Lane::General, Unavailable::MissingModel),
+            ],
+            Some(""),
+            None,
+        );
+        assert_eq!(report.visible().next().unwrap().text, expected, "{peak}");
+    }
+}
+
+#[test]
+fn repeated_specific_majority_beats_a_confident_network_but_a_single_character_does_not() {
+    for (length, expected) in [(4, "学校"), (1, "书店")] {
+        let mut freq = proposed(Lane::Ngram, &["学校", "书店"]);
+        freq.evidence.suffix = Some(SuffixSupport {
+            length,
+            weight: 18,
+            total: 24,
+            runner_up: 6,
+        });
+        let mut neural = proposed(Lane::Neural, &["书店", "学校"]);
+        neural.evidence.neural_peak = Some(0.95);
+        neural.evidence.neural_next = Some(0.04);
+        let report = finish(
+            &config(),
+            vec![
+                freq,
+                neural,
+                Answer::failed(Lane::General, Unavailable::Timeout),
+            ],
+            Some(""),
+            None,
+        );
+        assert_eq!(report.visible().next().unwrap().text, expected);
+    }
+}
+
+#[test]
 fn network_can_break_a_close_personal_tie_but_not_override_clear_support() {
     for (words, expected) in [(vec!["学校", "图书馆"], "图书馆"), (vec!["学校"], "学校")]
     {
@@ -227,7 +278,7 @@ fn network_can_break_a_close_personal_tie_but_not_override_clear_support() {
         assert_eq!(report.visible().next().unwrap().text, expected);
     }
     let mut answer = proposed(Lane::Neural, &["学校"]);
-    answer.neural_peak = Some(0.6);
+    answer.evidence.neural_peak = Some(0.6);
     let report = finish(
         &config(),
         vec![

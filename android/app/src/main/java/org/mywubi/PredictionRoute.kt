@@ -151,7 +151,8 @@ internal class PredictionRoute(
         (if (general) done else reply).optJSONObject("timing")?.let {
             timings[lane] = it.put("observed_us", (SystemClock.elapsedRealtimeNanos() - starts.getValue(lane)) / 1000)
         }
-        return JSONObject().put("lane", lane).put("result", result).put("neural_peak", reply.opt("neural_peak"))
+        val evidence = reply.optJSONObject("evidence") ?: JSONObject().put("neural_peak", reply.opt("neural_peak"))
+        return evidence.put("lane", lane).put("result", result)
     }
 
     fun poll(work: JSONObject, pressure: Boolean, configured: Boolean): PredictionOutcome? {

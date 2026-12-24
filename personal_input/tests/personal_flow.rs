@@ -383,7 +383,13 @@ fn learned_network_handles_an_unseen_prefix_and_ignores_unconfirmed_labels() {
             assert!(std::time::Instant::now() < until);
             std::thread::sleep(std::time::Duration::from_millis(1));
         };
-        assert_eq!(done.neural_peak.is_some(), lane == Lane::Neural);
+        assert_eq!(done.evidence.neural_peak.is_some(), lane == Lane::Neural);
+        if lane == Lane::Ngram {
+            let suffix = done.evidence.suffix.unwrap();
+            assert_eq!((suffix.length, suffix.total, suffix.runner_up), (3, 80, 0));
+        } else {
+            assert!(done.evidence.neural_next < done.evidence.neural_peak);
+        }
         assert!(matches!(done.result,Ok(PredictionResponse::Proposed(p)) if p.words[0]=="图书馆"));
         assert_eq!(worker.version().as_deref(), Some(model.version.as_str()));
     }
@@ -877,7 +883,10 @@ fn revocation_discards_personal_words_already_waiting_for_a_general_answer() {
         let key = session.prediction_request().unwrap().key;
         let answer = |lane, text: &str| Answer {
             lane,
-            neural_peak: Some(0.95),
+            evidence: Evidence {
+                neural_peak: Some(0.95),
+                ..Default::default()
+            },
             result: Ok(PredictionResponse::Proposed(ProposalResponse {
                 key,
                 protocol: PROTOCOL_VERSION,

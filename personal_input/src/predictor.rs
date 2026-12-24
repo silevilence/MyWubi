@@ -1,7 +1,7 @@
 //! Replaceable one-slot prediction queue, shared by the two platform adapters.
 use crate::{learning, store::Store};
 use core_engine::assistance::{
-    fusion::{Answer, Lane},
+    fusion::{Answer, Evidence, Lane},
     PredictionResponse, ProposalResponse, RequestKey, ScoreRequest, Unavailable, PROTOCOL_VERSION,
 };
 use std::{
@@ -148,7 +148,7 @@ pub struct Completed {
     key: RequestKey,
     model: Option<std::sync::Weak<Resident>>,
     pub result: Result<PredictionResponse, Unavailable>,
-    pub neural_peak: Option<f32>,
+    pub evidence: Evidence,
     pub timing: Timing,
 }
 #[derive(Default)]
@@ -213,7 +213,7 @@ impl Queues {
                 Some(Answer {
                     lane,
                     result: done.result,
-                    neural_peak: done.neural_peak,
+                    evidence: done.evidence,
                 })
             })
             .collect()
@@ -295,24 +295,22 @@ impl Predictor {
                     ..Timing::default()
                 };
                 let mut current = None;
-                let mut neural_peak = None;
+                let mut evidence = Evidence::default();
                 let result = (|| {
                     let right = job.right.ok_or(Unavailable::Capability)?;
                     let model = resident(&Store::new(job.root), &mut timing)
                         .map_err(|_| Unavailable::MissingModel)?;
                     current = Some(Arc::downgrade(&model));
                     let start = Instant::now();
-                    let words = if lane == Lane::Neural {
+                    let (words, support) = if lane == Lane::Neural {
                         let network = model.index.network().ok_or(Unavailable::MissingModel)?;
-                        let (words, peak) =
-                            network.proposals(&job.request.prefix, &right, job.minimum);
-                        neural_peak = peak;
-                        words
+                        network.predict_with_evidence(&job.request.prefix, &right, job.minimum)
                     } else {
                         model
                             .index
-                            .predict(&job.request.prefix, &right, job.minimum)
+                            .predict_with_evidence(&job.request.prefix, &right, job.minimum)
                     };
+                    evidence = support;
                     timing.lookup_us = micros(start);
                     Ok(PredictionResponse::Proposed(ProposalResponse {
                         protocol: PROTOCOL_VERSION,
@@ -325,7 +323,7 @@ impl Predictor {
                         s.result = Some(Completed {
                             key: job.request.key,
                             result,
-                            neural_peak,
+                            evidence,
                             timing,
                             model: current,
                         });

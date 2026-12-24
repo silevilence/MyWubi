@@ -1,5 +1,6 @@
 //! A bounded local classifier over confirmed personal phrases.
 use crate::{learning, samples::Sample};
+use core_engine::assistance::fusion::Evidence;
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, Ordering},
@@ -225,9 +226,22 @@ impl Network {
     }
     /// Return words and the strongest eligible probability in a single inference.
     pub fn proposals(&self, left: &str, right: &str, minimum: u8) -> (Vec<String>, Option<f32>) {
+        let (words, evidence) = self.predict_with_evidence(left, right, minimum);
+        (words, evidence.neural_peak)
+    }
+    pub fn predict_with_evidence(
+        &self,
+        left: &str,
+        right: &str,
+        minimum: u8,
+    ) -> (Vec<String>, Evidence) {
         let ranked = self.ranked(left, right, minimum);
-        let peak = ranked.first().map(|(_, probability)| *probability);
-        (ranked.into_iter().map(|(text, _)| text).collect(), peak)
+        let evidence = Evidence {
+            neural_peak: ranked.first().map(|(_, p)| *p),
+            neural_next: Some(ranked.get(1).map_or(0., |(_, p)| *p)),
+            ..Default::default()
+        };
+        (ranked.into_iter().map(|(text, _)| text).collect(), evidence)
     }
     /// Up to three raw words and probabilities in [0, 1], above chance and
     /// at or above the requested percentage floor.

@@ -2,12 +2,14 @@
 //! response once and publishes an immutable order when the round closes.
 mod diagnostics;
 mod revision;
+mod score;
 use super::{
     prediction::{fits_right, Lexicon},
     PredictionResponse, ProposalRequest, ScoreRequest, Unavailable,
 };
 use crate::{personal::PredictionMode, session::PredictionSource, Config};
 pub use revision::revoke_personal;
+pub use score::{Evidence, SuffixSupport};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -44,22 +46,6 @@ impl Lane {
         }
     }
 
-    // Validation hits/displays for the corresponding rank, Laplace-smoothed.
-    // An ambiguous suffix carries less evidence than a single continuation.
-    // Unobserved tail positions decay from the last calibrated rank.
-    fn confidence(self, peak: Option<f32>, count: usize, position: usize) -> f32 {
-        let (hits, displays, rank) = match self {
-            Self::Ngram if count == 1 => (55, 60, 1),
-            Self::Ngram if position == 1 => (10, 15, 1),
-            Self::Ngram => (5, 15, 2),
-            Self::Neural if !neural_admitted(peak) => return 0.,
-            Self::Neural if position == 1 => (65, 76, 1),
-            Self::Neural => (5, 16, 2),
-            Self::General => (1, 63, 1),
-            Self::Dictionary => return 0.,
-        };
-        (hits + 1) as f32 / (displays + 2) as f32 * rank as f32 / position as f32
-    }
     fn source(self) -> PredictionSource {
         match self {
             Self::General => PredictionSource::Model,
@@ -69,13 +55,13 @@ impl Lane {
     }
 }
 
-/// One worker reply. Only the neural lane supplies a peak probability in [0, 1].
+/// One worker reply. The flat metadata keeps older neural_peak replies readable.
 #[derive(Deserialize)]
 pub struct Answer {
     pub lane: Lane,
     pub result: Result<PredictionResponse, Unavailable>,
-    #[serde(default)]
-    pub neural_peak: Option<f32>,
+    #[serde(flatten)]
+    pub evidence: Evidence,
 }
 
 impl Answer {
@@ -84,7 +70,7 @@ impl Answer {
         Self {
             lane,
             result: Err(error),
-            neural_peak: None,
+            evidence: Evidence::default(),
         }
     }
     fn words(self, request: &ScoreRequest, config: &Config) -> Result<Vec<String>, Unavailable> {
@@ -281,7 +267,7 @@ impl Round {
             .revoked
             .is_some_and(|flag| flag.load(Ordering::Acquire));
         for (lane, (answer, elapsed_us)) in self.received {
-            let peak = answer.neural_peak;
+            let evidence = answer.evidence;
             let words = if revoked && matches!(lane, Lane::Ngram | Lane::Neural) {
                 Err(Unavailable::Cancelled)
             } else if lane != Lane::General && right.is_none() {
@@ -300,14 +286,14 @@ impl Round {
                 merged.entry(text).or_default().push(Contribution {
                     lane,
                     position: i + 1,
-                    score: lane.confidence(peak, count, i + 1),
+                    score: evidence.score(lane, count, i + 1),
                 });
             }
         }
         let mut ranking: Vec<_> = merged
             .into_iter()
             .map(|(text, contributions)| {
-                let score = 1. - contributions.iter().map(|c| 1. - c.score).product::<f32>();
+                let score = score::combine(&contributions);
                 Ranked {
                     text,
                     contributions,
