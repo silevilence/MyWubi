@@ -1,5 +1,6 @@
 package org.mywubi
 
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.*
 import org.json.JSONObject
@@ -29,13 +30,33 @@ class PersonalHostTest {
         }
         fun key(label:String){fresh(By.desc(label).pkg("org.mywubi").clickable(true)).click()}
         fun expectText(text:String){
-            val field=fresh(By.clazz("android.widget.EditText").pkg("org.mywubi.acceptancehost").text(text))
-            assertTrue("Editor lost focus",field.isFocused)
+            fresh(By.clazz("android.widget.EditText").pkg("org.mywubi.acceptancehost")
+                .focused(true).text(text))
             ins.uiAutomation.clearCache()
-            val focused=ins.uiAutomation.rootInActiveWindow.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+            val focused=ins.uiAutomation.rootInActiveWindow.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            assertEquals("org.mywubi.acceptancehost", focused.packageName.toString())
+            assertTrue(focused.isFocused)
             assertEquals(text,focused.text.toString())
             assertEquals(text.length,focused.textSelectionStart)
             assertEquals(text.length,focused.textSelectionEnd)
+        }
+        fun checkRotation(text: String) {
+            device.waitForIdle()
+            val field = fresh(By.clazz("android.widget.EditText")
+                .pkg("org.mywubi.acceptancehost").text(text))
+            assertFalse(device.hasObject(By.desc("字词预测")))
+            // Android can recreate the activity with no focused view. Verify
+            // the preserved text first, then request focus without tapping
+            // or setting a selection so that we can inspect the original caret.
+            if (!field.isFocused) {
+                val root = ins.uiAutomation.rootInActiveWindow
+                val editor = root.findAccessibilityNodeInfosByText(text).single {
+                    it.packageName == "org.mywubi.acceptancehost" && it.isEditable
+                }
+                assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            }
+            expectText(text)
+            assertFalse(device.hasObject(By.desc("字词预测")))
         }
         fun waitApplied(){
             val prefs=EngineUpdates.preferences(app)
@@ -105,7 +126,33 @@ class PersonalHostTest {
             save(config,store.readConfig().getLong("version"))
             device.executeShellCommand("ime enable org.mywubi/.MyWubiService");device.executeShellCommand("ime set org.mywubi/.MyWubiService")
             device.executeShellCommand("am force-stop org.mywubi.acceptancehost")
-            device.executeShellCommand("am start -n org.mywubi.acceptancehost/.EditorActivity")
+            // Even with collection and both personal sources enabled, a password
+            // field receives a literal synthetic key and must not enter capture.
+            val beforePrivate = command(false, "Status").getJSONObject("data").getInt("records")
+            val host = "org.mywubi.acceptancehost/.EditorActivity"
+            device.executeShellCommand("am start -W -n $host --ei inputType 129")
+            fresh(By.clazz("android.widget.EditText").pkg("org.mywubi.acceptancehost")).click()
+            waitApplied()
+            key("w")
+            // A tap can return before the editor receives the commit. Wait
+            // for the external field to contain one (possibly masked) glyph.
+            fresh(By.clazz("android.widget.EditText").pkg("org.mywubi.acceptancehost")
+                .focused(true).text(Pattern.compile(".")))
+            ins.uiAutomation.clearCache()
+            val password = requireNotNull(ins.uiAutomation.rootInActiveWindow
+                .findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
+            assertTrue(password.isPassword)
+            assertEquals(1, password.textSelectionStart)
+            assertEquals(1, password.textSelectionEnd)
+            assertFalse(device.wait(Until.hasObject(By.desc("字词预测")), 600))
+            assertFalse(device.hasObject(By.descStartsWith("候选 ").pkg(app.packageName)))
+            val edits = device.executeShellCommand("cat /sdcard/Android/data/org.mywubi.acceptancehost/files/edits.jsonl")
+            val literal = JSONObject(edits.lineSequence().single { it.isNotBlank() })
+            assertEquals("w", literal.getString("text"))
+            assertEquals(-1, literal.getInt("composing_start"))
+            assertEquals(-1, literal.getInt("composing_end"))
+            assertEquals(beforePrivate, command(false, "Status").getJSONObject("data").getInt("records"))
+            device.executeShellCommand("am start -W -f 0x10008000 -n $host")
             fresh(By.clazz("android.widget.EditText").pkg("org.mywubi.acceptancehost")).click()
             waitApplied()
             if(device.hasObject(By.desc("英 → 中")))key("英 → 中")
@@ -123,9 +170,9 @@ class PersonalHostTest {
             device.pressKeyCode(android.view.KeyEvent.KEYCODE_DEL)
             expectText("明天去图书馆查资")
             device.setOrientationLeft()
-            expectText("明天去图书馆查资")
+            checkRotation("明天去图书馆查资")
             device.setOrientationNatural()
-            expectText("明天去图书馆查资")
+            checkRotation("明天去图书馆查资")
             val field = fresh(By.clazz("android.widget.EditText").pkg("org.mywubi.acceptancehost"))
             field.click()
             assertTrue(field.isFocused)

@@ -159,19 +159,27 @@ class PredictionHostTest {
                     android.os.SystemClock.sleep(50)
                 }
                 assertTrue("generation preload must finish before measuring prediction",ready)
+                // A dictionary fallback has the same UI and can even show
+                // the same word. Verify who produced each visible result.
+                val trace = File(context.filesDir, if (verifyDevice) "generation-device.txt" else "generation-chain.txt")
+                trace.writeText("")
+                fun generatedAnswer(): Boolean {
+                    val last = LastPredictionDevice.entry
+                    trace.appendText("${LastPredictionDevice.path} · $last\n")
+                    return last?.optString("outcome") == "已显示预测候选"
+                }
                 // Each attempt is a fresh acknowledged commit; late responses
                 // from a cold load must not be used to pass this assertion.
                 for(attempt in 0..2) {
                     resetEditor();key("v");candidate("北京");expect("北京")
-                    if(!device.wait(Until.hasObject(By.desc("字词预测")),1500)) android.os.SystemClock.sleep(1000)
-                    else break
+                    expectPrediction(true)
+                    if (generatedAnswer()) break
                 }
-                expectPrediction(true)
+                val last = requireNotNull(LastPredictionDevice.entry)
+                assertEquals(trace.readText(), "已显示预测候选", last.getString("outcome"))
                 if (verifyDevice) {
                     assertTrue(LastPredictionDevice.path.orEmpty().contains("个人预测"))
-                    val last = requireNotNull(LastPredictionDevice.entry)
-                    assertEquals("CPU", last.getString("actual"))
-                    assertEquals("已显示预测候选", last.getString("outcome"))
+                    assertEquals(trace.readText(), "CPU", last.optString("actual"))
                     candidate("市");expect("北京市")
                     return
                 }
@@ -188,8 +196,12 @@ class PredictionHostTest {
                 val first = if (books) "作者" else "晴朗"
                 val second = if (books) "出版社" else "多云"
                 resetEditor();key(if (books) "d" else "t");candidate(seed);expect(seed)
-                expectPrediction(true);candidate(first);expect(seed + first)
-                expectPrediction(true);candidate(second);expect(seed + first + second)
+                for ((word, expected) in listOf(first to seed + first, second to seed + first + second)) {
+                    expectPrediction(true)
+                    if (!generatedAnswer()) fail(trace.readText())
+                    candidate(word)
+                    expect(expected)
+                }
                 device.takeScreenshot(File(context.filesDir,"generation-chain-host.png"))
                 resetEditor();key("z");candidate("工作结束了。");expect("工作结束了。")
                 android.os.SystemClock.sleep(1100);expectPrediction(false)
