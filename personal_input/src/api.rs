@@ -77,7 +77,11 @@ pub fn execute(config: &Path, command: Command) -> Result<serde_json::Value> {
             #[cfg(not(windows))]
             let legacy = false;
             Ok(
-                serde_json::json!({"legacy_portable":legacy,"data":store.stats()?,"learning":learning,"model":model.as_ref().map(|m| serde_json::json!({"version":m.version,"samples":m.sample_count,"updated":m.created_ms,"algorithm":m.algorithm,"bytes":std::fs::metadata(store.root.join("model.json")).ok().map(|f|f.len())})),"quality":"experimental"}),
+                serde_json::json!({"legacy_portable":legacy,"data":store.stats()?,"learning":learning,"model":model.as_ref().map(|m| serde_json::json!({
+                    "version":m.version, "samples":m.sample_count, "updated":m.created_ms,
+                    "algorithm":m.algorithm, "network_ready":m.network.is_some(),
+                    "bytes":std::fs::metadata(store.root.join("model.json")).ok().map(|f|f.len())
+                })),"quality":"experimental"}),
             )
         }
         Command::Schedule => {
@@ -146,12 +150,7 @@ pub fn execute(config: &Path, command: Command) -> Result<serde_json::Value> {
             )
         }
         Command::Train => {
-            let config =
-                core_engine::Config::load(config).map_err(|_| Error::Invalid("配置读取失败"))?;
-            if !config.personal.learn {
-                return Err(Error::Invalid("后台学习已暂停，请开启并保存后更新"));
-            }
-            let model = learning::train(&store, &AtomicBool::new(false))?;
+            let model = learning::train_configured(&store, &AtomicBool::new(false), config)?;
             Ok(serde_json::json!({"message":"个人模型已更新（实验性）","version":model.version}))
         }
         Command::Rollback => {

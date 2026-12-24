@@ -272,6 +272,88 @@ fn incremental_learning_matches_rebuild_after_an_append_and_an_undo() {
 }
 
 #[test]
+fn learning_permission_gates_publication_of_the_classifier() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut cfg = core_engine::Config::default();
+    cfg.save(&path).unwrap();
+    let store = Store::beside_config(&path).unwrap();
+    let events = (1..=80)
+        .map(|n| {
+            let mut e = event(n);
+            if n % 2 == 0 {
+                e.before.left = Some("下班回".into());
+                if let Change::Commit { text, .. } = &mut e.change {
+                    *text = "实验室".into();
+                }
+            }
+            e
+        })
+        .collect();
+    store.append(events, 0, &config()).unwrap();
+    assert!(api::execute(&path, api::Command::Train).is_err());
+    assert!(api::execute(&path, api::Command::Status).unwrap()["model"].is_null());
+    cfg.personal.learn = true;
+    cfg.save(&path).unwrap();
+    api::execute(&path, api::Command::Train).unwrap();
+    let status = api::execute(&path, api::Command::Status).unwrap();
+    assert_eq!(status["model"]["network_ready"], true);
+    assert!(!status.to_string().contains("实验室"));
+}
+
+#[test]
+fn an_unreadable_optional_network_leaves_the_suffix_index_usable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    fill(&store, 40);
+    let model = learning::train(&store, &AtomicBool::new(false)).unwrap();
+    assert!(model.network.is_none());
+    let mut damaged = serde_json::to_value(model).unwrap();
+    damaged["network"] = serde_json::json!({"words":["错误"],"output":[[1.0]]});
+    std::fs::write(
+        store.root.join("model.json"),
+        serde_json::to_vec(&damaged).unwrap(),
+    )
+    .unwrap();
+    let active = learning::load(&store).unwrap();
+    assert!(active.network.is_none());
+    assert_eq!(active.predict("明天去", "", 3), ["图书馆"]);
+}
+
+#[test]
+fn learned_network_handles_an_unseen_prefix_and_ignores_unconfirmed_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let events = (1..=120)
+        .map(|n| {
+            let mut e = event(n);
+            if let Change::Commit { text, outcome, .. } = &mut e.change {
+                if n % 3 == 0 {
+                    *text = "错误".into();
+                    *outcome = Outcome::CommandAccepted;
+                } else if n % 3 == 1 {
+                    e.before.left = Some("下班回".into());
+                    *text = "实验室".into();
+                }
+            }
+            e
+        })
+        .collect();
+    store.append(events, 0, &config()).unwrap();
+    let cancel = AtomicBool::new(false);
+    learning::train(&store, &cancel).unwrap();
+    let model = learning::load(&store).unwrap();
+    let network = model.network.as_ref().unwrap();
+    assert_eq!(model.sample_count, 80);
+    let words = network.predict("我们明天去", "", 0);
+    assert_eq!(words.first().map(String::as_str), Some("图书馆"));
+    assert!(!words.contains(&"错误".into()));
+    assert!(!network
+        .predict("我们明天去", "图书馆", 0)
+        .contains(&"图书馆".into()));
+}
+
+#[test]
 fn training_follows_a_new_habit_only_after_it_predicts_later_commits() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -694,6 +776,7 @@ fn personal_confidence_precedes_truncation_and_requires_matching_right_context()
         data_hash: String::new(),
         sample_count: 20,
         algorithm: Algorithm::ExactSuffix,
+        network: None,
         tokenizer: "unicode-scalar-v1".into(),
         evaluation: Default::default(),
         entries: [("市", 15), ("大学", 5)]

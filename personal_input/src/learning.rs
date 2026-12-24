@@ -1,5 +1,6 @@
 //! Bounded suffix/phrase baseline, experimental until real temporal evaluation.
 use crate::{
+    network::Network,
     samples::{self, Sample},
     store::{digest, Store},
     Error, Result,
@@ -40,6 +41,12 @@ pub struct Model {
     pub algorithm: Algorithm,
     pub tokenizer: String,
     pub entries: Vec<Phrase>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::network::optional"
+    )]
+    pub network: Option<Network>,
     pub evaluation: Metrics,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -286,6 +293,7 @@ fn fit(
         data_hash: String::new(),
         sample_count: samples.len(),
         algorithm,
+        network: None,
         tokenizer: "unicode-scalar-v1".into(),
         entries: counts
             .into_iter()
@@ -539,6 +547,30 @@ pub fn load(store: &Store) -> Result<Model> {
     validated_model(&path, &store.load_locked()?)
 }
 pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
+    train_checked(store, cancel, || Ok(()))
+}
+pub(crate) fn train_configured(
+    store: &Store,
+    cancel: &AtomicBool,
+    config: &std::path::Path,
+) -> Result<Model> {
+    train_checked(store, cancel, || {
+        if !core_engine::Config::load(config)
+            .map_err(|_| Error::Invalid("配置读取失败"))?
+            .personal
+            .learn
+        {
+            return Err(Error::Invalid("后台学习已暂停，请开启并保存后更新"));
+        }
+        Ok(())
+    })
+}
+fn train_checked(
+    store: &Store,
+    cancel: &AtomicBool,
+    permission: impl Fn() -> Result<()>,
+) -> Result<Model> {
+    permission()?;
     let _training = {
         use fs2::FileExt;
         std::fs::create_dir_all(&store.root)?;
@@ -619,7 +651,19 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
     model.data_hash = hash;
     model.data_epoch = state.data_epoch;
     model.evaluation = metrics;
-    let bytes = serde_json::to_vec(&model)?;
+    // The optional classifier shares the same event identities, retirement
+    // epoch and rollback file. It cannot extend the batch or model budgets.
+    let net_deadline = deadline - Duration::from_millis(150);
+    model.network =
+        Network::candidate(&samples.kept, old.as_ref(), cancel, net_deadline).or_else(|| {
+            old.as_ref()
+                .filter(|m| m.trained_events.is_subset(&model.trained_events))
+                .and_then(|m| m.network.clone())
+        });
+    let mut bytes = serde_json::to_vec(&model)?;
+    if bytes.len() > MAX_MODEL_BYTES && model.network.take().is_some() {
+        bytes = serde_json::to_vec(&model)?;
+    }
     if bytes.len() > MAX_MODEL_BYTES || !model.valid() {
         return Err(Error::Invalid("个人模型未通过结构或资源检查"));
     }
@@ -637,6 +681,7 @@ pub fn train(store: &Store, cancel: &AtomicBool) -> Result<Model> {
     {
         return Err(Error::Invalid("训练期间数据已替换或任务已暂停"));
     }
+    permission()?;
     if let Some(old) = old {
         core_engine::data::atomic_write(
             &store.root.join("previous-model.json"),
@@ -731,6 +776,7 @@ mod index_tests {
             data_hash: String::new(),
             sample_count: 20,
             algorithm: Algorithm::Backoff,
+            network: None,
             tokenizer: "unicode-scalar-v1".into(),
             entries,
             evaluation: Default::default(),

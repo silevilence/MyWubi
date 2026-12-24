@@ -140,7 +140,7 @@ impl Worker {
                     let _ = std::fs::remove_file(request);
                 }
                 let start = Instant::now();
-                let result = learning::train(&store, &signal);
+                let result = learning::train_configured(&store, &signal, &config);
                 if let Ok(mut guard) = state.0.lock() {
                     guard.status.elapsed_ms = start.elapsed().as_millis() as u64;
                     match result {

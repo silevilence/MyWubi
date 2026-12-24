@@ -1,7 +1,6 @@
 //! Offline paired replay. Raw events, features and fitted models stay in memory.
-#[path = "network.rs"]
-mod network;
 use core_engine::Dictionary;
+use personal_input::network;
 use personal_input::{
     api, exchange,
     learning::{self, Algorithm, Model},
@@ -269,9 +268,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let start = Instant::now();
     let network = network::Network::train(&history);
     let network_fit_us = start.elapsed().as_micros();
-    let neural = network
-        .as_ref()
-        .map(|net| score(&holdout.kept, &words, &seen, |s| net.predict(s)));
+    let neural = network.as_ref().map(|net| {
+        score(&holdout.kept, &words, &seen, |s| {
+            net.predict(&s.left, &s.right, 0)
+        })
+    });
     let baseline = score(&holdout.kept, &words, &seen, |s| dictionary(&dict, s));
     let report = json!({
         "protocol": 1,

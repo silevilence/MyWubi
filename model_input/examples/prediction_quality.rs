@@ -15,6 +15,7 @@ use corpus::Corpus;
 use metrics::Groups;
 use model_input::worker::{Phase, Worker};
 use personal_input::learning::{self, Algorithm, IndexedModel};
+use personal_input::network::Network;
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -97,7 +98,7 @@ fn replay(
     budget_ms: u16,
 ) -> Result<Value> {
     let algorithm = match method {
-        "dictionary" => None,
+        "dictionary" | "neural" => None,
         "exact" => Some(Algorithm::ExactSuffix),
         "backoff" => Some(Algorithm::Backoff),
         "interpolated" | "incremental" => Some(Algorithm::Interpolated),
@@ -139,6 +140,7 @@ fn replay(
     });
     let mut validation = Groups::new(&data.train);
     let mut test = Groups::new(&data.train);
+    let mut neural_test = Groups::new(&data.train);
     for sparse in [false, true] {
         let train = if sparse {
             &data.train[data.train.len().saturating_sub(10)..]
@@ -160,7 +162,17 @@ fn replay(
         if !sparse {
             report["fit_us"] = json!(fit_start.elapsed().as_micros());
         }
-        for (samples, groups) in [(&data.validation, &mut validation), (&data.test, &mut test)] {
+        let fit_start = Instant::now();
+        let network = (method == "neural")
+            .then(|| Network::validated(train))
+            .flatten();
+        if let Some(net) = network.as_ref() {
+            report["network"] = json!({"fit_us":fit_start.elapsed().as_micros(), "parameter_bytes":net.parameter_bytes(), "file_bytes":serde_json::to_vec(net)?.len()});
+        }
+        for (samples, groups, is_test) in [
+            (&data.validation, &mut validation, false),
+            (&data.test, &mut test, true),
+        ] {
             for sample in samples {
                 let start = Instant::now();
                 let deadline = start + Duration::from_millis(budget_ms.into());
@@ -189,9 +201,24 @@ fn replay(
                     .as_ref()
                     .map(|m| m.predict(&request.prefix, &sample.right, 0))
                     .unwrap_or_default();
+                if let Some(net) = network.as_ref() {
+                    let began = Instant::now();
+                    words = net.predict(&request.prefix, &sample.right, 0);
+                    if is_test {
+                        neural_test.record(
+                            sample,
+                            &words,
+                            began.elapsed(),
+                            Instant::now() >= deadline,
+                            sparse,
+                        );
+                    }
+                }
                 let mut timeout = false;
                 if !words.is_empty() {
-                    rank_personal(&mut words, &request.candidates);
+                    if network.is_none() {
+                        rank_personal(&mut words, &request.candidates);
+                    }
                     if let Some(worker) = worker {
                         worker.invalidate();
                     }
@@ -221,6 +248,9 @@ fn replay(
     }
     report["validation"] = validation.report();
     report["test"] = test.report();
+    if report.get("network").is_some() {
+        report["network"]["test_without_fallback"] = neural_test.report();
+    }
     report["peak_bytes"] = json!(metrics::peak_bytes());
     Ok(report)
 }

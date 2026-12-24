@@ -6,6 +6,7 @@ pub mod capture;
 pub mod capture_endpoint;
 pub mod exchange;
 pub mod learning;
+pub mod network;
 pub mod predictor;
 pub mod recorder;
 pub mod samples;
