@@ -27,6 +27,17 @@ pub(crate) struct Client {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Client {
+    #[cfg(test)]
+    pub fn without_transport() -> Self {
+        Self {
+            shared: Arc::default(),
+            thread: None,
+        }
+    }
+    #[cfg(test)]
+    pub fn has_preload(&self) -> bool {
+        self.shared.0.lock().unwrap().configuration.is_some()
+    }
     pub fn new() -> std::io::Result<Self> {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let worker = Arc::clone(&shared);

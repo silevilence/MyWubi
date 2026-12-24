@@ -1042,13 +1042,20 @@ impl InputSession {
             }
         }
         let current = self.config();
-        if current.prediction != snapshot.config.prediction
+        let general_changed = current.prediction != snapshot.config.prediction;
+        if general_changed
             || current.personal.predict != snapshot.config.personal.predict
             || current.personal.prediction_mode != snapshot.config.personal.prediction_mode
         {
             self.personal_predictor.invalidate();
             if let Some(client) = self.model.lock().as_ref() {
-                client.release();
+                if general_changed {
+                    client.release();
+                } else {
+                    // A different personal route retires the round, but the
+                    // configured general model can still serve the next one.
+                    client.invalidate();
+                }
             }
         }
         let plan = {
@@ -1943,6 +1950,46 @@ mod tests {
             Ok::<_, SessionEditError>(None)
         }));
         assert_eq!(committed, first);
+    }
+
+    #[test]
+    fn personal_mode_switch_preserves_preloaded_general_model() {
+        use core_engine::config::{ModelLoading, ModelSelection};
+        let (session, _, mut editor, dict) = setup();
+        let mut updated = RuntimeSnapshot {
+            expressions: Arc::default(),
+            temporary: Arc::default(),
+            revision: 1,
+            dict,
+            config: session.config(),
+            config_path: "c".into(),
+            system_table_path: "s".into(),
+            user_table_path: "u".into(),
+        };
+        let prediction = &mut updated.config.prediction;
+        prediction.enabled = true;
+        prediction.loading = ModelLoading::PreloadKeep;
+        prediction.model = Some(ModelSelection {
+            id: "fixture".into(),
+            version: "v1".into(),
+        });
+        *session.model.lock() = Some(crate::model_client::Client::without_transport());
+        session.reload(&updated, |op| editor.apply(op));
+        session.prepare_model();
+        let prepared = || session.model.lock().as_ref().unwrap().has_preload();
+        assert!(prepared());
+        updated.config.personal.predict = true;
+        updated.revision += 1;
+        session.reload(&updated, |op| editor.apply(op));
+        assert!(prepared());
+        updated.config.personal.prediction_mode = core_engine::personal::PredictionMode::Both;
+        updated.revision += 1;
+        session.reload(&updated, |op| editor.apply(op));
+        assert!(prepared());
+        updated.config.prediction.enabled = false;
+        updated.revision += 1;
+        session.reload(&updated, |op| editor.apply(op));
+        assert!(!prepared());
     }
 
     #[test]
