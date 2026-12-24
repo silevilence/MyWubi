@@ -1,0 +1,116 @@
+{
+  "date": "2026-12-24",
+  "version": "0.17.7",
+  "local_evidence": "target/pf-qa",
+  "windows": {
+    "assets_sha256": {
+      "im_engine.dll": "d8417655d1b9b11e434c0ba4f07bec423387d4f000a9d5564b99af45d2561d4a",
+      "settings.exe": "9073da40182229ced5f9a7deb0241ce4b9f52df5bbb2045fdd41f3a85312eb74",
+      "model-worker.exe": "c5b0d5f877c12d002fa3c05802a2aca4aef663c40a84c68e99d09c09f6031290",
+      "config.toml": "2bc9d8729a56d500d1390aad175e961043a600833ac1bdeeb9b44f51ac3f9f15",
+      "main.dict": "e3fa9f31d49eddaabf496af9010146230e0145174ecaafcf6e1175b0e4e55bf4",
+      "model.gguf": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+      "im_engine-refresh.dll": "f2931ec5001392d707b0b0c4058f7d0fc9805f0b329736558797baa61c11ca30"
+    },
+    "services": {
+      "im_engine": true,
+      "model_handoff": true
+    },
+    "rounds": {
+      "first": [
+        {"case":"cold-deadline","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆"],"observed_ms":216,"text":"明天去图书馆","focused":true,"caret":6},
+        {"case":"both-personal","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆"],"observed_ms":109,"text":"明天去图书馆新编码","focused":true,"caret":9},
+        {"case":"ngram","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆"],"observed_ms":110,"text":"明天去图书馆","focused":true,"caret":6},
+        {"case":"neural","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆"],"observed_ms":125,"text":"明天去图书馆","focused":true,"caret":6},
+        {"case":"missing-general","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆"],"observed_ms":136,"text":"明天去","focused":true,"caret":3},
+        {"case":"strict","passed":true,"code":["明天去","明天再去"],"text":"明天去","focused":true,"caret":3},
+        {"case":"dictionary-midtext","passed":true,"prediction":["方","大","美"],"observed_ms":158,"text":"北京","focused":true,"caret":1},
+        {"case":"profile-revision","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆"],"observed_ms":185,"text":"明天去","focused":true,"caret":3},
+        {"case":"general-only","passed":true,"prediction":["市","大学","天气"],"observed_ms":1129,"text":"北京市","focused":true,"caret":3},
+        {"case":"three-lanes","passed":false,"code":["明天去","明天再去"],"prediction":["图书馆"],"observed_ms":1144,"text":"明天去","focused":true,"caret":3,"error":"expected a second suggestion from the real model"},
+        {"case":"new-code","passed":true,"code":["明天去","明天再去"],"text":"明天去新编码","focused":true,"caret":6},
+        {"case":"cursor","passed":true,"code":["明天去","明天再去"],"text":"明天去","focused":true,"caret":2},
+        {"case":"focus","passed":true,"code":["明天去","明天再去"],"text":"明天去","focused":true,"caret":3}
+      ],
+      "warm": [
+        {"case":"three-lanes","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆","出差"],"observed_ms":396,"text":"明天去出差","focused":true,"caret":5}
+      ],
+      "preload": [
+        {"case":"general-only","passed":true,"code":["明天去","明天再去"],"prediction":["出差"],"observed_ms":376,"text":"明天去出差","focused":true,"caret":5}
+      ],
+      "refresh": [
+        {"case":"general-only","passed":true,"code":["明天去","明天再去"],"prediction":["出差"],"observed_ms":322,"text":"明天去出差","focused":true,"caret":5},
+        {"case":"three-lanes","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆","出差"],"observed_ms":314,"text":"明天去出差","focused":true,"caret":5},
+        {"case":"switch-ngram","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆","出差"],"observed_ms":339,"text":"明天去","focused":true,"caret":3},
+        {"case":"switch-neural","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆","出差"],"observed_ms":313,"text":"明天去","focused":true,"caret":3},
+        {"case":"switch-both","passed":true,"code":["明天去","明天再去"],"prediction":["图书馆","出差"],"observed_ms":323,"text":"明天去","focused":true,"caret":3},
+        {"case":"switch-off","passed":true,"code":["明天去","明天再去"],"prediction":["出差"],"observed_ms":311,"text":"明天去","focused":true,"caret":3}
+      ]
+    },
+    "revoked": {
+      "text": "明天去",
+      "focus": true,
+      "start": 3,
+      "end": 3,
+      "labels": []
+    },
+    "stopped": true,
+    "updated_round": "refresh"
+  },
+  "android": {
+    "api": 34,
+    "abi": "x86_64",
+    "ime_sha256": "55ac854bdbf42792948fcac9578ebe241ddcc70ebb9f3ff4913f696e1ca04eec",
+    "editor_sha256": "add32d855b56ba32eff18321f4b699eabaf88d1a447e9f15c572a14d94384e1b",
+    "onnx_sha256": "cfd9ede9b5a168750af260027a4dd012345bb407933156b9d4738c62d3454607",
+    "test_apk_sha256": {
+      "initial": "587227deff0ab40c10ce2291efa8e27a4c1c4e6f73459e036d21c2a1c491f7c1",
+      "trace": "f6be8a7f695a9fd0763e3ab2a978f95a4e743f101c8b32f498edb47e5274c8fb",
+      "rotate": "014e8c95eaaba8757394fc402e05419e91a875dc1364a47213293e55d21d0270",
+      "final": "0a59059b2193b0ef7be5f8a341aa87f08b9956fc893f5e679eeb2df8cdf4ab7f"
+    },
+    "tests": [
+      {"run":"policy","build":"initial","class":"org.mywubi.EditorContractTest","tests":["inputPurposeAndActionAreIndependentOfBaseMode"],"passed":true},
+      {"run":"route","build":"initial","class":"org.mywubi.PredictionRouteTest","tests":["settingsShowsSourcesAndTestsWithoutSaving","previewUsesDraftAndKeepsKeyboardAndSavedConfigurationUntouched","allLanesSubmitBeforePollingAndRetainAnswersUntilDeadline","personalMissUsesPreloadedQwenInPreview"],"passed":true},
+      {"run":"personal","build":"initial","class":"org.mywubi.PersonalHostTest","tests":["personalCandidateCommitsAndCollectionCanBeStoppedIndependently"],"passed":false,"error":"密码框点击后立即读取时选区为 -1"},
+      {"run":"words","build":"initial","class":"org.mywubi.PredictionHostTest","tests":["confirmedWordsPredictAndNewCodesOrExternalEditsDiscardSuggestions"],"passed":true},
+      {"run":"missing","build":"initial","class":"org.mywubi.PredictionHostTest","tests":["missingPersonalAndGeneralModelsFallBackToSelectableDictionary"],"passed":true},
+      {"run":"low","build":"initial","class":"org.mywubi.PredictionHostTest","tests":["lowConfidenceModelFallsBackToDictionary"],"passed":true},
+      {"run":"onnx","build":"initial","class":"org.mywubi.PredictionHostTest","tests":["modelScoredPredictionsUseTheConfirmedHostCommitPath"],"passed":true},
+      {"run":"lifecycle","build":"initial","class":"org.mywubi.PredictionHostTest","tests":["preloadedModelRecoversAfterImeHideAndMemoryTrim"],"passed":true},
+      {"run":"cold","build":"initial","class":"org.mywubi.PredictionHostTest","tests":["coldQwenDeadlineIsReportedInRealHost"],"passed":true,"threads":4},
+      {"run":"qwen","build":"initial","class":"org.mywubi.PredictionHostTest","tests":["qwenPublishesASelectableWordAndReportsTheDevice"],"passed":false,"threads":4,"error":"读取模型设备字段时没有 actual，补充来源跟踪后复现超时"},
+      {"run":"chain","build":"initial","class":"org.mywubi.PredictionHostTest","tests":["generatedDictionaryExternalWordsAppendInTheRealHost"],"passed":false,"threads":4,"fixture":"books","error":"图书后只有词典候选馆，没有作者"},
+      {"run":"dark","build":"initial","class":"org.mywubi.PredictionRouteTest","tests":["settingsShowsSourcesAndTestsWithoutSaving"],"passed":true},
+      {"run":"personal-confirm","build":"trace","class":"org.mywubi.PersonalHostTest","tests":["personalCandidateCommitsAndCollectionCanBeStoppedIndependently"],"passed":false,"error":"旋转重建后编辑框未获得焦点"},
+      {"run":"qwen-trace","build":"trace","class":"org.mywubi.PredictionHostTest","tests":["qwenPublishesASelectableWordAndReportsTheDevice"],"passed":false,"threads":4,"error":"模型超过 1000 毫秒"},
+      {"run":"chain-trace","build":"trace","class":"org.mywubi.PredictionHostTest","tests":["generatedDictionaryExternalWordsAppendInTheRealHost"],"passed":false,"threads":4,"fixture":"books","error":"首个模型请求未在 1000 毫秒内返回"},
+      {"run":"personal-rotate","build":"rotate","class":"org.mywubi.PersonalHostTest","tests":["personalCandidateCommitsAndCollectionCanBeStoppedIndependently"],"passed":false,"error":"旋转后等待 10 秒仍未聚焦，文字保留"},
+      {"run":"qwen-2","build":"rotate","class":"org.mywubi.PredictionHostTest","tests":["qwenPublishesASelectableWordAndReportsTheDevice"],"passed":false,"threads":2,"error":"3 次请求均超时，回退词典"},
+      {"run":"qwen-3","build":"rotate","class":"org.mywubi.PredictionHostTest","tests":["qwenPublishesASelectableWordAndReportsTheDevice"],"passed":true,"threads":3},
+      {"run":"chain-3","build":"rotate","class":"org.mywubi.PredictionHostTest","tests":["generatedDictionaryExternalWordsAppendInTheRealHost"],"passed":false,"threads":3,"fixture":"books","error":"图书后模型未命中，回退词典"},
+      {"run":"chain-weather","build":"final","class":"org.mywubi.PredictionHostTest","tests":["generatedDictionaryExternalWordsAppendInTheRealHost"],"passed":true,"threads":3,"fixture":"weather"},
+      {"run":"personal-focus","build":"final","class":"org.mywubi.PersonalHostTest","tests":["personalCandidateCommitsAndCollectionCanBeStoppedIndependently"],"passed":true}
+    ],
+    "paths": {
+      "personal-focus-fusion-keyboard.txt": ["个人预测 · 命中 · 49 ms ∥ 轻量网络 · 命中 · 49 ms ∥ qwen25-words · 超过 200 毫秒 · 205 ms"],
+      "qwen-3-generation-device.txt": ["个人预测 · 没有可用模型 · 19 ms ∥ qwen25-words · CPU · 命中 · 867 ms"],
+      "qwen-2-generation-device.txt": ["个人预测 · 没有可用模型 · 19 ms ∥ qwen25-words · 超过 1000 毫秒 · 1023 ms → 词典 · 命中","个人预测 · 没有可用模型 · 13 ms ∥ qwen25-words · 超过 1000 毫秒 · 1017 ms → 词典 · 命中","个人预测 · 没有可用模型 · 152 ms ∥ qwen25-words · 超过 1000 毫秒 · 1019 ms → 词典 · 命中"],
+      "chain-3-generation-chain.txt": ["qwen25-words · CPU · 命中 · 798 ms","qwen25-words · 未命中 · 735 ms → 词典 · 命中"],
+      "chain-weather-generation-chain.txt": ["qwen25-words · CPU · 命中 · 920 ms","qwen25-words · CPU · 命中 · 709 ms","qwen25-words · CPU · 命中 · 924 ms"]
+    },
+    "restored": true,
+    "stopped": true
+  },
+  "evidence_sha256": {
+    "windows/results/refresh/fusion.png": "6546816dc6dc1282742044d20e135d6f1b3cdb7ee52f312e31d2f1706ef57377",
+    "windows/results/first/middle.png": "0f023e382c46b4b220f3648e4d39b2dba5ba1b26c15e6b7a100eea7c8912cade",
+    "android/light-prediction-controls.xml": "c77d1d17f50281aec26a55cc71d9ca2d3d05db49e8d0331007091de0cd393a59",
+    "android/dark-prediction-controls.xml": "0ccbe2f773162770d7b63312cec509d25a396d3118ca8e5d9bda5e967820e2aa",
+    "android/light-prediction-ranking.png": "a32e88fee8b92e8714d5f3cbe2a7f0a39c35b44f5b7e899d03f69478e5fc0623",
+    "android/dark-prediction-landscape.png": "fb36362e9893d444d74e4528113777518f4620fce0e68523f5c939b6afb85f70",
+    "android/personal-focus-personal-host-commit.png": "25f42277dc50de4d361f3e6b736bd106a8452a4b230aa7661685e080ecbcc212",
+    "android/chain-weather-generation-chain-host.png": "601534df2cabf5fb29a5a5a3101657728c7b57c4ade89808481e51b0026152cb",
+    "android/host-prediction-middle.png": "8d2d20f63c82bd896d036cd95376584528e9c5ebd8396b57e35bd562c0ca6bf0"
+  }
+}
