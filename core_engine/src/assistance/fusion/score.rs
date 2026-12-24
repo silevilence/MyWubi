@@ -1,6 +1,7 @@
 //! Ranking support is bounded and word-free. Older workers may omit it.
-use super::{neural_admitted, Contribution, Lane};
+use super::{fits_right, neural_admitted, Contribution, Lane};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Counts at the longest matching suffix of the first personal candidate.
 /// These are weighted events, not a count of overlapping suffixes.
@@ -13,6 +14,16 @@ pub struct SuffixSupport {
 }
 
 impl SuffixSupport {
+    fn context(self, left: &str) -> usize {
+        if self.length <= 1 {
+            0
+        } else if left.chars().take(9).count() == usize::from(self.length) {
+            2
+        } else {
+            1
+        }
+    }
+
     fn adjust(self, prior: f32, position: usize) -> f32 {
         if self.length <= 1 {
             return prior * 0.5;
@@ -30,6 +41,69 @@ impl SuffixSupport {
     }
 }
 
+/// Validation wins when exactly one of two different personal first choices
+/// was correct. Keep separate counts for one character, suffix and full match.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reliability {
+    wins: [[u16; 2]; 3],
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Adjustment {
+    pub lane: Lane,
+    pub discount: f32,
+}
+
+impl Reliability {
+    pub fn observe(&mut self, left: &str, support: SuffixSupport, winner: Lane) {
+        let column = match winner {
+            Lane::Ngram => 0,
+            Lane::Neural => 1,
+            _ => return,
+        };
+        let n = &mut self.wins[support.context(left)][column];
+        *n = n.saturating_add(1);
+    }
+
+    pub(super) fn adjust(
+        self,
+        left: &str,
+        right: &str,
+        support: SuffixSupport,
+        merged: &mut BTreeMap<&str, Vec<Contribution>>,
+    ) -> Option<Adjustment> {
+        let [freq, net] = self.wins[support.context(left)];
+        let n = u32::from(freq) + u32::from(net);
+        if n < 4 || freq == net {
+            return None;
+        }
+        let first = |lane| {
+            merged.iter().find_map(|(&text, votes)| {
+                votes
+                    .iter()
+                    .any(|v| v.lane == lane && v.position == 1 && v.score > 0.)
+                    .then_some(text)
+                    .filter(|w| fits_right(w, right))
+            })
+        };
+        if first(Lane::Ngram)? == first(Lane::Neural)? {
+            return None;
+        }
+        // Eight neutral observations shrink small samples towards equal trust.
+        // Never let the preference alone silence either source.
+        let discount = f32::from(freq.abs_diff(net)) / (n as f32 + 8.) / 3.;
+        let lane = if freq > net {
+            Lane::Neural
+        } else {
+            Lane::Ngram
+        };
+        for vote in merged.values_mut().flatten().filter(|v| v.lane == lane) {
+            vote.score *= 1. - discount;
+        }
+        Some(Adjustment { lane, discount })
+    }
+}
+
 /// Optional personal worker metadata. No context or training text crosses
 /// the boundary with these values.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -38,6 +112,7 @@ pub struct Evidence {
     pub suffix: Option<SuffixSupport>,
     pub neural_peak: Option<f32>,
     pub neural_next: Option<f32>,
+    pub reliability: Reliability,
 }
 
 // Smoothed validation hit rates for each source and position. Beyond the

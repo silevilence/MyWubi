@@ -235,6 +235,38 @@ fn barely_admitted_network_cannot_displace_a_personal_first_as_easily_as_a_clear
 }
 
 #[test]
+fn learned_preference_applies_only_to_disagreements_in_the_matching_context() {
+    let mut reliability = Reliability::default();
+    let support = SuffixSupport {
+        length: 3,
+        weight: 10,
+        total: 20,
+        runner_up: 10,
+    };
+    for _ in 0..16 {
+        reliability.observe("明天去", support, Lane::Ngram);
+    }
+    for (length, expected) in [(3, "学校"), (2, "书店")] {
+        let mut freq = proposed(Lane::Ngram, &["学校", "书店"]);
+        freq.evidence.suffix = Some(SuffixSupport { length, ..support });
+        let mut neural = proposed(Lane::Neural, &["书店", "学校"]);
+        neural.evidence.reliability = reliability;
+        let report = finish(
+            &config(),
+            vec![
+                freq,
+                neural,
+                Answer::failed(Lane::General, Unavailable::MissingModel),
+            ],
+            Some(""),
+            None,
+        );
+        assert_eq!(report.visible().next().unwrap().text, expected);
+        assert_eq!(report.explanation().contains("个人验证"), length == 3);
+    }
+}
+
+#[test]
 fn repeated_specific_majority_beats_a_confident_network_but_a_single_character_does_not() {
     for (length, expected) in [(4, "学校"), (1, "书店")] {
         let mut freq = proposed(Lane::Ngram, &["学校", "书店"]);

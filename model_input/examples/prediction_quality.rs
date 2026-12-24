@@ -216,7 +216,7 @@ fn replay(
         let fit_start = Instant::now();
         let network = (method == "neural"
             || plan.as_ref().is_some_and(|c| Lane::Neural.enabled(c)))
-        .then(|| Network::validated(train))
+        .then(|| Network::validated_for(train, algorithm.unwrap_or(Algorithm::Backoff)))
         .flatten()
         .map(Arc::new);
         if let Some(net) = network.as_deref() {

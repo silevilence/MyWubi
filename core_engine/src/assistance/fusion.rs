@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{personal::PredictionMode, session::PredictionSource, Config};
 pub use revision::revoke_personal;
-pub use score::{Evidence, SuffixSupport};
+pub use score::{Adjustment, Evidence, Reliability, SuffixSupport};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -177,6 +177,7 @@ pub struct Report {
     pub wait_us: u64,
     /// A reliable personal result closed the round before general dispatch.
     pub general_skipped: bool,
+    pub adjustment: Option<Adjustment>,
 }
 impl Report {
     /// Visible words in final selection order.
@@ -365,6 +366,18 @@ impl Round {
                 });
             }
         }
+        let adjustment = self
+            .received
+            .get(&Lane::Ngram)
+            .and_then(|(a, _)| a.evidence.suffix)
+            .and_then(|support| {
+                self.received
+                    .get(&Lane::Neural)?
+                    .0
+                    .evidence
+                    .reliability
+                    .adjust(&request.prefix, right?, support, &mut merged)
+            });
         let mut ranking: Vec<_> = merged
             .into_iter()
             .map(|(text, contributions)| {
@@ -472,6 +485,7 @@ impl Round {
             ranking,
             wait_us,
             general_skipped: false,
+            adjustment,
         }
     }
 }

@@ -328,6 +328,51 @@ fn an_unreadable_optional_network_leaves_the_suffix_index_usable() {
 }
 
 #[test]
+fn validation_learns_from_conflicting_first_choices_and_old_models_remain_neutral() {
+    use core_engine::assistance::fusion::{Lane, Reliability, SuffixSupport};
+    // The last four characters are identical, but the suffix index also
+    // sees the warehouse name. Only the final twenty events are validation.
+    let history = samples::build((1..=100).map(|n| {
+        let mut sample = event(n);
+        let north = if n <= 80 { n % 5 != 1 } else { n % 2 == 0 };
+        sample.before.left = Some(
+            if north {
+                "北区仓库领取"
+            } else {
+                "南区仓库领取"
+            }
+            .into(),
+        );
+        if let Change::Commit { text, .. } = &mut sample.change {
+            *text = if north { "手套" } else { "工具" }.into();
+        }
+        sample
+    }))
+    .kept;
+    let network = network::Network::validated(&history).unwrap();
+    let evidence = network.predict_with_evidence("南区仓库领取", "", 0).1;
+    // Ten misses in one repeated context count as one independent vote.
+    let mut expected = Reliability::default();
+    expected.observe(
+        "南区仓库领取",
+        SuffixSupport {
+            length: 6,
+            weight: 32,
+            total: 32,
+            runner_up: 0,
+        },
+        Lane::Ngram,
+    );
+    assert_eq!(evidence.reliability, expected);
+    let mut legacy = serde_json::to_value(network).unwrap();
+    legacy.as_object_mut().unwrap().remove("reliability");
+    let restored: network::Network = serde_json::from_value(legacy).unwrap();
+    let old = restored.predict_with_evidence("南区仓库领取", "", 0).1;
+    assert_eq!(old.reliability, Reliability::default());
+    assert_eq!(old.neural_peak, evidence.neural_peak);
+}
+
+#[test]
 fn learned_network_handles_an_unseen_prefix_and_ignores_unconfirmed_labels() {
     use core_engine::assistance::{fusion::Lane, PredictionResponse};
     let _profile = PROFILE.lock().unwrap();

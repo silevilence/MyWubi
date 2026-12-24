@@ -1,6 +1,6 @@
 //! A bounded local classifier over confirmed personal phrases.
 use crate::{learning, samples::Sample};
-use core_engine::assistance::fusion::Evidence;
+use core_engine::assistance::fusion::{neural_admitted, Evidence, Lane, Reliability};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, Ordering},
@@ -18,6 +18,8 @@ pub struct Network {
     embeddings: Vec<[f32; HIDDEN]>,
     output: Vec<[f32; HIDDEN]>,
     words: Vec<String>,
+    #[serde(default)]
+    reliability: Reliability,
 }
 
 impl std::fmt::Debug for Network {
@@ -52,8 +54,14 @@ fn features(left: &str, right: &str) -> Vec<usize> {
 impl Network {
     /// Train the same time-validated candidate used by local learning.
     pub fn validated(history: &[Sample]) -> Option<Self> {
+        Self::validated_for(history, learning::Algorithm::Backoff)
+    }
+
+    /// Replay with the same suffix model as the personal predictor.
+    pub fn validated_for(history: &[Sample], algorithm: learning::Algorithm) -> Option<Self> {
         Self::candidate(
             history,
+            algorithm,
             None,
             &AtomicBool::new(false),
             Instant::now() + Duration::from_secs(learning::BATCH_SECONDS),
@@ -62,12 +70,16 @@ impl Network {
 
     pub(crate) fn candidate(
         history: &[Sample],
+        algorithm: learning::Algorithm,
         old: Option<&learning::Model>,
         cancel: &AtomicBool,
         deadline: Instant,
     ) -> Option<Self> {
         let (train, validation) = history.split_at(history.len() * 4 / 5);
         let trial = Self::fit(train, cancel, deadline)?;
+        let index =
+            learning::IndexedModel::new(learning::fit(train, algorithm, cancel, deadline).ok()?);
+        let mut conflicts = BTreeMap::new();
         let previous = old.filter(|m| m.network.is_some());
         let mut current = learning::Metrics::default();
         let mut prior = learning::Metrics::default();
@@ -75,21 +87,34 @@ impl Network {
             if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
                 return None;
             }
-            if previous.is_some_and(|model| model.trained_events.contains(&sample.event)) {
-                continue;
-            }
+            // The trial and index have never seen this validation window.
+            // Only fresh events can also compare the trial with the old network.
+            let fresh = !previous.is_some_and(|m| m.trained_events.contains(&sample.event));
             let observe = |net: &Self, metrics: &mut learning::Metrics| {
                 let (words, peak) = net.proposals(&sample.left, &sample.right, 0);
-                metrics.samples += 1;
-                if !core_engine::assistance::fusion::neural_admitted(peak) {
-                    return;
+                metrics.samples += usize::from(fresh);
+                if !neural_admitted(peak) {
+                    return None;
                 }
-                metrics.top1 += usize::from(words.first() == Some(&sample.target));
-                metrics.top3 += usize::from(words.contains(&sample.target));
-                metrics.covered += usize::from(!words.is_empty());
+                let correct = words.first() == Some(&sample.target);
+                if fresh {
+                    metrics.top1 += usize::from(correct);
+                    metrics.top3 += usize::from(words.contains(&sample.target));
+                    metrics.covered += usize::from(!words.is_empty());
+                }
+                Some(correct)
             };
-            observe(&trial, &mut current);
-            if let Some(net) = previous.and_then(|m| m.network.as_ref()) {
+            if let Some(neural_hit) = observe(&trial, &mut current) {
+                let (freq, evidence) = index.predict_with_evidence(&sample.left, &sample.right, 0);
+                let freq_hit = freq.first() == Some(&sample.target);
+                if let Some(support) = evidence.suffix.filter(|_| neural_hit != freq_hit) {
+                    let (_, balance) = conflicts
+                        .entry((sample.left.as_str(), sample.right.as_str()))
+                        .or_insert((support, 0_i32));
+                    *balance += if freq_hit { 1 } else { -1 };
+                }
+            }
+            if let Some(net) = previous.filter(|_| fresh).and_then(|m| m.network.as_ref()) {
                 observe(net, &mut prior);
             }
         }
@@ -99,7 +124,19 @@ impl Network {
         {
             return None;
         }
-        Self::fit(history, cancel, deadline)
+        let mut model = Self::fit(history, cancel, deadline)?;
+        // A recurring disagreement on one expression gets just one vote.
+        for ((left, _), (support, balance)) in conflicts {
+            if balance != 0 {
+                let winner = if balance > 0 {
+                    Lane::Ngram
+                } else {
+                    Lane::Neural
+                };
+                model.reliability.observe(left, support, winner);
+            }
+        }
+        Some(model)
     }
 
     /// Fit a raw classifier for evaluation. Use validated training for deployment.
@@ -152,6 +189,7 @@ impl Network {
             embeddings: (0..FEATURES).map(|_| row()).collect(),
             output: (0..words.len()).map(|_| row()).collect(),
             words,
+            reliability: Reliability::default(),
         };
         for _ in 0..4 {
             for s in &supported {
@@ -239,6 +277,7 @@ impl Network {
         let evidence = Evidence {
             neural_peak: ranked.first().map(|(_, p)| *p),
             neural_next: Some(ranked.get(1).map_or(0., |(_, p)| *p)),
+            reliability: self.reliability,
             ..Default::default()
         };
         (ranked.into_iter().map(|(text, _)| text).collect(), evidence)

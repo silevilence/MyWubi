@@ -49,6 +49,14 @@ impl Report {
         if self.general_skipped {
             output.push_str("个人预测把握较高，已跳过通用模型。\n");
         }
+        if let Some(adjustment) = self.adjustment {
+            let _ = writeln!(
+                output,
+                "两路首选不同。根据个人验证记录，{}得分下调 {:.1}%。",
+                adjustment.lane.label(),
+                adjustment.discount * 100.
+            );
+        }
         if self.lanes.iter().any(|b| b.lane != Lane::Dictionary) {
             let _ = writeln!(
                 output,

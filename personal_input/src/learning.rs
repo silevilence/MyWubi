@@ -291,7 +291,7 @@ impl Model {
             })
     }
 }
-fn fit(
+pub(crate) fn fit(
     samples: &[Sample],
     algorithm: Algorithm,
     cancel: &AtomicBool,
@@ -711,12 +711,18 @@ fn train_checked(
     let net_deadline = deadline - Duration::from_millis(150);
     model.network_evaluated = evaluate_network;
     if evaluate_network {
-        model.network = Network::candidate(&samples.kept, old.as_ref(), cancel, net_deadline)
-            .or_else(|| {
-                old.as_ref()
-                    .filter(|m| m.trained_events.is_subset(&model.trained_events))
-                    .and_then(|m| m.network.clone())
-            });
+        model.network = Network::candidate(
+            &samples.kept,
+            model.algorithm,
+            old.as_ref(),
+            cancel,
+            net_deadline,
+        )
+        .or_else(|| {
+            old.as_ref()
+                .filter(|m| m.trained_events.is_subset(&model.trained_events))
+                .and_then(|m| m.network.clone())
+        });
     }
     let mut bytes = serde_json::to_vec(&model)?;
     if bytes.len() > MAX_MODEL_BYTES && model.network.take().is_some() {
