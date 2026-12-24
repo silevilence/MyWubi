@@ -351,6 +351,8 @@ fn validation_learns_from_conflicting_first_choices_and_old_models_remain_neutra
     .kept;
     let network = network::Network::validated(&history).unwrap();
     let evidence = network.predict_with_evidence("南区仓库领取", "", 0).1;
+    // Even below the display floor, the other eligible class competes with the winner.
+    assert!((evidence.neural_peak.unwrap() + evidence.neural_next.unwrap() - 1.).abs() < 1e-5);
     // Ten misses in one repeated context count as one independent vote.
     let mut expected = Reliability::default();
     expected.observe(
@@ -370,6 +372,36 @@ fn validation_learns_from_conflicting_first_choices_and_old_models_remain_neutra
     let old = restored.predict_with_evidence("南区仓库领取", "", 0).1;
     assert_eq!(old.reliability, Reliability::default());
     assert_eq!(old.neural_peak, evidence.neural_peak);
+}
+
+#[test]
+fn network_ignores_unseen_characters_even_when_the_old_buckets_collide() {
+    let mut history = samples::build((1..=120).map(|n| {
+        let mut sample = event(n);
+        if n % 2 == 0 {
+            sample.before.left = Some("请检查".into());
+            if let Change::Commit { text, .. } = &mut sample.change {
+                *text = "邮件".into();
+            }
+        }
+        sample
+    }))
+    .kept;
+    let net = network::Network::validated(&history).unwrap();
+    assert_eq!(net.predict("麻烦请检查", "", 0).first().unwrap(), "邮件");
+    // 日 and 查 have the same code point modulo 256. None of the four
+    // position/character pairs in the new phrase occurs in this history.
+    assert!(net.predict("他们生日", "", 0).is_empty());
+    // Unsupported events must not shift the validation window.
+    let mut invalid = history.last().unwrap().clone();
+    invalid.left.clear();
+    invalid.target = "。".into();
+    history.extend(std::iter::repeat_n(invalid, 60));
+    let filtered = network::Network::validated(&history).unwrap();
+    assert_eq!(
+        filtered.ranked("请检查", "", 0),
+        net.ranked("请检查", "", 0)
+    );
 }
 
 #[test]

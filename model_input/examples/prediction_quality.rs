@@ -142,15 +142,7 @@ fn replay(
         "interpolated" | "incremental" => Some(Algorithm::Interpolated),
         "recent" => Some(Algorithm::Recent),
         "baseline" | "ngram" | "calibrate" => {
-            let mut train: Vec<_> = data
-                .train
-                .iter()
-                .rev()
-                .filter(|s| core_engine::assistance::prediction::valid_proposal(&s.left, &s.target))
-                .take(learning::MAX_SAMPLES)
-                .cloned()
-                .collect();
-            train.reverse();
+            let train = learning::training_window(&data.train);
             Some(if train.len() >= learning::MIN_SAMPLES {
                 let comparison = learning::compare(
                     &train,

@@ -48,6 +48,7 @@ pub struct Reliability {
     wins: [[u16; 2]; 3],
 }
 
+/// Fraction in [0, 1] removed from this lane's support on a disagreement.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Adjustment {
     pub lane: Lane,
@@ -55,6 +56,8 @@ pub struct Adjustment {
 }
 
 impl Reliability {
+    /// Record one independent validation win per distinct context where
+    /// exactly one personal first choice matched the confirmed next word.
     pub fn observe(&mut self, left: &str, support: SuffixSupport, winner: Lane) {
         let column = match winner {
             Lane::Ngram => 0,

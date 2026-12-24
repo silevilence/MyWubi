@@ -246,6 +246,8 @@ impl IndexedModel {
     pub fn predict(&self, left: &str, right: &str, minimum: u8) -> Vec<String> {
         self.predict_with_evidence(left, right, minimum).0
     }
+    /// Return at most 16 words above the percentage floor, plus weighted
+    /// counts for the first word at its longest matching suffix only.
     pub fn predict_with_evidence(
         &self,
         left: &str,
@@ -401,17 +403,10 @@ fn replay(
     samples: &[Sample],
     algorithm: Algorithm,
 ) -> Result<Option<Model>> {
-    let mut supported: Vec<_> = samples
-        .iter()
-        .rev()
-        .filter(|s| core_engine::assistance::prediction::valid_proposal(&s.left, &s.target))
-        .take(MAX_SAMPLES)
-        .cloned()
-        .collect();
+    let supported = training_window(samples);
     if supported.len() < MIN_SAMPLES {
         return Ok(None);
     }
-    supported.reverse();
     let model = fit_or_update(
         previous,
         &supported,
@@ -423,6 +418,20 @@ fn replay(
         return Err(Error::Invalid("评测模型超过发布预算"));
     }
     Ok(Some(model))
+}
+
+/// Keep the most recent eligible events in chronological order, before
+/// splitting train and validation data for either personal model.
+pub fn training_window(samples: &[Sample]) -> Vec<Sample> {
+    let mut supported: Vec<_> = samples
+        .iter()
+        .rev()
+        .filter(|s| core_engine::assistance::prediction::valid_proposal(&s.left, &s.target))
+        .take(MAX_SAMPLES)
+        .cloned()
+        .collect();
+    supported.reverse();
+    supported
 }
 pub fn evaluate(model: &Model, samples: &[Sample]) -> Metrics {
     evaluate_checked(
@@ -718,11 +727,7 @@ fn train_checked(
             cancel,
             net_deadline,
         )
-        .or_else(|| {
-            old.as_ref()
-                .filter(|m| m.trained_events.is_subset(&model.trained_events))
-                .and_then(|m| m.network.clone())
-        });
+        .or_else(|| Network::reuse(old.as_ref()?, &model));
     }
     let mut bytes = serde_json::to_vec(&model)?;
     if bytes.len() > MAX_MODEL_BYTES && model.network.take().is_some() {
