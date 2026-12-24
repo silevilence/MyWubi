@@ -13,6 +13,33 @@ pub struct Corpus {
 }
 
 impl Corpus {
+    /// Chronological, authored two-column fixtures only. Keep the same future
+    /// fifth when reducing the available history to its last ten entries.
+    pub fn paired(tsv: &str, sparse: bool) -> Result<Self> {
+        let mut events = Vec::new();
+        for line in tsv.lines() {
+            let (left, target) = line.split_once('\t').ok_or("expected prefix and target")?;
+            if left.trim().is_empty() || target.trim().is_empty() || target.contains('\t') {
+                return Err("invalid paired sample".into());
+            }
+            Self::commit(&mut events, left, target);
+        }
+        let count = events.len();
+        let mut train = samples::build(events).kept;
+        if count < 5 || train.len() != count {
+            return Err("missing or excluded paired samples".into());
+        }
+        let test = train.split_off(count * 4 / 5);
+        if sparse {
+            train.drain(..train.len().saturating_sub(10));
+        }
+        Ok(Self {
+            train,
+            validation: vec![],
+            test,
+        })
+    }
+
     /// A second domain held out from calibration. Reuse the checked-in
     /// UD GSDSimp samples and their original one-reference or stop labels.
     pub fn transfer() -> Result<Self> {

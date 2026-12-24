@@ -80,6 +80,12 @@ pub struct Replay<'a> {
     ngram: Option<Inbox>,
     neural: Option<Inbox>,
 }
+
+pub struct Trial {
+    pub words: Vec<String>,
+    pub timeout: bool,
+    pub submitted: bool,
+}
 impl<'a> Replay<'a> {
     pub fn new(
         config: &'a Config,
@@ -107,7 +113,8 @@ impl<'a> Replay<'a> {
         }
     }
 
-    pub fn run(&self, request: &ScoreRequest, right: &str) -> Result<(Vec<String>, bool)> {
+    pub fn run(&self, request: &ScoreRequest, right: &str) -> Result<Trial> {
+        let mut submitted = false;
         let mut round = Round::new(self.config);
         let (done, replies) = mpsc::channel();
         let mut answers = Vec::new();
@@ -119,6 +126,7 @@ impl<'a> Replay<'a> {
                     self.worker
                         .ok_or("general model missing")?
                         .submit(request.clone())?;
+                    submitted = true;
                     continue;
                 }
                 Lane::Dictionary => unreachable!(),
@@ -165,6 +173,10 @@ impl<'a> Replay<'a> {
             }
         }
         let words = report.visible().map(|w| w.text.clone()).collect();
-        Ok((words, timeout))
+        Ok(Trial {
+            words,
+            timeout,
+            submitted,
+        })
     }
 }

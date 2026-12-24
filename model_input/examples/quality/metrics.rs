@@ -2,6 +2,34 @@ use personal_input::samples::Sample;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 
+/// Process CPU time includes every inference thread, excluding other processes.
+#[cfg(windows)]
+pub fn cpu_us() -> Option<u64> {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentProcess, GetProcessTimes},
+    };
+    let (mut start, mut end, mut kernel, mut user) = Default::default();
+    // SAFETY: the current process handle is valid and all output pointers are local.
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut start,
+            &mut end,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .ok()?;
+    let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    Some((ticks(kernel) + ticks(user)) / 10)
+}
+
+#[cfg(not(windows))]
+pub fn cpu_us() -> Option<u64> {
+    None
+}
+
 #[derive(Default)]
 pub struct Counts {
     samples: usize,

@@ -1,4 +1,4 @@
-//! Local paired replay for post-commit predictions. Emits aggregates only.
+//! Local replay. Paired fixtures also emit the rank of each target, never its text.
 #[path = "quality/calibration.rs"]
 mod calibration;
 #[path = "quality/corpus.rs"]
@@ -96,15 +96,25 @@ fn general_words(
     Err(Unavailable::Timeout)
 }
 
+enum Workload {
+    Standard(usize),
+    Paired,
+}
+
 fn replay(
     data: &Corpus,
     lexicon: &Lexicon,
     worker: Option<&Worker>,
     method: &str,
     budget_ms: u16,
-    test_passes: usize,
+    workload: Workload,
 ) -> Result<Value> {
     use core_engine::assistance::fusion::Lane;
+    let paired = matches!(workload, Workload::Paired);
+    let test_passes = match workload {
+        Workload::Standard(passes) => passes,
+        Workload::Paired => 1,
+    };
     if !(1..=1000).contains(&test_passes)
         || (test_passes != 1
             && !matches!(
@@ -117,6 +127,9 @@ fn replay(
         );
     }
     let plan = parallel::plan(method, budget_ms, worker.is_some());
+    if paired && plan.is_none() {
+        return Err("paired evaluation requires a fusion or ablation method".into());
+    }
     let selection = match plan.as_ref() {
         Some(c) if Lane::Ngram.enabled(c) => "ngram",
         Some(_) => "dictionary",
@@ -178,7 +191,7 @@ fn replay(
     }
     let mut test = Groups::new(&data.train);
     let mut neural_test = Groups::new(&data.train);
-    for sparse in [false, true] {
+    for sparse in [false, true].into_iter().take(if paired { 1 } else { 2 }) {
         let train = if sparse {
             &data.train[data.train.len().saturating_sub(10)..]
         } else {
@@ -212,6 +225,10 @@ fn replay(
         let runner = plan
             .as_ref()
             .map(|c| parallel::Replay::new(c, worker, lexicon, fitted.clone(), network.clone()));
+        let mut ranks = String::with_capacity(if paired { data.test.len() } else { 0 });
+        let mut submissions = 0;
+        let cpu_start = paired.then(metrics::cpu_us).flatten();
+        let began = Instant::now();
         for (samples, groups, is_test) in [
             (&data.validation, &mut validation, false),
             (&data.test, &mut test, true),
@@ -241,8 +258,18 @@ fn replay(
                     })
                     .collect();
                 if let Some(queues) = &runner {
-                    let (words, timeout) = queues.run(&request, &sample.right)?;
-                    groups.record(sample, &words, start.elapsed(), timeout, sparse);
+                    let trial = queues.run(&request, &sample.right)?;
+                    groups.record(sample, &trial.words, start.elapsed(), trial.timeout, sparse);
+                    if paired {
+                        submissions += usize::from(trial.submitted);
+                        ranks.push(match trial.words.iter().position(|s| *s == sample.target) {
+                            Some(0) => '1',
+                            Some(1) => '2',
+                            Some(2) => '3',
+                            _ if trial.words.is_empty() => '-',
+                            _ => '0',
+                        });
+                    }
                     continue;
                 }
                 if let Some(worker) = worker {
@@ -296,6 +323,14 @@ fn replay(
                 groups.record(sample, &words, start.elapsed(), timeout, sparse);
             }
         }
+        if paired {
+            let elapsed_us = began.elapsed().as_micros();
+            let cpu_us = cpu_start.and_then(|base| metrics::cpu_us()?.checked_sub(base));
+            report["paired"] = json!({
+                "ranks":ranks, "general_submissions":submissions,
+                "elapsed_us":elapsed_us, "cpu_us":cpu_us,
+            });
+        }
     }
     report["validation"] = validation.report();
     report["test"] = test.report();
@@ -310,20 +345,27 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [method, table, model, package, budget, optional @ ..] = args.as_slice() else {
         return Err(
-            "prediction_quality METHOD TABLE MODEL_DIR|- PACKAGE|-|--transfer|--holdout WAIT_MS [TEST_PASSES]"
+            "prediction_quality METHOD TABLE MODEL_DIR|- PACKAGE|-|--transfer|--holdout|--paired|--sparse WAIT_MS [TEST_PASSES|FIXTURE.tsv]"
                 .into(),
         );
     };
     let budget = budget.parse()?;
-    let test_passes = match optional {
-        [] => 1,
-        [passes] if package == "-" => passes.parse()?,
+    let paired = matches!(package.as_str(), "--paired" | "--sparse");
+    let workload = match optional {
+        [_] if paired => Workload::Paired,
+        _ if paired => return Err("paired replay requires one TSV fixture".into()),
+        [] if !paired => Workload::Standard(1),
+        [passes] if package == "-" => Workload::Standard(passes.parse()?),
         _ => return Err("repeat only the original synthetic fixture".into()),
     };
     if !(1..=1000).contains(&budget) {
         return Err("expected 1..1000 ms".into());
     }
     let data = match package.as_str() {
+        "--paired" | "--sparse" => Corpus::paired(
+            &std::fs::read_to_string(&optional[0])?,
+            package == "--sparse",
+        )?,
         "-" => Corpus::authored()?,
         "--transfer" | "--holdout" if method == "calibrate" => {
             return Err("holdout cannot be used for calibration".into())
@@ -341,10 +383,13 @@ fn main() -> Result<()> {
     .then(|| preload(Path::new(model), budget))
     .transpose()?;
     let preload_ms = start.elapsed().as_millis();
-    let mut report = replay(&data, lexicon, worker.as_ref(), method, budget, test_passes)?;
+    let mut report = replay(&data, lexicon, worker.as_ref(), method, budget, workload)?;
     report["preload_ms"] = json!(preload_ms);
     report["authored"] = json!(matches!(package.as_str(), "-" | "--holdout"));
-    report["holdout"] = json!(package == "--holdout");
+    report["holdout"] = json!(package == "--holdout" || paired);
+    if paired {
+        report["paired"]["sparse"] = json!(package == "--sparse");
+    }
     if package == "--transfer" {
         report["external_holdout"] = json!("generation-holdout.json");
     }
@@ -354,6 +399,31 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_replay_measures_only_the_future_window_and_never_lists_words() {
+        let fixture = "见面去\t学校\n".repeat(20) + &"见面去\t学校\n".repeat(5);
+        let data = Corpus::paired(&fixture, false).unwrap();
+        let report = replay(
+            &data,
+            &Lexicon::new(&[]),
+            None,
+            "no-general",
+            200,
+            Workload::Paired,
+        )
+        .unwrap();
+        assert_eq!(report["split"], json!([20, 0, 5]));
+        assert_eq!(report["test"]["all"]["samples"], 5);
+        assert_eq!(report["test"]["sparse"]["samples"], 0);
+        assert_eq!(report["paired"]["general_submissions"], 0);
+        assert_eq!(report["paired"]["ranks"], "11111");
+        assert!(report["paired"]["elapsed_us"].is_number());
+        assert!(!report.to_string().contains("学校"));
+        let sparse = Corpus::paired(&fixture, true).unwrap();
+        assert_eq!(sparse.train.len(), 10);
+        assert_eq!(sparse.test.len(), data.test.len());
+    }
 
     #[test]
     fn no_display_does_not_count_as_a_wrong_suggestion_or_zero_latency() {
@@ -425,24 +495,56 @@ mod tests {
     fn repeated_resource_workload_reuses_the_same_fitted_history() {
         let data = Corpus::authored().unwrap();
         let lexicon = Lexicon::new(&[]);
-        let one = replay(&data, &lexicon, None, "no-general", 200, 1).unwrap();
-        let many = replay(&data, &lexicon, None, "no-general", 200, 3).unwrap();
+        let one = replay(
+            &data,
+            &lexicon,
+            None,
+            "no-general",
+            200,
+            Workload::Standard(1),
+        )
+        .unwrap();
+        let many = replay(
+            &data,
+            &lexicon,
+            None,
+            "no-general",
+            200,
+            Workload::Standard(3),
+        )
+        .unwrap();
         assert_eq!(many["split"], one["split"]);
         assert_eq!(many["test"]["all"]["samples"], 300);
         assert_eq!(many["test"]["sparse"]["samples"], 100);
         assert_eq!(many["validation"]["all"]["samples"], 100);
         assert_eq!(many["test"]["all"]["top1"], one["test"]["all"]["top1"]);
-        assert!(replay(&data, &lexicon, None, "fusion", 200, 2).is_err());
+        assert!(replay(&data, &lexicon, None, "fusion", 200, Workload::Standard(2)).is_err());
     }
 
     #[test]
     fn external_transfer_never_calibrates_or_counts_stops_as_missing_words() {
         let data = Corpus::transfer().unwrap();
         assert!(data.validation.is_empty());
-        let report = replay(&data, &Lexicon::new(&[]), None, "only-ngram", 200, 1).unwrap();
+        let report = replay(
+            &data,
+            &Lexicon::new(&[]),
+            None,
+            "only-ngram",
+            200,
+            Workload::Standard(1),
+        )
+        .unwrap();
         assert_eq!(report["test"]["all"]["samples"], 24);
         assert_eq!(report["test"]["stops"]["samples"], 9);
-        let personal = replay(&data, &Lexicon::new(&[]), None, "no-general", 200, 1).unwrap();
+        let personal = replay(
+            &data,
+            &Lexicon::new(&[]),
+            None,
+            "no-general",
+            200,
+            Workload::Standard(1),
+        )
+        .unwrap();
         assert_eq!(personal["test"]["stops"]["false_positive"], 0.0);
     }
 
@@ -459,7 +561,7 @@ mod tests {
             "only-ngram",
             "general",
         ] {
-            let report = replay(&data, &lexicon, None, method, 200, 1).unwrap();
+            let report = replay(&data, &lexicon, None, method, 200, Workload::Standard(1)).unwrap();
             assert_eq!(report["test"]["all"]["samples"], 100);
             assert_eq!(report["test"]["sparse"]["samples"], 100);
             assert_eq!(report["test"]["all"]["timeout"], 0.0);
@@ -472,11 +574,27 @@ mod tests {
     #[test]
     fn same_future_inputs_are_measured_with_full_and_sparse_history() {
         let data = Corpus::authored().unwrap();
-        let report = replay(&data, &Lexicon::new(&[]), None, "baseline", 200, 1).unwrap();
+        let report = replay(
+            &data,
+            &Lexicon::new(&[]),
+            None,
+            "baseline",
+            200,
+            Workload::Standard(1),
+        )
+        .unwrap();
         assert_eq!(report["split"], json!([300, 100, 100]));
         // A tie on this training slice must not silently upgrade the historical reference.
         assert_eq!(report["algorithm"], "ExactSuffix");
-        let current = replay(&data, &Lexicon::new(&[]), None, "only-ngram", 200, 1).unwrap();
+        let current = replay(
+            &data,
+            &Lexicon::new(&[]),
+            None,
+            "only-ngram",
+            200,
+            Workload::Standard(1),
+        )
+        .unwrap();
         assert_eq!(current["algorithm"], "Backoff");
         assert_eq!(
             current["test"]["repeated"]["top1"],
