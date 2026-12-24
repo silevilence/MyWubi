@@ -2,7 +2,7 @@
 
 ## 对照口径
 
-旧版为 `0503604`，该提交只给 `ed4d86e` 的评测工具增加逐条对照能力。第一版优化为 `22929d8`，其回放逻辑与 `7f8686b` 相同。正式复验的排序实现在 `472d970` 固定。三版均用 Windows x64 Release、同一份五笔 86 码表和已预热的本地 Qwen 2.5 词预测包（CPU 两线程）。最长等待 200 毫秒，最低置信度为 0，最多展示三项。每个方案每轮新建一个进程，串行运行，偶数轮反转先后顺序。
+旧版为 `0503604`，该提交只给 `ed4d86e` 的评测工具增加逐条对照能力。第一版优化为 `22929d8`，其回放逻辑与 `7f8686b` 相同。第二版为 `472d970`，最终排序为 `377fe2b`。均用 Windows x64 Release、同一份五笔 86 码表和已预热的本地 Qwen 2.5 词预测包（CPU 两线程）。最长等待 200 毫秒，最低置信度为 0，最多展示三项。每个方案每轮新建一个进程，串行运行，偶数轮反转先后顺序。
 
 - 日常组和跨语境组共用 1,280 条合成历史，按时间在历史内部切分 1,024 条训练、256 条验证，选定模型后再用全部历史训练。后续测试不再更新模型。另取最近 10 条历史回放日常组，检查个人模型未就绪的情况。
 - [日常组](../../model_input/evaluation/adaptive-patterns.tsv)含餐厨、出行、协作和休闲，每类 20 个原始前文。按固定顺序模拟 16 轮习惯，包含稳定用法、偶尔换词、两种选择接近和近期改口。测试有 120 次延续上次用词、40 次改口、80 个增加前文的表达、40 个换说法的表达和 40 个新话题。共 320 次。每个原始前文会派生多次请求，不能当作 320 位独立用户。
@@ -73,7 +73,9 @@
 
 ## 如何复现
 
-使用 Rust 1.99.1，在各自的代码版本下构建一次，并分别保留 `target/release/examples/prediction_quality.exe`。所有版本共用本机缓存。复验命令从含评测脚本和两批样本的版本运行，只需指定两个评测程序和已安装的模型包。第一次若缺少固定修订的语料缓存，可给准备脚本加 `--fetch`，以后直接复用。
+第三批在 `f03cd19` 固定验收方法，`377fe2b` 固定排序，`4eb6d87` 加入[四个新场景的题库](../../model_input/evaluation/adaptive-replication.tsv)和文件摘要。前三组数据重新生成后逐字节一致。没有读取个人输入记录。
+
+使用 Rust 1.99.1，在各自的代码版本下构建一次，并分别保留 `target/release/examples/prediction_quality.exe`。所有版本共用本机缓存。复验命令从含评测脚本和三批样本的版本运行，只需指定两个评测程序和已安装的模型包。第一次若缺少固定修订的语料缓存，可给准备脚本加 `--fetch`，以后直接复用。
 
 ```powershell
 cargo build --offline --locked --release -p model_input --example prediction_quality --features llama-cpp-2
@@ -87,27 +89,34 @@ python -B -m unittest discover -s model_input/tools -p 'test_adaptive_replay.py'
 $shared = @{
     ModelDirectory = 'target/hexagon-validation/models/qwen25-words--q4km-v1'
     BeforeReplay = 'target/pf-adaptive/before.exe'
-    Replay = 'target/pf-adaptive/final.exe'
+    Replay = 'target/pf-adaptive/complete.exe'
     Methods = @('fusion', 'only-ngram', 'no-general')
     WaitMs = 200
 }
 $root = 'target/compare'
 $cases = @(
-    @{name='fresh'; fixture='fresh'; rounds=4; few=$false},
-    @{name='fresh-sparse'; fixture='fresh'; rounds=2; few=$true},
-    @{name='external'; fixture='transfer'; rounds=2; few=$false},
-    @{name='recheck'; fixture='daily'; rounds=2; few=$false}
+    @{name='profile-1'; fixture='replica-1'; few=$false},
+    @{name='profile-2'; fixture='replica-2'; few=$false},
+    @{name='profile-3'; fixture='replica-3'; few=$false},
+    @{name='profile-4'; fixture='replica-4'; few=$false},
+    @{name='profile-sparse'; fixture='replica-1'; few=$true},
+    @{name='profile-external'; fixture='transfer'; few=$false},
+    @{name='regression-first'; fixture='daily'; few=$false},
+    @{name='regression-second'; fixture='fresh'; few=$false}
 )
 foreach ($case in $cases) {
     $fixture = "target/adaptive-replay/$($case.fixture).tsv"
     $output = "$root/$($case.name)"
-    ./scripts/measure_prediction_fusion.ps1 @shared -PairedFixture $fixture -Sparse:$case.few -Rounds $case.rounds -OutputDirectory $output
+    ./scripts/measure_prediction_fusion.ps1 @shared -PairedFixture $fixture -Sparse:$case.few -Rounds 2 -OutputDirectory $output
 }
-python -B model_input/tools/report_adaptive_replay.py --require-network "$root/fresh" "$root/fresh-sparse" "$root/external" "$root/recheck" --output "$root/results.json"
+$directories = $cases | ForEach-Object { "$root/$($_.name)" }
+$histories = $directories[0..3]
+python -B model_input/tools/report_adaptive_replay.py --require-network @directories --output "$root/results.json"
+python -B model_input/tools/report_adaptive_replay.py --require-network --combine-histories @histories
 ```
 
 - 运行前用新目录。每次回放的文件包括软件和数据的摘要 `meta.json`、逐轮记录 `measurements.jsonl`、每个进程的分组数据和错误流。对照程序会检查两个版本收到的题数、顺序、工作模式和逐条命中数。汇总时使用 `--require-network`，在完整历史下启用网络但未训练成功时停止汇总。若少量历史或已关闭轻量网络的组加载了网络，检查也会失败。
-- 第一次对照把 `Replay` 换成 `22929d8` 的程序。使用 `daily.tsv` 跑四轮，再用 `-Sparse` 跑两轮，最后用 `transfer.tsv` 跑两轮。保留每一轮，分别汇总。合并两批时按顺序向报告脚本传入七个测量目录。
+- 第一次对照把 `Replay` 换成 `22929d8` 的程序。使用 `daily.tsv` 跑四轮，再用 `-Sparse` 跑两轮，最后用 `transfer.tsv` 跑两轮。第二次换成 `472d970` 的程序，依次跑 `fresh.tsv` 四轮、同一份的 `-Sparse` 两轮、`transfer.tsv` 和 `daily.tsv` 各两轮。保留每一轮，分别汇总。合并三批记录时按顺序向报告脚本传入十五个测量目录。只有四份新历史可合并计算首选命中总数。
 - `ranks` 中每个字符对应一条测试输入。1、2、3 表示第几位命中，0 表示已展示且未命中，短横线表示没有展示。`first_changes` 和 `three_changes` 分别列出同轮新增命中和丢失命中。文件中没有个人输入或模型内容。
 - 统计场景时，对 64 个行号按顺序各生成五个标签（原句两次、增加引导语、换说法、新话题），用准备脚本的 `shuffled(labels, 'confirmation')` 做相同重排，逐位与 `ranks` 对齐。行号从零起，对 4 取余依次得到 95%、75%、50%、近期改口。
 
@@ -115,10 +124,15 @@ python -B model_input/tools/report_adaptive_replay.py --require-network "$root/f
 | --- | --- |
 | 原版回放 `0503604` | `282fd3ca617f5edeb8fd8ffad46a64748d0004c9c977b028e33c15876ff90ed5` |
 | 第一版优化回放 `22929d8` | `6f9ca3dad68079c497ca403026d49fccb87572aa9f63330c9303ac7e0b71c067` |
-| 正式复验回放 `472d970` | `c6069531214f6899f056d2c3908f681f7318c34eba356a90517ce8b239b02353` |
+| 第二版优化回放 `472d970` | `c6069531214f6899f056d2c3908f681f7318c34eba356a90517ce8b239b02353` |
+| 最终优化回放 `377fe2b` | `21a697280a84d4c996e8769bef40f6de206acff4bc5997572de6005d4a4d64df` |
 | 五笔 86 主码表 | `fd6da44922a630b75b8dc4a778cb9ddb01296aafa2a339cb202a45bbd9ac46d3` |
 | Qwen 2.5 q4km-v1 GGUF | `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db` |
 | UD 固定修订原始测试文件 | `3af8046a6f32477b4d5cf3dd06bbf38682a380fe77aade3f68de97e51ab94900` |
 | 第一批日常 `daily.tsv` | `8616d385dcd820a30aaf18bafca5d2763033df9f41d2824043317d3766a7d77c` |
 | 第二批日常 `fresh.tsv` | `89d35a6554194fa0b502cb36e4bc38f25dc3306f942e4b07fb28b4a996682b8c` |
 | 公开语料 `transfer.tsv` | `f870a8b66b7bb4b53e92fb4c9d0fc6b8a65bd1babb97e0872698e9f506902bcb` |
+| 第三批 `replica-1.tsv` | `73b504c905542c8d828377d4599dafacb036d1211c4364e1e8b72f3e1865832a` |
+| 第三批 `replica-2.tsv` | `508593ac39d66a66d6ae2745c54a419afc4aefc7ed2da3b7da48bbb805dac4a5` |
+| 第三批 `replica-3.tsv` | `3b3d17de915d2c89b17a2571ec4e53b2109c811d2e0ac678a4a1e46dd2f7df82` |
+| 第三批 `replica-4.tsv` | `5aaf8939210ed25c929901400e85b1cb9e792fe7a6f18ba9811ca6a523b220b4` |

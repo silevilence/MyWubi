@@ -413,6 +413,10 @@ mod tests {
             ("daily", [120, 40, 160]),
             ("transfer", [0, 0, 320]),
             ("fresh", [81, 47, 192]),
+            ("replica-1", [94, 34, 192]),
+            ("replica-2", [90, 38, 192]),
+            ("replica-3", [102, 26, 192]),
+            ("replica-4", [90, 38, 192]),
         ] {
             let rows = std::fs::read_to_string(root.join(format!("{name}.tsv")))?;
             let data = Corpus::paired(&rows, false)?;
@@ -436,8 +440,15 @@ mod tests {
             if name == "daily" {
                 shared = Some(serde_json::to_vec(&data.train)?);
             }
-            if name == "fresh" {
+            let replica = name.starts_with("replica-");
+            if name == "fresh" || replica {
                 assert_eq!(learning::training_window(&data.test).len(), 320);
+                for item in data.train.iter().chain(&data.test) {
+                    assert!(core_engine::assistance::prediction::valid_proposal(
+                        &item.left,
+                        &item.target
+                    ));
+                }
             }
             let mut groups = Groups::new(&data.train);
             for sample in &data.test {
@@ -450,7 +461,10 @@ mod tests {
             {
                 assert_eq!(report[key]["samples"], n);
             }
-            previous.extend(data.train.into_iter().chain(data.test).map(|s| s.left));
+            // Replicas share templates with one another but never with older fixtures.
+            if !replica {
+                previous.extend(data.train.into_iter().chain(data.test).map(|s| s.left));
+            }
         }
         Ok(())
     }
