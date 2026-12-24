@@ -112,7 +112,8 @@ impl Panel {
             let _ = reply.send(result);
             ctx.request_repaint();
             workers.personal.close_async();
-            // Any preparation job and owned component are reaped on this thread.
+            // Drop the owned process here. An unfinished preparation receives
+            // cancellation and winds down on its own thread.
         }));
     }
     pub fn show(&mut self, ui: &mut egui::Ui, path: &Path, config: &Config) {
