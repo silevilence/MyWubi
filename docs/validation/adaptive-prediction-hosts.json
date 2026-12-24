@@ -1,0 +1,744 @@
+{
+  "version": "0.17.7",
+  "ranking": "377fe2b",
+  "local_evidence": "target/pf-adaptive",
+  "windows": {
+    "assets_sha256": {
+      "im_engine.dll": "625c37265b28b50d7ba5780543e55227e0706d9607e7617ed3f7f3546fe9be70",
+      "settings.exe": "d6ccdc9114a589efa43545d8344e84629731b919a20c5b74a4ab31d1d5407fb4",
+      "personal_check.exe": "67c17e9db7c7d8f246ad106ac3920b50010994eca39cd9e64b57b293702f098c",
+      "model-worker.exe": "c5b0d5f877c12d002fa3c05802a2aca4aef663c40a84c68e99d09c09f6031290",
+      "onnxruntime.dll": "e45f61e50d8650885452be538a00bb14a715e46a1bc3691000ce947e89ed0306",
+      "config.toml": "2bc9d8729a56d500d1390aad175e961043a600833ac1bdeeb9b44f51ac3f9f15",
+      "main.dict": "e3fa9f31d49eddaabf496af9010146230e0145174ecaafcf6e1175b0e4e55bf4",
+      "model.gguf": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+      "MyWubi-components-cpu-0.17.7-windows-x86_64.zip": "01c8ffe6d2f18ea2ecadfa7af136563e5963e6c80d1d9c8b1c3cc51d0024a77f"
+    },
+    "services": {
+      "im_engine": true,
+      "model_handoff": true
+    },
+    "rounds": {
+      "first": [
+        {
+          "case": "cold-deadline",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 142,
+          "text": "明天去图书馆",
+          "focused": true,
+          "selection": [
+            6,
+            6
+          ]
+        },
+        {
+          "case": "weak-deadline",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 270,
+          "text": "明天再去图书馆",
+          "focused": true,
+          "selection": [
+            7,
+            7
+          ]
+        },
+        {
+          "case": "both-personal",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 185,
+          "text": "明天去图书馆新编码",
+          "focused": true,
+          "selection": [
+            9,
+            9
+          ]
+        },
+        {
+          "case": "ngram",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 121,
+          "text": "明天去图书馆",
+          "focused": true,
+          "selection": [
+            6,
+            6
+          ]
+        },
+        {
+          "case": "neural",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 124,
+          "text": "明天去图书馆",
+          "focused": true,
+          "selection": [
+            6,
+            6
+          ]
+        },
+        {
+          "case": "missing-general",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 122,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        },
+        {
+          "case": "strict",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [],
+          "observed_ms": null,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        },
+        {
+          "case": "dictionary-midtext",
+          "passed": true,
+          "code": [],
+          "prediction": [
+            "方",
+            "大",
+            "美"
+          ],
+          "observed_ms": 166,
+          "text": "北京",
+          "focused": true,
+          "selection": [
+            1,
+            1
+          ]
+        },
+        {
+          "case": "profile-revision",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 175,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        },
+        {
+          "case": "general-only",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "出差"
+          ],
+          "observed_ms": 372,
+          "text": "明天去出差",
+          "focused": true,
+          "selection": [
+            5,
+            5
+          ]
+        },
+        {
+          "case": "three-lanes",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 158,
+          "text": "明天去图书馆",
+          "focused": true,
+          "selection": [
+            6,
+            6
+          ]
+        },
+        {
+          "case": "three-lanes-miss",
+          "passed": true,
+          "code": [],
+          "prediction": [
+            "市"
+          ],
+          "observed_ms": 335,
+          "text": "北京市",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        },
+        {
+          "case": "switch-ngram",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 137,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        },
+        {
+          "case": "switch-neural",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 154,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        },
+        {
+          "case": "switch-both",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "图书馆"
+          ],
+          "observed_ms": 155,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        },
+        {
+          "case": "switch-off",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [
+            "出差"
+          ],
+          "observed_ms": 301,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        },
+        {
+          "case": "new-code",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [],
+          "observed_ms": null,
+          "text": "明天去新编码",
+          "focused": true,
+          "selection": [
+            6,
+            6
+          ]
+        },
+        {
+          "case": "cursor",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [],
+          "observed_ms": null,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            2,
+            2
+          ]
+        },
+        {
+          "case": "focus",
+          "passed": true,
+          "code": [
+            "明天去",
+            "明天再去"
+          ],
+          "prediction": [],
+          "observed_ms": null,
+          "text": "明天去",
+          "focused": true,
+          "selection": [
+            3,
+            3
+          ]
+        }
+      ]
+    },
+    "worker_snapshots_after_capture": {
+      "first/after-revision": [
+        {
+          "working_set": 11210752,
+          "private_bytes": 5337088
+        }
+      ],
+      "first/cold": [],
+      "first/fusion-general": [
+        {
+          "working_set": 504647680,
+          "private_bytes": 473108480
+        }
+      ],
+      "first/fusion": [
+        {
+          "working_set": 504643584,
+          "private_bytes": 473108480
+        }
+      ],
+      "first/general-outside": [
+        {
+          "working_set": 504643584,
+          "private_bytes": 473108480
+        }
+      ],
+      "first/general": [
+        {
+          "working_set": 504614912,
+          "private_bytes": 473108480
+        }
+      ],
+      "first/middle": [
+        {
+          "working_set": 10956800,
+          "private_bytes": 6090752
+        }
+      ],
+      "first/missing-general": [
+        {
+          "working_set": 10956800,
+          "private_bytes": 6090752
+        }
+      ],
+      "first/neural": [
+        {
+          "working_set": 10952704,
+          "private_bytes": 6090752
+        }
+      ],
+      "first/ngram": [
+        {
+          "working_set": 10952704,
+          "private_bytes": 6090752
+        }
+      ],
+      "first/personal": [
+        {
+          "working_set": 10952704,
+          "private_bytes": 6090752
+        }
+      ],
+      "first/switch-both": [
+        {
+          "working_set": 504651776,
+          "private_bytes": 473108480
+        }
+      ],
+      "first/switch-neural": [
+        {
+          "working_set": 504651776,
+          "private_bytes": 473108480
+        }
+      ],
+      "first/switch-ngram": [
+        {
+          "working_set": 504651776,
+          "private_bytes": 473108480
+        }
+      ],
+      "first/switch-off": [
+        {
+          "working_set": 504655872,
+          "private_bytes": 473112576
+        }
+      ],
+      "first/weak": [
+        {
+          "working_set": 5976064,
+          "private_bytes": 1634304
+        }
+      ]
+    },
+    "test_host_stopped": true,
+    "sandbox_stopped": true,
+    "service_tests_sha256": {
+      "im_engine.exe": "9209ea95cd788ba3a13415dbc9026357af72f4d73bee943b4779d337ad83566b",
+      "model_handoff.exe": "1d78ef52a8a0fb2366e22afceef77d837e099516417f963d703d62de139aea85"
+    }
+  },
+  "android": {
+    "api": "34",
+    "abi": "x86_64",
+    "assets_sha256": {
+      "app-debug.apk": "fbe8c142e9102be64126db01c92549bc3f90ace7da328a820309b811152cd29b",
+      "app-debug-androidTest.apk": "22b441bc194dbb4f5c39bcb3a07b74562de8f29f155ed61438c6b01b7537f564",
+      "acceptance-host-debug.apk": "add32d855b56ba32eff18321f4b699eabaf88d1a447e9f15c572a14d94384e1b",
+      "model.gguf": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+      "libonnxruntime.so": "cfd9ede9b5a168750af260027a4dd012345bb407933156b9d4738c62d3454607",
+      "lib/arm64-v8a/libmywubi_android.so": "9f457b2bd1a7e507eebf8f131f0e33fdf7de592e04430329c3282a712a037025",
+      "lib/x86_64/libmywubi_android.so": "14af11779606215139b28d46a6c95a01f70fc5c6d3c6f809be059c28f51adc46"
+    },
+    "status_codes": {
+      "0": "passed",
+      "-1": "error",
+      "-2": "failure",
+      "-3": "ignored",
+      "-4": "assumption failure"
+    },
+    "unique_scenarios": 17,
+    "passed": 16,
+    "failed_scenarios": [
+      {
+        "suite": "org.mywubi.PredictionHostTest",
+        "method": "generatedDictionaryExternalWordsAppendInTheRealHost",
+        "variant": "chain=books",
+        "code": -2
+      }
+    ],
+    "observed_paths": {
+      "qwen": [
+        "个人预测 · 没有可用模型 · 8 ms → qwen25-words · CPU · 命中 · 656 ms"
+      ],
+      "chain": [
+        "qwen25-words · CPU · 命中 · 643 ms",
+        "qwen25-words · 未命中 · 750 ms → 词典 · 命中"
+      ],
+      "chain-weather": [
+        "qwen25-words · CPU · 命中 · 629 ms",
+        "qwen25-words · CPU · 命中 · 711 ms",
+        "qwen25-words · CPU · 命中 · 858 ms"
+      ],
+      "books-four": [
+        "qwen25-words · CPU · 命中 · 712 ms",
+        "qwen25-words · 未命中 · 912 ms → 词典 · 命中"
+      ]
+    },
+    "checks": [
+      {
+        "run": "policy",
+        "suite": "org.mywubi.EditorContractTest#inputPurposeAndActionAreIndependentOfBaseMode",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "inputPurposeAndActionAreIndependentOfBaseMode",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "residency",
+        "suite": "org.mywubi.ModelBackendTest#onnxCpuLoadsScoresAndReleasesThroughNativeWorker",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "onnxCpuLoadsScoresAndReleasesThroughNativeWorker",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "route",
+        "suite": "org.mywubi.PredictionRouteTest",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "settingsShowsSourcesAndTestsWithoutSaving",
+            0
+          ],
+          [
+            "previewUsesDraftAndKeepsKeyboardAndSavedConfigurationUntouched",
+            0
+          ],
+          [
+            "strongLocalResultsSkipGeneralAndWeakOrSlowWorkersShareOneDeadline",
+            0
+          ],
+          [
+            "personalMissUsesPreloadedQwenInPreview",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "personal",
+        "suite": "org.mywubi.PersonalHostTest",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "personalCandidateCommitsAndCollectionCanBeStoppedIndependently",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "words",
+        "suite": "org.mywubi.PredictionHostTest#confirmedWordsPredictAndNewCodesOrExternalEditsDiscardSuggestions",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "confirmedWordsPredictAndNewCodesOrExternalEditsDiscardSuggestions",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "missing",
+        "suite": "org.mywubi.PredictionHostTest#missingPersonalAndGeneralModelsFallBackToSelectableDictionary",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "missingPersonalAndGeneralModelsFallBackToSelectableDictionary",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "low",
+        "suite": "org.mywubi.PredictionHostTest#lowConfidenceModelFallsBackToDictionary",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "lowConfidenceModelFallsBackToDictionary",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "onnx",
+        "suite": "org.mywubi.PredictionHostTest#modelScoredPredictionsUseTheConfirmedHostCommitPath",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "modelScoredPredictionsUseTheConfirmedHostCommitPath",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "lifecycle",
+        "suite": "org.mywubi.PredictionHostTest#preloadedModelRecoversAfterImeHideAndMemoryTrim",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "preloadedModelRecoversAfterImeHideAndMemoryTrim",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "cold",
+        "suite": "org.mywubi.PredictionHostTest#coldQwenDeadlineIsReportedInRealHost",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "coldQwenDeadlineIsReportedInRealHost",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "qwen",
+        "suite": "org.mywubi.PredictionHostTest#qwenPublishesASelectableWordAndReportsTheDevice",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "qwenPublishesASelectableWordAndReportsTheDevice",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "chain",
+        "suite": "org.mywubi.PredictionHostTest#generatedDictionaryExternalWordsAppendInTheRealHost",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "generatedDictionaryExternalWordsAppendInTheRealHost",
+            -2
+          ]
+        ],
+        "success": false
+      },
+      {
+        "run": "chain-weather",
+        "suite": "org.mywubi.PredictionHostTest#generatedDictionaryExternalWordsAppendInTheRealHost",
+        "options": [
+          "threads=3",
+          "chain=weather"
+        ],
+        "cases": [
+          [
+            "generatedDictionaryExternalWordsAppendInTheRealHost",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "dark",
+        "suite": "org.mywubi.PredictionRouteTest#settingsShowsSourcesAndTestsWithoutSaving",
+        "options": [
+          "threads=3",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "settingsShowsSourcesAndTestsWithoutSaving",
+            0
+          ]
+        ],
+        "success": true
+      },
+      {
+        "run": "books-four",
+        "suite": "org.mywubi.PredictionHostTest#generatedDictionaryExternalWordsAppendInTheRealHost",
+        "options": [
+          "threads=4",
+          "chain=books"
+        ],
+        "cases": [
+          [
+            "generatedDictionaryExternalWordsAppendInTheRealHost",
+            -2
+          ]
+        ],
+        "success": false
+      }
+    ],
+    "settings_restored": true,
+    "emulator_stopped": true
+  }
+}
