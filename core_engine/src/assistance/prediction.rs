@@ -134,7 +134,7 @@ impl Lexicon {
 }
 /// Combine ranks, never raw model scores. Only personal matches can be
 /// promoted. A dictionary-only word must wait for fallback.
-pub(crate) fn rank_personal(words: &mut Vec<String>, dictionary: &[super::ScoringCandidate]) {
+pub fn rank_personal(words: &mut Vec<String>, dictionary: &[super::ScoringCandidate]) {
     let mut ranked: Vec<_> = words
         .drain(..)
         .enumerate()

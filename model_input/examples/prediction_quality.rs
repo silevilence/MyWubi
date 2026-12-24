@@ -1,0 +1,258 @@
+//! Local paired replay for post-commit predictions. Emits aggregates only.
+#[path = "quality/corpus.rs"]
+mod corpus;
+#[path = "quality/metrics.rs"]
+mod metrics;
+use core_engine::{
+    assistance::{
+        prediction::{rank_personal, Lexicon},
+        PredictionResponse, ScoreRequest, ScoringCandidate, Task, Unavailable,
+    },
+    config::{ModelLoading, ModelSelection, PredictionConfig},
+    Dictionary,
+};
+use corpus::Corpus;
+use metrics::Groups;
+use model_input::worker::{Phase, Worker};
+use personal_input::learning::{self, Algorithm, IndexedModel};
+use serde_json::{json, Value};
+use std::{
+    path::Path,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn preload(path: &Path, wait_ms: u16) -> Result<Worker> {
+    let path = path.canonicalize()?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("invalid model directory")?;
+    let (id, version) = name.split_once("--").ok_or("expected ID--VERSION")?;
+    let worker = Worker::new(
+        path.parent().ok_or("missing store")?.into(),
+        PredictionConfig {
+            enabled: true,
+            wait_ms,
+            loading: ModelLoading::PreloadKeep,
+            model: Some(ModelSelection {
+                id: id.into(),
+                version: version.into(),
+            }),
+            ..Default::default()
+        },
+    )?;
+    let until = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < until {
+        match worker.phase() {
+            Phase::Ready => return Ok(worker),
+            Phase::Failed(error) => return Err(error.into()),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    Err("model warmup timed out".into())
+}
+
+fn general_words(
+    worker: &Worker,
+    request: &ScoreRequest,
+    deadline: Instant,
+) -> std::result::Result<Vec<String>, Unavailable> {
+    while Instant::now() < deadline {
+        if let Some(result) = worker.take(request.key) {
+            return match result? {
+                PredictionResponse::Proposed(reply) => Ok(reply.words),
+                PredictionResponse::Scored(mut reply) => {
+                    reply.validate(request, request.key)?;
+                    reply.scores.sort_by(|a, b| b.value.total_cmp(&a.value));
+                    let ids = reply.prediction_accepted.ok_or(Unavailable::Uncalibrated)?;
+                    Ok(reply
+                        .scores
+                        .iter()
+                        .filter(|s| ids.contains(&s.id))
+                        .filter_map(|s| {
+                            request
+                                .candidates
+                                .iter()
+                                .find(|c| c.id == s.id)
+                                .map(|c| c.text.clone())
+                        })
+                        .collect())
+                }
+            };
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    worker.invalidate();
+    Err(Unavailable::Timeout)
+}
+
+fn replay(
+    data: &Corpus,
+    lexicon: &Lexicon,
+    worker: Option<&Worker>,
+    method: &str,
+    budget_ms: u16,
+) -> Result<Value> {
+    let algorithm = match method {
+        "dictionary" => None,
+        "baseline" => Some(if data.train.len() >= learning::MIN_SAMPLES {
+            let train = &data.train[data.train.len().saturating_sub(learning::MAX_SAMPLES)..];
+            learning::compare(
+                train,
+                &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(learning::BATCH_SECONDS),
+            )?
+            .selected
+        } else {
+            Algorithm::ExactSuffix
+        }),
+        _ => return Err("unknown method".into()),
+    };
+    let mut request: ScoreRequest =
+        serde_json::from_str(include_str!("../evaluation/request.json"))?;
+    request.task = Task::Predict;
+    request.code.clear();
+    let mut report = json!({
+        "method":method, "algorithm":algorithm, "budget_ms":budget_ms, "model":worker.is_some(),
+        "split":[data.train.len(),data.validation.len(),data.test.len()]
+    });
+    let mut validation = Groups::new(&data.train);
+    let mut test = Groups::new(&data.train);
+    for sparse in [false, true] {
+        let train = if sparse {
+            &data.train[data.train.len().saturating_sub(10)..]
+        } else {
+            &data.train
+        };
+        let fitted = algorithm
+            .map(|a| learning::replay_model(train, a))
+            .transpose()?
+            .flatten()
+            .map(IndexedModel::new);
+        for (samples, groups) in [(&data.validation, &mut validation), (&data.test, &mut test)] {
+            for sample in samples {
+                let start = Instant::now();
+                let deadline = start + Duration::from_millis(budget_ms.into());
+                request.key.request += 1;
+                request.key.context += 1;
+                request.prefix.clone_from(&sample.left);
+                request.candidates = lexicon
+                    .recall(&sample.left, 16)
+                    .into_iter()
+                    .map(|c| ScoringCandidate {
+                        id: c.id,
+                        text: c.text,
+                    })
+                    .collect();
+                if let Some(worker) = worker {
+                    worker.submit(request.clone())?;
+                }
+                let mut words = fitted
+                    .as_ref()
+                    .map(|m| m.predict(&sample.left, &sample.right, 0))
+                    .unwrap_or_default();
+                let mut timeout = false;
+                if !words.is_empty() {
+                    rank_personal(&mut words, &request.candidates);
+                    if let Some(worker) = worker {
+                        worker.invalidate();
+                    }
+                } else if let Some(worker) = worker {
+                    match general_words(worker, &request, deadline) {
+                        Ok(found) => words = found,
+                        Err(Unavailable::Timeout) => timeout = true,
+                        Err(Unavailable::Empty | Unavailable::LowConfidence) => (),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                if Instant::now() >= deadline {
+                    words.clear();
+                    timeout = true;
+                }
+                if words.is_empty() {
+                    words = request
+                        .candidates
+                        .iter()
+                        .take(3)
+                        .map(|c| c.text.clone())
+                        .collect();
+                }
+                groups.record(sample, &words, start.elapsed(), timeout, sparse);
+            }
+        }
+    }
+    report["validation"] = validation.report();
+    report["test"] = test.report();
+    report["peak_bytes"] = json!(metrics::peak_bytes());
+    Ok(report)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let [method, table, model, package, budget] = args.as_slice() else {
+        return Err("prediction_quality METHOD TABLE MODEL_DIR|- PACKAGE|- WAIT_MS".into());
+    };
+    let budget = budget.parse()?;
+    if !(1..=1000).contains(&budget) {
+        return Err("expected 1..1000 ms".into());
+    }
+    let data = if package == "-" {
+        Corpus::authored()?
+    } else {
+        Corpus::package(Path::new(package))?
+    };
+    let dictionary = Dictionary::load(table)?;
+    let lexicon = dictionary.prediction_lexicon();
+    let start = Instant::now();
+    let worker = (model != "-" && method != "dictionary")
+        .then(|| preload(Path::new(model), budget))
+        .transpose()?;
+    let preload_ms = start.elapsed().as_millis();
+    let mut report = replay(&data, lexicon, worker.as_ref(), method, budget)?;
+    report["preload_ms"] = json!(preload_ms);
+    report["authored"] = json!(package == "-");
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_display_does_not_count_as_a_wrong_suggestion_or_zero_latency() {
+        let mut counts = metrics::Counts::default();
+        counts.add("报告", &[], Duration::from_micros(500), true);
+        counts.add("报告", &["汇报".into()], Duration::from_micros(30), false);
+        counts.add(
+            "报告",
+            &["草稿".into(), "报告".into()],
+            Duration::from_micros(10),
+            false,
+        );
+        counts.add("报告", &["报告".into()], Duration::from_micros(20), false);
+        assert_eq!(
+            counts.report(),
+            json!({
+                "samples":4,"top1":0.25,"top3":0.5,"coverage":0.75,"false_positive":0.25,
+                "timeout":0.25,"first_p50_us":20.0,"first_p95_us":30.0
+            })
+        );
+    }
+
+    #[test]
+    fn same_future_inputs_are_measured_with_full_and_sparse_history() {
+        let data = Corpus::authored().unwrap();
+        let report = replay(&data, &Lexicon::new(&[]), None, "baseline", 200).unwrap();
+        assert_eq!(report["split"], json!([300, 100, 100]));
+        let test = &report["test"];
+        assert_eq!(test["all"]["samples"], 100);
+        assert_eq!(test["sparse"]["samples"], 100);
+        assert!(test["repeated"]["top1"].as_f64().unwrap() > 0.8);
+        assert!(test["new_context"]["samples"].as_u64().unwrap() > 0);
+        assert!(test["all"]["first_p95_us"].is_number());
+        assert!(!report.to_string().contains("图书馆"));
+    }
+}

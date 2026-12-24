@@ -87,5 +87,9 @@ required-features = ["llama-cpp-2", "ort"]
 [target."cfg(windows)".dependencies]
 model_ipc = { version = "0.17.7", path = "../windows/model_ipc" }
 
+[target."cfg(windows)".dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Foundation"] }
+
 [dev-dependencies]
+personal_input = { path = "../personal_input" }
 tempfile = "3.27.0"

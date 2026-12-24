@@ -2241,6 +2241,7 @@ dependencies = [
  "llama-cpp-2",
  "model_ipc",
  "ort",
+ "personal_input",
  "runtime_components",
  "self_cell",
  "serde",
@@ -2249,6 +2250,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "ureq",
+ "windows 0.62.2",
  "zip 2.6.1",
 ]
 

@@ -188,7 +188,7 @@ fn rank<'a>(
 
 /// Entries form a compact sorted index. Only matching (left suffix, right
 /// prefix) ranges enter ranking. The on-disk model stays backward compatible.
-pub(crate) struct IndexedModel(pub Model);
+pub struct IndexedModel(pub(crate) Model);
 impl IndexedModel {
     pub fn new(mut model: Model) -> Self {
         model
