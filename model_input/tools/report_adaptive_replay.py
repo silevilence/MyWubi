@@ -1,0 +1,126 @@
+"""Verify paired replay outputs and preserve measurements without input text."""
+import argparse
+import json
+import statistics
+from pathlib import Path
+
+
+def read(path):
+    return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+def paired_changes(before, after, hits):
+    pairs = [(a in hits, b in hits) for a, b in zip(before, after, strict=True)]
+    return {'gained': pairs.count((False, True)), 'lost': pairs.count((True, False))}
+
+
+def counts(cohort):
+    n = cohort['samples']
+    return [n, round(n * cohort['top1']), round(n * cohort['top3'])]
+
+
+def verify_run(row, data, meta):
+    n = meta['requests']
+    few = meta['sparse_only']
+    test = data['test']
+    # The original harness ran a single cohort in both standalone modes.
+    key = 'sparse' if few and test['sparse']['samples'] else 'all'
+    group = test[key]
+    paired = data['paired']
+    ranks = paired['ranks']
+    general = row['method'] in ('fusion', 'general', 'no-ngram', 'no-neural')
+    if (n != len(ranks) or set(ranks) - set('0123-')
+            or counts(group) != [n, ranks.count('1'), sum(c in '123' for c in ranks)]
+            or test['all']['samples'] + test['sparse']['samples'] != n
+            or group['coverage'] != (n - ranks.count('-')) / n
+            or group['false_positive'] != ranks.count('0') / n
+            or paired['sparse'] != few or data['model'] != general
+            or data['method'] != row['method'] or data['budget_ms'] != meta['wait_ms']
+            or data['split'][1:] != [0, n]
+            or (few and not min(10, 4 * n - 4) <= data['split'][0] <= min(10, 4 * n))
+            or (not few and not 4 * n - 4 <= data['split'][0] <= 4 * n)
+            or paired['general_submissions'] != row['submissions']
+            or row['submissions'] > (n if general else 0)
+            or paired['cpu_us'] != row['cpu_us'] or paired['elapsed_us'] != row['replay_us']
+            or data['peak_bytes'] != row['peak_bytes']):
+        raise ValueError('Input, count or resource mismatch')
+    for field, key in [('top1', 'top1'), ('top3', 'top3'), ('coverage', 'coverage'),
+                       ('timeout', 'timeout'), ('false_positive', 'false_positive'),
+                       ('p50_us', 'first_p50_us'), ('p95_us', 'first_p95_us')]:
+        if row[field] != group[key]:
+            raise ValueError(f'Mismatched field: {field}')
+    result = dict(row, ranks=ranks, algorithm=data['algorithm'], fit_us=data.get('fit_us'),
+                  preload_ms=data['preload_ms'], network=data.get('network'))
+    if not few:
+        result['groups'] = {k: counts(test[k]) for k in ('repeated', 'changed', 'new_context')
+                            if test[k]['samples']}
+        if [sum(v) for v in zip(*result['groups'].values())] != counts(group):
+            raise ValueError('Cohort totals do not match independent rank labels')
+    return result
+
+
+def collect(directory):
+    meta = read(directory / 'meta.json')
+    lines = (directory / 'measurements.jsonl').read_text(encoding='utf-8-sig').splitlines()
+    order = [(build, method) for method in meta['methods'] for build in ('before', 'after')]
+    expected = [(i, b, m) for i in range(1, meta['rounds'] + 1)
+                for b, m in (order if i % 2 else reversed(order))]
+    rows = [json.loads(line) for line in lines]
+    if expected != [(r['round'], r['build'], r['method']) for r in rows]:
+        raise ValueError(f'{directory.name}: missing runs or unexpected execution order')
+    runs = {}
+    for row in rows:
+        key = (row['round'], row['build'], row['method'])
+        filename = f"{row['build']}-{row['method']}-{row['round']}.json"
+        runs[key] = verify_run(row, read(directory / filename), meta)
+    for (i, build, method), row in runs.items():
+        if build == 'after':
+            baseline = runs[i, 'before', method]['ranks']
+            row['first_changes'] = paired_changes(baseline, row['ranks'], '1')
+            row['three_changes'] = paired_changes(baseline, row['ranks'], '123')
+    return {'name': directory.name, 'inputs': meta, 'runs': list(runs.values())}
+
+
+def summary(group):
+    n = group['inputs']['requests']
+    for method in group['inputs']['methods']:
+        for build in ('before', 'after'):
+            rows = [r for r in group['runs'] if r['method'] == method and r['build'] == build]
+
+            def median(field, scale=1):
+                if any(r[field] is None for r in rows):
+                    return None
+                return round(statistics.median(r[field] for r in rows) * scale, 4)
+
+            print(group['name'], method, build, 'first/three',
+                  [(round(n * r['top1']), round(n * r['top3'])) for r in rows],
+                  'shown/wrong/timeout', median('coverage', n),
+                  median('false_positive', n), median('timeout', n),
+                  'p50/p95-ms', median('p50_us', .001), median('p95_us', .001),
+                  'calls', median('submissions'), 'CPU-s', median('cpu_us', 1e-6),
+                  'replay-s', median('replay_us', 1e-6), 'peak-MiB', median('peak_bytes', 1 / 2**20),
+                  'package-J', median('joules'), 'first', rows[0].get('first_changes', ''))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('directories', nargs='+', type=Path)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    groups = [collect(path) for path in args.directories]
+    for group in groups:
+        summary(group)
+    if args.output:
+        # One line per process, preserving alternating order and paired ranks.
+        def compact(value):
+            return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        blocks = []
+        for group in groups:
+            runs = ',\n'.join('    ' + compact(r) for r in group['runs'])
+            blocks.append('  {"name": ' + compact(group['name']) + ', "inputs": '
+                          + compact(group['inputs']) + ', "runs": [\n' + runs + '\n  ]}')
+        args.output.write_text('[\n' + ',\n'.join(blocks) + '\n]\n', encoding='utf-8', newline='\n')
+
+
+if __name__ == '__main__':
+    main()
