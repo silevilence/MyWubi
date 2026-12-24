@@ -393,6 +393,65 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "run model_input/tools/prepare_adaptive_replay.py first"]
+    fn adaptive_replay_uses_disjoint_futures_and_one_training_history() -> Result<()> {
+        use std::collections::BTreeSet;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/adaptive-replay");
+        let mut previous = BTreeSet::new();
+        for original in [Corpus::authored()?, Corpus::holdout()?, Corpus::transfer()?] {
+            previous.extend(
+                original
+                    .train
+                    .into_iter()
+                    .chain(original.validation)
+                    .chain(original.test)
+                    .map(|s| s.left),
+            );
+        }
+        let mut history = None;
+        for (name, expected) in [("daily", [120, 40, 160]), ("transfer", [0, 0, 320])] {
+            let rows = std::fs::read_to_string(root.join(format!("{name}.tsv")))?;
+            let data = Corpus::paired(&rows, false)?;
+            let few = Corpus::paired(&rows, true)?;
+            assert_eq!((data.train.len(), data.test.len()), (1280, 320));
+            assert_eq!(learning::training_window(&data.train).len(), 1280);
+            assert_eq!(
+                serde_json::to_vec(&data.test)?,
+                serde_json::to_vec(&few.test)?
+            );
+            assert_eq!(
+                serde_json::to_vec(&data.train[1270..])?,
+                serde_json::to_vec(&few.train)?
+            );
+            let train = serde_json::to_vec(&data.train)?;
+            assert_eq!(history.get_or_insert_with(|| train.clone()), &train);
+            assert!(data
+                .train
+                .iter()
+                .chain(&data.test)
+                .all(|s| !previous.contains(&s.left)));
+            let mut groups = Groups::new(&data.train);
+            for sample in &data.test {
+                groups.record(sample, &[], Duration::ZERO, false, false);
+            }
+            let report = groups.report();
+            for (key, n) in ["repeated", "changed", "new_context"]
+                .into_iter()
+                .zip(expected)
+            {
+                assert_eq!(report[key]["samples"], n);
+            }
+            previous.extend(data.test.into_iter().map(|s| s.left));
+            // Only the two test windows must be disjoint; keep shared train
+            // contexts out of this second check.
+            for sample in data.train {
+                previous.remove(&sample.left);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn paired_replay_measures_only_the_future_window_and_never_lists_words() {
         let fixture = "见面去\t学校\n".repeat(20) + &"见面去\t学校\n".repeat(5);
         let data = Corpus::paired(&fixture, false).unwrap();

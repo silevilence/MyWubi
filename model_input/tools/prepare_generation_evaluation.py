@@ -18,24 +18,8 @@ def chinese(text):
     return bool(text) and all('\u3400' <= c <= '\u9fff' for c in text)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--offset', type=int, default=0)
-    parser.add_argument('--count', type=int, default=24)
-    parser.add_argument('--output', type=Path, default=ROOT / 'evaluation/generation-holdout.json')
-    parser.add_argument('--edited-contexts', action='store_true')
-    args = parser.parse_args()
-    if args.offset < 0 or args.count < 1:
-        parser.error('offset/count outside range')
-    cache = ROOT.parent / 'target/generation-corpus'
-    cache.mkdir(parents=True, exist_ok=True)
-    hashes = {}
-    for name in ('README.md', 'LICENSE.txt', 'zh_gsdsimp-ud-test.conllu'):
-        path = cache / name
-        if not path.exists():
-            path.write_bytes(urllib.request.urlopen(BASE + name, timeout=30).read())
-        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    corpus = (cache / 'zh_gsdsimp-ud-test.conllu').read_text(encoding='utf-8')
+def eligible_sentences(corpus):
+    """Deduplicate and select bounded, annotated word positions for holdouts."""
     sentences = {}
     excluded = {'too_short_or_long': 0, 'no_bounded_content_word': 0, 'duplicate_sentence': 0}
     for block in corpus.split('\n\n'):
@@ -63,6 +47,28 @@ def main():
             excluded['no_bounded_content_word'] += 1
             continue
         sentences[digest] = (sid, text, choices)
+    return sentences, excluded
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--offset', type=int, default=0)
+    parser.add_argument('--count', type=int, default=24)
+    parser.add_argument('--output', type=Path, default=ROOT / 'evaluation/generation-holdout.json')
+    parser.add_argument('--edited-contexts', action='store_true')
+    args = parser.parse_args()
+    if args.offset < 0 or args.count < 1:
+        parser.error('offset/count outside range')
+    cache = ROOT.parent / 'target/generation-corpus'
+    cache.mkdir(parents=True, exist_ok=True)
+    hashes = {}
+    for name in ('README.md', 'LICENSE.txt', 'zh_gsdsimp-ud-test.conllu'):
+        path = cache / name
+        if not path.exists():
+            path.write_bytes(urllib.request.urlopen(BASE + name, timeout=30).read())
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    corpus = (cache / 'zh_gsdsimp-ud-test.conllu').read_text(encoding='utf-8')
+    sentences, excluded = eligible_sentences(corpus)
     rows = []
     selected = sorted(sentences.items())[args.offset:args.offset + args.count]
     for index, (digest, (sid, text, choices)) in enumerate(selected):
