@@ -89,6 +89,7 @@ pub struct AppState {
     pub personal: crate::personal_panel::PersonalPanel,
     pub expressions: crate::expression_catalog::ExpressionCatalog,
     pub models: crate::model_catalog::ModelCatalog,
+    pub(crate) prediction_preview: crate::prediction_preview::Panel,
     /// 当前配置（内存中的工作副本）。
     pub config: Config,
     pub(crate) disk_snapshot: Option<Vec<u8>>,
@@ -179,6 +180,7 @@ impl AppState {
             special_input: Default::default(),
             personal: crate::personal_panel::PersonalPanel::default(),
             models: crate::model_catalog::ModelCatalog::default(),
+            prediction_preview: Default::default(),
             config,
             disk_snapshot,
             desktop_effects,
@@ -210,6 +212,7 @@ impl AppState {
 
     /// 标记为已修改，并清空状态栏消息（新改动使旧消息失效）。
     pub fn mark_dirty(&mut self) {
+        self.prediction_preview.invalidate();
         self.dirty = true;
         self.status_msg = None;
     }

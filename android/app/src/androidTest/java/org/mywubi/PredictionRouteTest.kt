@@ -29,6 +29,7 @@ class PredictionRouteTest {
             config.getJSONObject("personal").put("predict", false)
             val sample = PredictionPreview.run(store.configFile, config, "北京", "", false)
             assertTrue(sample, sample.contains("词典 · 命中"))
+            assertTrue(sample, sample.contains("第 1 名") && sample.contains("超过数量上限"))
             assertEquals(2, sample.lineSequence().first().split("、").size)
             prediction.put("min_confidence", 100)
             val strict = PredictionPreview.run(store.configFile, config, "北京", "", false)
@@ -58,6 +59,24 @@ class PredictionRouteTest {
                     clickSetting(device, general, true)
                 if (!findSettingsControl(device, By.desc("个人预测")).actionNode().isChecked)
                     clickSetting(device, "个人预测", true)
+                lateinit var originalPermissions: Pair<Boolean, Boolean>
+                scenario.onActivity {
+                    val personal = ViewModelProvider(it)[SettingsModel::class.java].config!!.getJSONObject("personal")
+                    originalPermissions = personal.getBoolean("learn") to personal.getBoolean("collect")
+                }
+                findSettingsControl(device, By.text("个人预测 → 词典"))
+                clickSetting(device, "轻量网络")
+                findSettingsControl(device, By.text("轻量网络 → 词典"))
+                findSettingsControl(device, By.textContains("仅用轻量网络"))
+                clickSetting(device, "两路融合")
+                findSettingsControl(device, By.text("个人词频 + 轻量网络（并行） → 词典"))
+                scenario.onActivity {
+                    val model = ViewModelProvider(it)[SettingsModel::class.java]
+                    val p = model.config!!.getJSONObject("personal")
+                    assertEquals("both", p.getString("prediction_mode"))
+                    assertEquals(originalPermissions, p.getBoolean("learn") to p.getBoolean("collect"))
+                }
+                clickSetting(device, "个人词频")
                 findSettingsControl(device, By.text("个人预测 → 词典"))
                 device.takeScreenshot(File(app.filesDir, "prediction-overview.png"))
                 clickSetting(device, "测试预测")
@@ -70,6 +89,12 @@ class PredictionRouteTest {
                 assertTrue(stages.text, stages.text.contains("版本检查") && stages.text.contains("结果校验与回退") &&
                     stages.text.contains("准备预测请求") && stages.text.contains("读取候选"))
                 device.takeScreenshot(File(app.filesDir, "prediction-stages.png"))
+                expandSettingsControl(device, "单路与融合对照")
+                findSettingsControl(device, By.textStartsWith("并行等待"))
+                findSettingsControl(device, By.text("最终排名"))
+                assertTrue(findSettingsControl(device, By.textStartsWith("第 1 名")).text.contains("分"))
+                device.takeScreenshot(File(app.filesDir, "prediction-ranking.png"))
+                clickSetting(device, "单路与融合对照")
                 expandSettingsControl(device, "候选筛选")
                 findSettingsControl(device, By.textStartsWith("最低置信度"))
                 device.dumpWindowHierarchy(File(app.filesDir, "prediction-controls.xml"))
@@ -154,12 +179,13 @@ class PredictionRouteTest {
                             return reply
                         }
                     }
-                    val route = PredictionRoute(owner.value, work, backend)
+                    val route = PredictionRoute(owner.value, work, backend, diagnostics = true)
                     val first = route.poll(work, false, true)
                     assertEquals(listOf("Ngram/Submit", "Neural/Submit", "General/Submit"), calls.take(3))
                     if (slow == "None") {
                         assertEquals("Personal", first?.source)
                         val ranking = first!!.report!!.getJSONArray("ranking")
+                        assertTrue(first.report!!.getString("details").contains("个人词频 + 轻量网络"))
                         assertEquals(2, ranking.getJSONObject(0).getJSONArray("contributions").length())
                         assertEquals("市", ranking.getJSONObject(0).getString("text"))
                         val origins = NativeBridge.objectCall("Candidates", "session" to owner.value,

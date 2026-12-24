@@ -211,59 +211,32 @@ impl InputSession {
         };
         let mut answers = Vec::new();
         if !core.prediction_overdue() {
-            // Submit every outstanding lane before polling any one of them.
-            // Each latest-only queue ignores a repeat of the same request.
-            for &lane in core.pending_lanes() {
-                if lane == Lane::General {
-                    let mut slot = self.model.lock();
-                    if slot.is_none() {
-                        *slot = crate::model_client::Client::new().ok();
-                    }
-                    if let Some(client) = slot.as_ref() {
-                        client.submit(
-                            core.model_store_path(),
-                            core.config().prediction.for_recall(),
-                            request.clone(),
-                        );
-                    } else {
-                        answers.push(Answer::failed(lane, Unavailable::Load));
-                    }
-                } else if let (Some(worker), Some(root)) = (
-                    self.personal_predictor.get(lane),
-                    core.personal_store_path(),
-                ) {
-                    worker.submit(
-                        root,
-                        request.clone(),
-                        core.personal_right().map(str::to_owned),
-                    );
-                } else {
-                    answers.push(Answer::failed(lane, Unavailable::Load));
+            // Enqueue all outstanding lanes first. Repeated timer ticks reuse
+            // the same jobs, then collect any newly completed answers.
+            answers = self.personal_predictor.submit_pending(&core, &request);
+            if core.pending_lanes().contains(&Lane::General) {
+                let mut slot = self.model.lock();
+                if slot.is_none() {
+                    *slot = crate::model_client::Client::new().ok();
                 }
-            }
-            for &lane in core.pending_lanes() {
-                if lane == Lane::General {
-                    if let Some(result) =
-                        self.model.lock().as_ref().and_then(|c| c.take(request.key))
-                    {
+                if let Some(client) = slot.as_ref() {
+                    client.submit(
+                        core.model_store_path(),
+                        core.config().prediction.for_recall(),
+                        request.clone(),
+                    );
+                    if let Some(result) = client.take(request.key) {
                         answers.push(Answer {
-                            lane,
+                            lane: Lane::General,
                             result,
                             neural_peak: None,
                         });
                     }
-                } else if let Some(done) = self
-                    .personal_predictor
-                    .get(lane)
-                    .and_then(|p| p.take_timed(request.key))
-                {
-                    answers.push(Answer {
-                        lane,
-                        result: done.result,
-                        neural_peak: done.neural_peak,
-                    });
+                } else {
+                    answers.push(Answer::failed(Lane::General, Unavailable::Load));
                 }
             }
+            answers.extend(self.personal_predictor.ready(&core, request.key));
         }
         let changed = matches!(
             core.advance_prediction(request.key, answers, None),

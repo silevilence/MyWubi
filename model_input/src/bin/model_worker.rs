@@ -24,6 +24,17 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "--trial") {
         use std::io::{Read, Write};
+        #[cfg(feature = "ort")]
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = model_input::onnx::initialize_runtime(&exe.with_file_name("onnxruntime.dll"));
+        }
+        if std::env::args().any(|arg| arg == "--prediction-preview") {
+            let _ = model_input::trial::preview_stdio(
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            );
+            return;
+        }
         let mut input = Vec::new();
         if std::io::stdin()
             .take(65537)
@@ -31,10 +42,6 @@ fn main() {
             .is_err()
         {
             return;
-        }
-        #[cfg(feature = "ort")]
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = model_input::onnx::initialize_runtime(&exe.with_file_name("onnxruntime.dll"));
         }
         let _ = std::io::stdout().write_all(&model_input::trial::exchange(&input));
         return;
@@ -88,7 +95,7 @@ fn main() {
         };
         Some((
             core_engine::config_path::model_store_path(&path),
-            config.prediction,
+            config.prediction.for_recall(),
         ))
     } else if args.is_empty() {
         None

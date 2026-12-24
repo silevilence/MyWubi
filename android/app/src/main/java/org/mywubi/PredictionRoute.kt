@@ -27,6 +27,7 @@ internal fun predictionPath(config: JSONObject): String {
 
 // The package policy still applies. The user's minimum is checked on merged words.
 internal fun JSONObject.forRecall() = JSONObject(toString()).put("min_confidence", 0)
+
 internal interface PredictionBackend {
     fun personal(op: String, vararg fields: Pair<String, Any?>): JSONObject
     fun model(op: String, vararg fields: Pair<String, Any>): JSONObject
@@ -92,7 +93,8 @@ internal fun failure(code: String?): String = when (code) {
 internal class PredictionRoute(
     private val session: Long,
     work: JSONObject,
-    private val workers: PredictionBackend
+    private val workers: PredictionBackend,
+    private val diagnostics: Boolean = false
 ) {
     private val request = work.getJSONObject("request")
     private val key = request.getJSONObject("key")
@@ -171,7 +173,7 @@ internal class PredictionRoute(
         }
         val before = SystemClock.elapsedRealtimeNanos()
         val reply = NativeBridge.objectCall("AdvancePrediction", "session" to session, "key" to key,
-            "answers" to replies, "stop" to stop)
+            "answers" to replies, "stop" to stop, "diagnostics" to diagnostics)
         val finishUs = (SystemClock.elapsedRealtimeNanos() - before) / 1000
         if (reply.getString("state") == "Pending") return null
         if (pending.isNotEmpty()) workers.invalidate()

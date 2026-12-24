@@ -629,21 +629,57 @@ fn prediction_commit_keeps_the_entire_confirmed_prefix() {
     }
 }
 
+fn three_routes(profile: BehaviorProfile) -> Session {
+    let mut r = runtime(true, 1);
+    r.config.personal.predict = true;
+    r.config.personal.prediction_mode = personal::PredictionMode::Both;
+    r.config.prediction.model = Some(config::ModelSelection {
+        id: "local".into(),
+        version: "v1".into(),
+    });
+    r.config.prediction.display_limit = 2;
+    let mut s = Session::new(&r, profile, HostContext::default());
+    s.observe_personal_right(Some(""));
+    apply(&mut s, Action::InsertLiteral("明天去".into()));
+    s
+}
+
+#[test]
+fn privacy_change_cancels_three_routes_and_blocks_new_work() {
+    use core_engine::assistance::fusion::Progress;
+    for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
+        // Each restriction is sufficient on its own, even across an in-flight edit.
+        for (purpose, allows_assistance) in
+            [(InputPurpose::Text, false), (InputPurpose::Password, true)]
+        {
+            let mut s = three_routes(profile);
+            let key = s.prediction_request().unwrap().key;
+            assert_eq!(s.pending_lanes().len(), 3);
+            s.invalidate_context(
+                HostContext {
+                    purpose,
+                    allows_assistance,
+                    ..Default::default()
+                },
+                false,
+            );
+            assert!(matches!(
+                s.advance_prediction(key, vec![], None),
+                Progress::Stale
+            ));
+            apply(&mut s, Action::InsertLiteral("北京".into()));
+            assert!(s.prediction_request().is_none());
+            assert!(s.pending_lanes().is_empty());
+            assert!(!s.has_prediction());
+        }
+    }
+}
+
 #[test]
 fn three_routes_publish_one_order_with_joint_support_and_stable_selection() {
     use core_engine::assistance::{fusion::*, PredictionResponse, ProposalResponse};
     for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
-        let mut r = runtime(true, 1);
-        r.config.personal.predict = true;
-        r.config.personal.prediction_mode = personal::PredictionMode::Both;
-        r.config.prediction.model = Some(config::ModelSelection {
-            id: "local".into(),
-            version: "v1".into(),
-        });
-        r.config.prediction.display_limit = 2;
-        let mut s = Session::new(&r, profile, HostContext::default());
-        s.observe_personal_right(Some(""));
-        apply(&mut s, Action::InsertLiteral("明天去".into()));
+        let mut s = three_routes(profile);
         let key = s.prediction_request().unwrap().key;
         let reply = |lane, words: &[&str]| Answer {
             lane,

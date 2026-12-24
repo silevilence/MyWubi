@@ -20,14 +20,14 @@ internal object PredictionPreview {
         return duration((getLong("observed_us") - measured).coerceAtLeast(0))
     }
 
-    private fun StringBuilder.details(outcome: PredictionOutcome?) {
-        outcome?.personalTiming?.let { t ->
+    private fun StringBuilder.personalDetails(label: String, timing: JSONObject?) {
+        timing?.let { t ->
             val hit = t.optBoolean("cached")
             appendLine()
             appendLine(when {
-                hit -> "个人预测 · 复用内存索引"
-                t.optLong("load_us") > 0 -> "个人预测 · 重新加载"
-                else -> "个人预测"
+                hit -> "$label · 复用内存索引"
+                t.optLong("load_us") > 0 -> "$label · 重新加载"
+                else -> label
             })
             appendLine("排队 ${t.time("queue_us")}　版本检查 ${t.time("check_us")}")
             if (t.optLong("lock_us") > 0) appendLine("等待数据锁 ${t.time("lock_us")}")
@@ -37,6 +37,11 @@ internal object PredictionPreview {
             if (hit || t.optLong("index_us") > 0) appendLine("查询与排序 ${t.time("lookup_us")}")
             appendLine("传递与轮询 ${t.delivery()}")
         }
+    }
+
+    private fun StringBuilder.details(outcome: PredictionOutcome?) {
+        personalDetails("个人词频", outcome?.personalTiming)
+        personalDetails("轻量网络", outcome?.neuralTiming)
         outcome?.modelTiming?.let { t ->
             appendLine()
             appendLine("通用模型")
@@ -85,7 +90,7 @@ internal object PredictionPreview {
                 var work = predictionWork(session)
                 val requested = SystemClock.elapsedRealtimeNanos()
                 val outcome = if (work.isNull("request")) null else {
-                    val route = PredictionRoute(session, work, workers)
+                    val route = PredictionRoute(session, work, workers, diagnostics = true)
                     var result: PredictionOutcome?
                     do {
                         result = route.poll(work, limited, ready)
@@ -105,10 +110,13 @@ internal object PredictionPreview {
                 val recall = sample.getLong("recall_us")
                 val predictionUs = (end - begin) / 1000 + recall
                 val setupUs = ((begin - setup) / 1000 - recall).coerceAtLeast(0)
-                val parallel = ready && config.optJSONObject("personal")?.optBoolean("predict") == true
+                val report = outcome?.report
+                val lanes = report?.optJSONArray("lanes")
+                val parallel = (0 until (lanes?.length() ?: 0)).count { lanes?.optJSONObject(it)?.optString("lane") != "Dictionary" }
                 return buildString {
                     appendLine("候选　${words.ifEmpty { "无" }}")
                     appendLine(path.replace(" ∥ ", "\n").replace(" → ", "\n→ "))
+                    if (parallel > 0 && report != null) appendLine("并行等待 ${report.time("wait_us")}")
                     appendLine("预测 ${duration(predictionUs)}　总计 ${duration((end - start) / 1000)}")
                     appendLine()
                     appendLine("各阶段耗时")
@@ -122,8 +130,11 @@ internal object PredictionPreview {
                     details(outcome)
                     if (outcome != null) {
                         appendLine()
-                        if (parallel && (outcome.personalTiming != null || outcome.modelTiming != null)) appendLine("两路同时运行，耗时不相加。")
+                        if (parallel > 1) appendLine(if (parallel == 3) "三路同时运行，耗时不相加。" else "两路同时运行，耗时不相加。")
                         append("预测用时包含等待结果的时间，分项仅列已完成的步骤。")
+                        report?.optString("details")?.takeIf { it.isNotBlank() }?.let {
+                            append("\n\n单路与融合对照\n").append(it)
+                        }
                     }
                 }.trimEnd()
             }

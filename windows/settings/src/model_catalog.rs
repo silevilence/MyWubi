@@ -31,15 +31,10 @@ pub fn prepare_saved_model(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs in a short-lived helper so saving and immediate UI exit do not interrupt preparation.
-pub fn run_saved_model(path: &std::path::Path) -> Result<(), String> {
-    let config = core_engine::Config::load(path).map_err(|e| e.to_string())?;
-    let prepare = serde_json::json!({"op":"Prepare", "root":core_engine::config_path::model_store_path(path), "config":config.prediction});
-    if !config.prediction.enabled || config.prediction.model.is_none() {
-        #[cfg(windows)]
-        let _ = request_worker(&prepare);
-        return Ok(());
-    }
+pub(crate) fn selected_worker(
+    path: &std::path::Path,
+    config: &core_engine::Config,
+) -> Result<PathBuf, String> {
     let name = config
         .prediction
         .model
@@ -60,9 +55,21 @@ pub fn run_saved_model(path: &std::path::Path) -> Result<(), String> {
         core_engine::config::ModelDevice::Cuda => "cuda",
         _ => capability,
     };
-    let program = runtime_components::worker(path, requested)
+    runtime_components::worker(path, requested)
         .or_else(|_| runtime_components::worker(path, capability))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+/// Runs in a short-lived helper so saving and immediate UI exit do not interrupt preparation.
+pub fn run_saved_model(path: &std::path::Path) -> Result<(), String> {
+    let config = core_engine::Config::load(path).map_err(|e| e.to_string())?;
+    let prepare = serde_json::json!({"op":"Prepare", "root":core_engine::config_path::model_store_path(path), "config":config.prediction.for_recall()});
+    if !config.prediction.enabled || config.prediction.model.is_none() {
+        #[cfg(windows)]
+        let _ = request_worker(&prepare);
+        return Ok(());
+    }
+    let program = selected_worker(path, &config)?;
     #[cfg(windows)]
     if let Some(status) = request_worker(&serde_json::json!({"op":"Status"})) {
         let current = status["executable"].as_str().map(std::path::Path::new);

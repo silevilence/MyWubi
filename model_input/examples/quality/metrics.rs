@@ -43,6 +43,8 @@ pub struct Groups<'a> {
     changed: Counts,
     new_context: Counts,
     sparse: Counts,
+    stops: Counts,
+    sparse_stops: Counts,
 }
 impl<'a> Groups<'a> {
     pub fn new(train: &'a [Sample]) -> Self {
@@ -56,6 +58,8 @@ impl<'a> Groups<'a> {
             changed: Counts::default(),
             new_context: Counts::default(),
             sparse: Counts::default(),
+            stops: Counts::default(),
+            sparse_stops: Counts::default(),
         }
     }
     pub fn record(
@@ -66,7 +70,13 @@ impl<'a> Groups<'a> {
         timeout: bool,
         sparse: bool,
     ) {
-        let group = if sparse {
+        let group = if sample.target.is_empty() {
+            if sparse {
+                &mut self.sparse_stops
+            } else {
+                &mut self.stops
+            }
+        } else if sparse {
             &mut self.sparse
         } else {
             self.all.add(&sample.target, shown, elapsed, timeout);
@@ -84,7 +94,8 @@ impl<'a> Groups<'a> {
     pub fn report(self) -> Value {
         json!({"all":self.all.report(), "repeated":self.repeated.report(),
             "changed":self.changed.report(), "new_context":self.new_context.report(),
-            "sparse":self.sparse.report()})
+            "sparse":self.sparse.report(),
+            "stops":self.stops.report(),"sparse_stops":self.sparse_stops.report()})
     }
 }
 

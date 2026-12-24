@@ -19,6 +19,7 @@ mod model_downloads;
 pub mod panels;
 pub mod personal_panel;
 pub mod phrase_ui;
+mod prediction_preview;
 pub mod quick_word;
 pub mod save;
 #[cfg(windows)]

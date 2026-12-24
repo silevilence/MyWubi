@@ -1,0 +1,174 @@
+use super::*;
+
+#[test]
+fn changing_the_draft_discards_a_finished_but_unread_result() {
+    let (tx, reply) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut panel = Panel {
+        pending: Some(Pending {
+            cancel: cancel.clone(),
+            reply,
+        }),
+        result: "上次测试".into(),
+        ..Default::default()
+    };
+    tx.send("旧草稿".into()).unwrap();
+    panel.invalidate();
+    panel.poll();
+    assert!(cancel.load(Ordering::Acquire));
+    assert!(panel.result.is_empty());
+    assert!(panel.pending.is_none());
+}
+
+#[test]
+fn preview_respects_draft_filters_without_saving_or_requiring_components() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.toml");
+    let mut config = Config::default();
+    config.dictionary.system_table = "sample.dict".into();
+    config.dictionary.enable_user_dict = false;
+    std::fs::write(
+        root.path().join("sample.dict"),
+        "b\t北\nbj\t北京\nbjd\t北京大学\n",
+    )
+    .unwrap();
+    config.save(&path).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    config.prediction.enabled = true;
+    config.prediction.display_limit = 1;
+    config.personal.predict = true;
+    config.personal.prediction_mode = core_engine::personal::PredictionMode::Both;
+    config.prediction.model = Some(core_engine::config::ModelSelection {
+        id: "absent".into(),
+        version: "v1".into(),
+    });
+    let cancel = AtomicBool::new(false);
+    let report = run(&path, config.clone(), "北京", "", &cancel).unwrap();
+    for text in [
+        "通用模型未就绪",
+        "回退词典",
+        "并行等待",
+        "总计",
+        "第 1 名",
+        "超过数量上限",
+        "轻量网络",
+        "个人词频",
+    ] {
+        assert!(report.contains(text), "{report}");
+    }
+    assert!(!report.contains("第 2 名"));
+    config.prediction.min_confidence = 100;
+    let strict = run(&path, config.clone(), "北京", "", &cancel).unwrap();
+    assert!(
+        strict.starts_with("候选　无") && strict.contains("低于最低置信度"),
+        "{strict}"
+    );
+    cancel.store(true, Ordering::Release);
+    assert!(run(&path, config, "北京", "", &cancel).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), saved);
+}
+
+// Exercise the real panel and background job without opening a desktop window.
+#[test]
+fn preview_and_expand_the_comparison_in_light_and_compact_dark_layouts() {
+    use egui::{Event, FullOutput, Pos2, RawInput, Rect, Shape};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.toml");
+    let mut config = Config::default();
+    config.dictionary.system_table = "sample.dict".into();
+    config.dictionary.enable_user_dict = false;
+    config.prediction.enabled = true;
+    config.prediction.display_limit = 1;
+    std::fs::write(root.path().join("sample.dict"), "bjd\t北京大学\n").unwrap();
+    for (dark, width, scale) in [(false, 740., 1.), (true, 355., 1.35)] {
+        let ctx = egui::Context::default();
+        crate::fonts::load_chinese_fonts(&ctx);
+        ctx.set_visuals(if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+        ctx.style_mut(|style| {
+            style.animation_time = 0.;
+            for font in style.text_styles.values_mut() {
+                font.size *= scale;
+            }
+        });
+        let mut panel = Panel::default();
+        let mut frame = |events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 1900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        panel.show(ui, &path, &config);
+                    });
+                },
+            )
+        };
+        let find = |output: &FullOutput, label: &str| {
+            output.shapes.iter().rev().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.job.text.contains(label) => {
+                    let rect = t.visual_bounding_rect();
+                    assert!(rect.right() <= width, "{label} outside {width} at {rect:?}");
+                    Some(rect.center())
+                }
+                _ => None,
+            })
+        };
+        let click = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        for label in ["测试预测", "单路与融合对照"] {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let pos = loop {
+                if let Some(pos) = find(&frame(vec![]), label) {
+                    break pos;
+                }
+                assert!(Instant::now() < deadline, "missing {label}");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            frame(click(pos, true));
+            frame(click(pos, false));
+        }
+        let output = frame(vec![]);
+        for label in ["候选　", "总计", "词典 ·", "第 1 名", "超过数量上限"] {
+            assert!(find(&output, label).is_some(), "missing {label}");
+        }
+        assert!(!path.exists());
+    }
+}
+
+/// Reuses the packaged and verified CPU worker. No download or daily profile.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a dedicated preview configuration and local Qwen component"]
+fn preview_using_packaged_worker() {
+    let path = std::path::PathBuf::from(
+        std::env::var_os("MYWUBI_PREDICTION_PREVIEW_CONFIG").expect("explicit fixture"),
+    );
+    let mut config = Config::load(&path).unwrap();
+    config.personal.predict = false;
+    config.prediction.loading = core_engine::config::ModelLoading::PreloadKeep;
+    config.prediction.wait_ms = 1000;
+    let saved = std::fs::read(&path).unwrap();
+    let report = run(&path, config, "北京", "", &AtomicBool::new(false)).unwrap();
+    assert!(
+        report.contains("通用模型 ·") && report.contains("第 1 名　市"),
+        "{report}"
+    );
+    assert!(!report.contains("回退词典"), "{report}");
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    println!("{report}");
+}

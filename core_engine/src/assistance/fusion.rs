@@ -1,5 +1,6 @@
 //! One post-commit round. Adapters enqueue work, the session admits each
 //! response once and publishes an immutable order when the round closes.
+mod diagnostics;
 use super::{
     prediction::{fits_right, Lexicon},
     PredictionResponse, ProposalRequest, ScoreRequest, Unavailable,
@@ -30,21 +31,22 @@ impl Lane {
         }
     }
 
-    // Validation first-choice hits/displays, with Laplace smoothing. A
-    // proposal gives an order, not a cross-model logit. See prediction-fusion.md.
-    fn confidence(self, peak: Option<f32>) -> f32 {
-        let (hits, displays) = match self {
-            Self::Ngram => (60, 70),
-            Self::Neural if peak.is_some_and(|p| (0.5..=1.).contains(&p)) => (65, 82),
-            // No hits in 18 weak validation examples. Keep their diagnostics,
-            // without letting them promote a word or block dictionary fallback.
-            Self::Neural => return 0.,
-            Self::General => (1, 63),
+    // Validation hits/displays for the corresponding rank, Laplace-smoothed.
+    // An ambiguous suffix carries less evidence than a single continuation.
+    // Unobserved tail positions decay from the last calibrated rank.
+    fn confidence(self, peak: Option<f32>, count: usize, position: usize) -> f32 {
+        let (hits, displays, rank) = match self {
+            Self::Ngram if count == 1 => (55, 60, 1),
+            Self::Ngram if position == 1 => (10, 15, 1),
+            Self::Ngram => (5, 15, 2),
+            Self::Neural if !peak.is_some_and(|p| (0.65..=1.).contains(&p)) => return 0.,
+            Self::Neural if position == 1 => (65, 76, 1),
+            Self::Neural => (5, 16, 2),
+            Self::General => (1, 63, 1),
             Self::Dictionary => return 0.,
         };
-        (hits + 1) as f32 / (displays + 2) as f32
+        (hits + 1) as f32 / (displays + 2) as f32 * rank as f32 / position as f32
     }
-
     fn source(self) -> PredictionSource {
         match self {
             Self::General => PredictionSource::Model,
@@ -232,11 +234,16 @@ impl Round {
         right: Option<&str>,
         lexicon: Option<&Lexicon>,
     ) -> Report {
-        let wait_us = self.started.elapsed().as_micros() as u64;
+        let wait_us = self
+            .received
+            .values()
+            .map(|(_, time)| *time)
+            .max()
+            .unwrap_or(0);
         let mut lanes = Vec::new();
         let mut merged = BTreeMap::<String, Vec<Contribution>>::new();
         for (lane, (answer, elapsed_us)) in self.received {
-            let confidence = lane.confidence(answer.neural_peak);
+            let peak = answer.neural_peak;
             let words = if lane != Lane::General && right.is_none() {
                 Err(Unavailable::Capability)
             } else {
@@ -247,11 +254,13 @@ impl Round {
                 elapsed_us,
                 error: words.as_ref().err().copied(),
             });
-            for (i, text) in words.unwrap_or_default().into_iter().enumerate() {
+            let words = words.unwrap_or_default();
+            let count = words.len();
+            for (i, text) in words.into_iter().enumerate() {
                 merged.entry(text).or_default().push(Contribution {
                     lane,
                     position: i + 1,
-                    score: confidence / (i + 1) as f32,
+                    score: lane.confidence(peak, count, i + 1),
                 });
             }
         }

@@ -221,6 +221,9 @@ impl Network {
             .collect()
     }
     pub fn ranked(&self, left: &str, right: &str, minimum: u8) -> Vec<(String, f32)> {
+        if core_engine::assistance::prediction::ends_sentence(left) {
+            return Vec::new();
+        }
         let scores = self.probabilities(&self.hidden(&features(left, right)));
         let mut ranked: Vec<_> = self
             .words

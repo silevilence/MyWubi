@@ -142,7 +142,12 @@ impl PersonalPanel {
                         changed|=ui.radio_value(&mut settings.prediction_mode,mode,name).changed();
                     }
                 });
-                ui.small("轻量网络需要开启后台学习并更新个人模型。网络未就绪时可继续使用个人词频。");
+                if settings.prediction_mode != PredictionMode::Ngram {
+                    ui.small("训练轻量网络需要开启后台学习，保存设置后更新个人模型。");
+                    if settings.prediction_mode == PredictionMode::Neural {
+                        ui.small("仅用轻量网络时，网络未就绪就没有个人候选。想保留个人词频，请选「两路融合」。");
+                    }
+                }
             }
             changed|=ui.add(egui::Slider::new(&mut settings.max_mb,1..=128).text("记录容量 MB")).changed();
             changed|=ui.add(egui::Slider::new(&mut settings.retention_days,1..=3650).text("保留天数")).changed();

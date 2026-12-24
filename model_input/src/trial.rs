@@ -8,6 +8,47 @@ use std::{
 
 pub const GUIDE: &str = include_str!("../catalog/custom-model-guide.md");
 
+/// A settings sample owns a private endpoint on the child's anonymous pipes.
+/// It never connects to the live keyboard's named pipe or changes its model.
+pub fn preview_stdio(
+    mut input: impl std::io::BufRead,
+    mut output: impl std::io::Write,
+) -> std::io::Result<()> {
+    use std::io::{BufRead, Read};
+    let endpoint = crate::service::Endpoint::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input.by_ref().take(65538).read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if line.pop() != Some(b'\n') || line.len() > 65536 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        output.write_all(&endpoint.exchange(&line))?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+}
+
+#[test]
+fn preview_pipes_return_one_response_per_command_and_reject_oversized_input() {
+    let mut output = Vec::new();
+    preview_stdio(
+        b"{\"op\":\"Features\"}\n{\"op\":\"Status\"}\n".as_slice(),
+        &mut output,
+    )
+    .unwrap();
+    let replies: Vec<serde_json::Value> = output
+        .split(|b| *b == b'\n')
+        .filter(|s| !s.is_empty())
+        .map(|s| serde_json::from_slice(s).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["ok"], true);
+    assert_eq!(replies[1]["ok"], false);
+    assert!(preview_stdio(&vec![0; 65538][..], Vec::new()).is_err());
+}
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {

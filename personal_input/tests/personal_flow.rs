@@ -357,6 +357,11 @@ fn learned_network_handles_an_unseen_prefix_and_ignores_unconfirmed_labels() {
     let words = network.predict("我们明天去", "", 0);
     assert_eq!(words.first().map(String::as_str), Some("图书馆"));
     assert!(!words.contains(&"错误".into()));
+    for end in ['。', '！', '？', '\n'] {
+        assert!(network
+            .predict(&format!("我们明天去{end}"), "", 0)
+            .is_empty());
+    }
     assert!(!network
         .predict("我们明天去", "图书馆", 0)
         .contains(&"图书馆".into()));

@@ -238,15 +238,13 @@ pub fn intelligence(ui: &mut Ui, state: &mut AppState) {
     crate::ui_style::card(ui, "字词预测", |ui| {
         let mut prediction = state.config.prediction.enabled;
         if ui
-            .checkbox(&mut prediction, "上屏后显示字词预测（实验性）")
+            .checkbox(&mut prediction, "通用预测（含词典，实验性）")
             .changed()
         {
             state.config.prediction.enabled = prediction;
             state.mark_dirty();
         }
-        ui.small(
-        "通用模型可与个人预测同时运行，无合适候选时查本地词典。空格选第一项，数字键或点击选词，继续编码即忽略。默认关闭。",
-    );
+        ui.small("通用模型可与个人预测同时运行，无合适候选时查本地词典。空格选第一项，数字键或点击选词，继续编码即忽略。默认关闭。");
         let mut count = state.config.prediction_limit() as u8;
         if ui
             .add(egui::Slider::new(&mut count, 1..=10).text("最多显示的预测词数"))
@@ -267,6 +265,15 @@ pub fn intelligence(ui: &mut Ui, state: &mut AppState) {
         ui.small(
             "同词合并后按综合得分筛选，词典回退按匹配权重筛选。0 不额外筛选。分数不代表正确率。",
         );
+        if prediction
+            && state.config.prediction.model.is_some()
+            && state.config.prediction.min_confidence > 0
+        {
+            ui.small("仅由通用模型推荐的词得分较低。想保留这些词，建议先设为 0。");
+        }
+        state
+            .prediction_preview
+            .show(ui, &state.config_path, &state.config);
         if state.models.show(ui, &state.config_path, &mut state.config) {
             state.mark_dirty();
         }

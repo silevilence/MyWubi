@@ -1,8 +1,8 @@
 //! Replaceable one-slot prediction queue, shared by the two platform adapters.
 use crate::{learning, store::Store};
 use core_engine::assistance::{
-    fusion::Lane, PredictionResponse, ProposalResponse, RequestKey, ScoreRequest, Unavailable,
-    PROTOCOL_VERSION,
+    fusion::{Answer, Lane},
+    PredictionResponse, ProposalResponse, RequestKey, ScoreRequest, Unavailable, PROTOCOL_VERSION,
 };
 use std::{
     path::{Path, PathBuf},
@@ -172,6 +172,44 @@ pub struct Queues {
     neural: OnceLock<Option<Predictor>>,
 }
 impl Queues {
+    /// Enqueue the outstanding personal lanes. Each slot deduplicates timer ticks by request key.
+    pub fn submit_pending(
+        &self,
+        session: &core_engine::session::Session,
+        request: &ScoreRequest,
+    ) -> Vec<Answer> {
+        let mut failed = Vec::new();
+        for &lane in session
+            .pending_lanes()
+            .iter()
+            .filter(|lane| matches!(lane, Lane::Ngram | Lane::Neural))
+        {
+            match (self.get(lane), session.personal_store_path()) {
+                (Some(worker), Some(root)) => worker.submit(
+                    root,
+                    request.clone(),
+                    session.personal_right().map(str::to_owned),
+                ),
+                _ => failed.push(Answer::failed(lane, Unavailable::Load)),
+            }
+        }
+        failed
+    }
+    pub fn ready(&self, session: &core_engine::session::Session, key: RequestKey) -> Vec<Answer> {
+        session
+            .pending_lanes()
+            .iter()
+            .filter_map(|&lane| {
+                let done = self.get(lane)?.take_timed(key)?;
+                Some(Answer {
+                    lane,
+                    result: done.result,
+                    neural_peak: done.neural_peak,
+                })
+            })
+            .collect()
+    }
+
     pub fn get(&self, lane: Lane) -> Option<&Predictor> {
         let slot = match lane {
             Lane::Ngram => &self.ngram,

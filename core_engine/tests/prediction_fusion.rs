@@ -74,6 +74,19 @@ fn ranking_is_order_independent_merges_before_threshold_and_caps_after_filtering
             report.ranking[1].filtered,
             Some(Filter::Confidence)
         ));
+        let text = report.explanation();
+        for label in [
+            "个人词频",
+            "轻量网络",
+            "通用模型",
+            "学校",
+            "图书馆",
+            "第 1 名",
+            "低于最低置信度",
+            "并行等待",
+        ] {
+            assert!(text.contains(label), "{text}");
+        }
     }
     c.prediction.min_confidence = 0;
     let report = finish(
@@ -137,6 +150,9 @@ fn weak_network_and_missing_or_invalid_replies_leave_dictionary_fallback_availab
             Vec::new()
         };
         assert_eq!(!expected.is_empty(), fallback);
+        let details = report.explanation();
+        assert_eq!(details.contains("回退词典"), fallback);
+        assert!(details.contains("轻量网络把握不足"));
         assert_eq!(
             report
                 .visible()
@@ -192,6 +208,38 @@ fn scoring_needs_accepted_identities_and_personal_needs_context() {
             assert_eq!(report.lanes[2].error, Some(Unavailable::Uncalibrated));
         }
     }
+}
+
+#[test]
+fn network_can_break_a_close_personal_tie_but_not_override_clear_support() {
+    for (words, expected) in [(vec!["学校", "图书馆"], "图书馆"), (vec!["学校"], "学校")]
+    {
+        let report = finish(
+            &config(),
+            vec![
+                proposed(Lane::Ngram, &words),
+                proposed(Lane::Neural, &["图书馆", "学校"]),
+                Answer::failed(Lane::General, Unavailable::Timeout),
+            ],
+            Some(""),
+            None,
+        );
+        assert_eq!(report.visible().next().unwrap().text, expected);
+    }
+    let mut answer = proposed(Lane::Neural, &["学校"]);
+    answer.neural_peak = Some(0.6);
+    let report = finish(
+        &config(),
+        vec![
+            answer,
+            Answer::failed(Lane::Ngram, Unavailable::Empty),
+            proposed(Lane::General, &["图书馆"]),
+        ],
+        Some(""),
+        None,
+    );
+    assert_eq!(report.visible().next().unwrap().text, "图书馆");
+    assert_eq!(report.visible().count(), 1);
 }
 
 #[test]

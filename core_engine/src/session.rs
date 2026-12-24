@@ -656,7 +656,22 @@ impl Session {
             }
         }
     }
-    pub(crate) fn publish_predictions(&mut self) {
+    /// Build a detached session for an explicit test sample. Force dictionary-
+    /// only samples through the same report path without creating an edit.
+    pub fn prediction_preview(
+        runtime: &RuntimeSnapshot,
+        profile: BehaviorProfile,
+        prefix: &str,
+        right: &str,
+    ) -> (Self, std::time::Duration) {
+        let mut sample = Self::new(runtime, profile, HostContext::default());
+        sample.observe_personal_right(Some(right));
+        sample.observe_prefix(0, 0, Some(prefix));
+        let started = std::time::Instant::now();
+        sample.publish_predictions(true);
+        (sample, started.elapsed())
+    }
+    fn publish_predictions(&mut self, preview: bool) {
         if !(self.config.prediction.enabled || self.config.personal.predict)
             || !self.gate
             || self.context.purpose != InputPurpose::Text
@@ -671,7 +686,7 @@ impl Session {
         let lexicon = self.prediction_dict.prediction_for_input();
         let settings = &self.config.prediction;
         let asynchronous =
-            fusion::Lane::General.enabled(&self.config) || self.config.personal.predict;
+            preview || fusion::Lane::General.enabled(&self.config) || self.config.personal.predict;
         let items = if asynchronous {
             // A still-warming lexicon must not prevent an independent proposal.
             lexicon
@@ -1509,7 +1524,7 @@ impl Session {
                     _ => {}
                 }
                 if committed {
-                    self.publish_predictions();
+                    self.publish_predictions(false);
                 }
                 AckStatus::Published
             }

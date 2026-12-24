@@ -479,7 +479,14 @@ pub fn compare(samples: &[Sample], cancel: &AtomicBool, deadline: Instant) -> Re
         cancel,
         deadline,
     )?;
-    let selected = select_algorithm(&exact, &backoff);
+    // When the local validation slice cannot distinguish two useful models,
+    // the multi-order index can also handle a previously unseen prefix.
+    // Keep select_algorithm unchanged for the historical baseline replay.
+    let selected = if backoff.top3 > 0 && backoff.can_replace(&exact) {
+        Algorithm::Backoff
+    } else {
+        Algorithm::ExactSuffix
+    };
     let mut result = Comparison {
         exact,
         backoff,

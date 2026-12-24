@@ -104,6 +104,8 @@ enum Request {
         key: crate::assistance::RequestKey,
         answers: Vec<crate::assistance::fusion::Answer>,
         stop: Option<crate::assistance::Unavailable>,
+        #[serde(default)]
+        diagnostics: bool,
     },
     FinishPrediction {
         session: u64,
@@ -476,10 +478,23 @@ impl Registry {
                 key,
                 answers,
                 stop,
+                diagnostics,
             } => {
-                json!(self
+                use crate::assistance::fusion::Progress;
+                match self
                     .session(session)?
-                    .advance_prediction(key, answers, stop))
+                    .advance_prediction(key, answers, stop)
+                {
+                    Progress::Complete(report) if diagnostics => {
+                        let mut data = json!(&report);
+                        data["details"] = json!(report.explanation());
+                        json!({"state":"Complete","report":data})
+                    }
+                    Progress::Complete(report) => json!({"state":"Complete","report":{
+                        "source":report.source, "lanes":report.lanes, "wait_us":report.wait_us
+                    }}),
+                    other => json!(other),
+                }
             }
             Request::FinishPrediction {
                 session,
@@ -853,12 +868,8 @@ pub fn call_with_clock(bytes: &[u8], clock: Arc<dyn crate::shortcut_time::Clock>
                 config.validate_for(ValidationContext::Read).map_err(|e| err(5,e.to_string()))?;
                 let runtime = RuntimeBuilder::build(path, *config, BehaviorProfile::TouchV1, LoadPolicy::Reload)
                     .map_err(|e| err(5,e.message))?;
-                let mut sample = Session::new(&runtime,BehaviorProfile::TouchV1,HostContext::default());
-                sample.observe_personal_right(Some(&right));
-                sample.observe_prefix(0,0,Some(&prefix));
-                let start = std::time::Instant::now();
-                sample.publish_predictions();
-                let recall_us = start.elapsed().as_micros();
+                let (sample,recall) = Session::prediction_preview(&runtime,BehaviorProfile::TouchV1,&prefix,&right);
+                let recall_us = recall.as_micros();
                 let handle = REGISTRY.lock().insert(Object::Session(Box::new(sample)))?;
                 Ok(json!({"handle":handle,"recall_us":recall_us}))
             }

@@ -1,4 +1,6 @@
 //! Local paired replay for post-commit predictions. Emits aggregates only.
+#[path = "quality/calibration.rs"]
+mod calibration;
 #[path = "quality/corpus.rs"]
 mod corpus;
 #[path = "quality/metrics.rs"]
@@ -149,65 +151,15 @@ fn replay(
     });
     let mut validation = Groups::new(&data.train);
     if method == "calibrate" {
-        let index = algorithm
-            .map(|a| learning::replay_model(&data.train, a))
-            .transpose()?
-            .flatten()
-            .map(IndexedModel::new);
-        let network = Network::validated(&data.train);
-        let mut counts = std::collections::BTreeMap::<&str, [usize; 2]>::new();
-        let mut timeouts = 0;
-        for sample in &data.validation {
-            let mut observe = |lane: &'static str, word: &str| {
-                let pair = counts.entry(lane).or_default();
-                pair[0] += usize::from(word == sample.target);
-                pair[1] += 1;
-            };
-            if let Some(index) = &index {
-                if let Some(first) = index.predict(&sample.left, &sample.right, 0).first() {
-                    observe("Ngram", first);
-                }
-            }
-            if let Some(net) = &network {
-                if let Some((text, p)) = net.ranked(&sample.left, &sample.right, 0).first() {
-                    observe(
-                        if *p >= 0.5 {
-                            "NeuralStrong"
-                        } else {
-                            "NeuralWeak"
-                        },
-                        text,
-                    );
-                }
-            }
-            if let Some(worker) = worker {
-                request.key.request += 1;
-                request.key.context += 1;
-                request.prefix.clone_from(&sample.left);
-                request.candidates = lexicon
-                    .recall(&sample.left, 16)
-                    .into_iter()
-                    .map(|c| ScoringCandidate {
-                        id: c.id,
-                        text: c.text,
-                    })
-                    .collect();
-                let deadline = Instant::now() + Duration::from_millis(budget_ms.into());
-                worker.submit(request.clone())?;
-                match general_words(worker, &request, deadline) {
-                    Ok(words) => {
-                        if let Some(first) = words.first() {
-                            observe("General", first);
-                        }
-                    }
-                    Err(Unavailable::Timeout) => timeouts += 1,
-                    Err(Unavailable::LowConfidence | Unavailable::Empty) => (),
-                    Err(err) => return Err(err.into()),
-                }
-            }
-        }
-        report["validation_hits_and_displays"] = json!(counts);
-        report["timeouts"] = json!(timeouts);
+        let counts = calibration::measure(
+            &data.train,
+            &data.validation,
+            lexicon,
+            worker,
+            request,
+            budget_ms,
+        )?;
+        report["calibration"] = counts;
         return Ok(report);
     }
     let mut test = Groups::new(&data.train);
@@ -340,16 +292,19 @@ fn replay(
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [method, table, model, package, budget] = args.as_slice() else {
-        return Err("prediction_quality METHOD TABLE MODEL_DIR|- PACKAGE|- WAIT_MS".into());
+        return Err(
+            "prediction_quality METHOD TABLE MODEL_DIR|- PACKAGE|-|--transfer WAIT_MS".into(),
+        );
     };
     let budget = budget.parse()?;
     if !(1..=1000).contains(&budget) {
         return Err("expected 1..1000 ms".into());
     }
-    let data = if package == "-" {
-        Corpus::authored()?
-    } else {
-        Corpus::package(Path::new(package))?
+    let data = match package.as_str() {
+        "-" => Corpus::authored()?,
+        "--transfer" if method != "calibrate" => Corpus::transfer()?,
+        "--transfer" => return Err("external holdout cannot be used for calibration".into()),
+        _ => Corpus::package(Path::new(package))?,
     };
     let dictionary = Dictionary::load(table)?;
     let lexicon = dictionary.prediction_lexicon();
@@ -363,6 +318,9 @@ fn main() -> Result<()> {
     let mut report = replay(&data, lexicon, worker.as_ref(), method, budget)?;
     report["preload_ms"] = json!(preload_ms);
     report["authored"] = json!(package == "-");
+    if package == "--transfer" {
+        report["external_holdout"] = json!("generation-holdout.json");
+    }
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
@@ -389,6 +347,17 @@ mod tests {
                 "timeout":0.25,"first_p50_us":20.0,"first_p95_us":30.0
             })
         );
+    }
+
+    #[test]
+    fn external_transfer_never_calibrates_or_counts_stops_as_missing_words() {
+        let data = Corpus::transfer().unwrap();
+        assert!(data.validation.is_empty());
+        let report = replay(&data, &Lexicon::new(&[]), None, "only-ngram", 200).unwrap();
+        assert_eq!(report["test"]["all"]["samples"], 24);
+        assert_eq!(report["test"]["stops"]["samples"], 9);
+        let personal = replay(&data, &Lexicon::new(&[]), None, "no-general", 200).unwrap();
+        assert_eq!(personal["test"]["stops"]["false_positive"], 0.0);
     }
 
     #[test]
@@ -419,6 +388,18 @@ mod tests {
         let data = Corpus::authored().unwrap();
         let report = replay(&data, &Lexicon::new(&[]), None, "baseline", 200).unwrap();
         assert_eq!(report["split"], json!([300, 100, 100]));
+        // A tie on this training slice must not silently upgrade the historical reference.
+        assert_eq!(report["algorithm"], "ExactSuffix");
+        let current = replay(&data, &Lexicon::new(&[]), None, "only-ngram", 200).unwrap();
+        assert_eq!(current["algorithm"], "Backoff");
+        assert_eq!(
+            current["test"]["repeated"]["top1"],
+            report["test"]["repeated"]["top1"]
+        );
+        assert!(
+            current["test"]["new_context"]["top1"].as_f64().unwrap()
+                > report["test"]["new_context"]["top1"].as_f64().unwrap()
+        );
         let test = &report["test"];
         assert_eq!(test["all"]["samples"], 100);
         assert_eq!(test["sparse"]["samples"], 100);

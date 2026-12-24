@@ -168,6 +168,11 @@ fn word(value: &str) -> bool {
             .all(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}'))
 }
 
+/// Learned generators should not guess a continuation across a sentence break.
+pub fn ends_sentence(prefix: &str) -> bool {
+    prefix.ends_with(['。', '！', '？', '\n'])
+}
+
 /// Structural guard only. Linguistic word boundaries and stopping belong to the
 /// model-bound generation policy, not a dictionary membership test or token count.
 pub fn valid_proposal(prefix: &str, value: &str) -> bool {

@@ -13,6 +13,44 @@ pub struct Corpus {
 }
 
 impl Corpus {
+    /// A second domain held out from calibration. Reuse the checked-in
+    /// UD GSDSimp samples and their original one-reference or stop labels.
+    pub fn transfer() -> Result<Self> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("evaluation/generation-holdout.json");
+        let data: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        let mut corpus = Self::authored()?;
+        corpus.validation.clear();
+        corpus.test.clear();
+        for (index, item) in data["samples"]
+            .as_array()
+            .ok_or("missing holdout")?
+            .iter()
+            .enumerate()
+        {
+            let target = if item["should_stop"] == true {
+                ""
+            } else {
+                item["references"][0].as_str().ok_or("missing reference")?
+            };
+            corpus.test.push(Sample {
+                event: item["id"]
+                    .as_str()
+                    .ok_or("missing holdout identifier")?
+                    .into(),
+                sequence: index as u64,
+                session: "transfer".into(),
+                source: Source::Code,
+                time_ms: 0,
+                left: item["prefix"].as_str().ok_or("missing prefix")?.into(),
+                right: String::new(),
+                target: target.into(),
+                edit: String::new(),
+                weight: 1,
+            });
+        }
+        Ok(corpus)
+    }
+
     pub fn package(path: &Path) -> Result<Self> {
         let bytes = api::read_package(path)?;
         let password = std::env::var("MYWUBI_EVAL_PASSWORD").ok();

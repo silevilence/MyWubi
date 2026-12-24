@@ -60,6 +60,10 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
         LaunchedEffect(Unit) { model.refreshPersonalReadiness() }
         Text(model.personalReadiness.ifBlank { "正在读取个人模型状态…" },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        if (mode != "ngram") {
+            Text("训练轻量网络需要开启后台学习，保存设置后更新个人模型。", style = MaterialTheme.typography.bodySmall)
+            if (mode == "neural") Text("仅用轻量网络时，网络未就绪就没有个人候选。想保留个人词频，请选「两路融合」。")
+        }
     }
     SettingToggle("通用预测（含词典）", enabled, !model.busy) { model.change("prediction", "enabled", it) }
     Text(when {
@@ -88,9 +92,12 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
             value = draftConfidence.toFloat(), onValueChange = { draftConfidence = it.roundToInt() },
             onValueChangeFinished = { if (draftConfidence != confidence) model.change("prediction", "min_confidence", draftConfidence) },
             steps = 99, valueRange = 0f..100f, enabled = !model.busy)
-        Text("先过滤低分词，再限制数量。分数越高，显示越少。0 仅保留模型自带的筛选规则。")
+        Text("先过滤低分词，再限制数量。门槛越高，显示越少。设为 0 时不额外筛选。")
         Text("同一个词被多路推荐时会加分。最低置信度按合并后的得分筛选，词典回退按匹配权重筛选。得分不代表正确率。",
             style = MaterialTheme.typography.bodySmall)
+        if (enabled && selected != null && draftConfidence > 0) {
+            Text("仅由通用模型推荐的词得分较低。想保留这些词，建议先设为 0。")
+        }
     }
     PersonalSettings(model, config)
     HorizontalDivider()
@@ -142,13 +149,24 @@ private fun PredictionSample(model: SettingsModel, personal: Boolean, enabled: B
             OutlinedCard(Modifier.fillMaxWidth()) {
                 val report = model.predictionReport
                 val summary = report.substringBefore("\n\n各阶段耗时\n")
-                val details = report.substringAfter("\n\n各阶段耗时\n", "")
+                val stages = report.substringAfter("\n\n各阶段耗时\n", "")
+                val details = stages.substringBefore("\n\n单路与融合对照\n")
+                val ranking = stages.substringAfter("\n\n单路与融合对照\n", "")
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(summary, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     if (details.isNotBlank()) {
                         HorizontalDivider()
                         Text("各阶段耗时", style = MaterialTheme.typography.titleSmall)
                         Text(details, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (ranking.isNotBlank()) {
+                        SettingsDisclosure("单路与融合对照") {
+                            Text("各路先按原名次列出，分数为该路对合并结果的贡献。", style = MaterialTheme.typography.bodySmall)
+                            ranking.lineSequence().forEach { line ->
+                                Text(line, style = if (line == "最终排名") MaterialTheme.typography.titleSmall
+                                    else MaterialTheme.typography.bodyMedium)
+                            }
+                        }
                     }
                 }
             }

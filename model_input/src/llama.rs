@@ -181,7 +181,7 @@ impl LlamaScorer {
         control: &ComputeControl,
     ) -> Result<Vec<String>, Unavailable> {
         control.check()?;
-        if prefix.ends_with(['。', '！', '？', '\n']) {
+        if prediction::ends_sentence(prefix) {
             return Err(Unavailable::Empty);
         }
         self.prepare_generation(control)?;
