@@ -76,6 +76,8 @@ class PersonalHostTest {
             config.getJSONObject("personal").put("predict",true).put("learn",false).put("prediction_mode","ngram")
             save(config,store.readConfig().getLong("version"))
             val preview = PredictionPreview.run(store.configFile, config, "明天去", "", false)
+            // The next run starts fresh queue threads, while the read-only index stays warm.
+            assertFalse(PredictionWorkers(preview = true).personal("Close").getBoolean("value"))
             assertTrue(preview, preview.contains("图书馆") && preview.contains("个人预测 · 命中"))
             val warm = PredictionPreview.run(store.configFile, config, "明天去", "", false)
             assertTrue(warm, warm.contains("复用内存索引") && warm.contains("查询与排序") && warm.contains("图书馆"))

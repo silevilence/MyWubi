@@ -184,17 +184,26 @@ impl Queues {
             .iter()
             .filter(|lane| matches!(lane, Lane::Ngram | Lane::Neural))
         {
-            match (self.get(lane), session.personal_store_path()) {
-                (Some(worker), Some(root)) => worker.submit(
+            let Some(worker) = self.get(lane) else {
+                failed.push(Answer::failed(lane, Unavailable::Load));
+                continue;
+            };
+            if worker.has_request(request.key) {
+                continue;
+            }
+            if let Some(root) = session.personal_store_path() {
+                worker.submit(
                     root,
                     request.clone(),
                     session.personal_right().map(str::to_owned),
-                ),
-                _ => failed.push(Answer::failed(lane, Unavailable::Load)),
+                );
+            } else {
+                failed.push(Answer::failed(lane, Unavailable::Load));
             }
         }
         failed
     }
+    /// Drain completed answers for this request only, without waiting on a worker.
     pub fn ready(&self, session: &core_engine::session::Session, key: RequestKey) -> Vec<Answer> {
         session
             .pending_lanes()
@@ -210,6 +219,7 @@ impl Queues {
             .collect()
     }
 
+    /// Start a personal lane on first use. Other sources have no local worker.
     pub fn get(&self, lane: Lane) -> Option<&Predictor> {
         let slot = match lane {
             Lane::Ngram => &self.ngram,
@@ -218,6 +228,7 @@ impl Queues {
         };
         slot.get_or_init(|| Predictor::spawn(lane).ok()).as_ref()
     }
+    /// Cancel queued work without releasing the worker threads.
     pub fn invalidate(&self) {
         for slot in [&self.ngram, &self.neural] {
             if let Some(Some(worker)) = slot.get() {
@@ -225,17 +236,39 @@ impl Queues {
             }
         }
     }
+    /// The personal model version attached to this particular visible query.
     pub fn version(&self, query: core_engine::candidates::QueryRevision) -> Option<String> {
-        [&self.ngram, &self.neural].into_iter().find_map(|slot| {
-            let state = slot.get()?.as_ref()?.shared.0.lock().ok()?;
-            state
-                .version
-                .clone()
-                .filter(|_| state.key.is_some_and(|k| k.query == query))
-        })
+        [&self.ngram, &self.neural]
+            .into_iter()
+            .find_map(|slot| slot.get()?.as_ref()?.version_for(query))
+    }
+
+    /// Signal shutdown immediately on Android's UI thread. An in-progress
+    /// store read can finish off-thread but cannot publish to a new owner.
+    pub fn close_async(self) {
+        for slot in [self.ngram, self.neural] {
+            if let Some(mut worker) = slot.into_inner().flatten() {
+                // Drop still closes the queue and wakes the worker, without joining.
+                drop(worker.thread.take());
+            }
+        }
     }
 }
 impl Predictor {
+    fn has_request(&self, key: RequestKey) -> bool {
+        self.shared
+            .0
+            .lock()
+            .is_ok_and(|state| state.key == Some(key))
+    }
+
+    fn version_for(&self, query: core_engine::candidates::QueryRevision) -> Option<String> {
+        let state = self.shared.0.lock().ok()?;
+        (state.key?.query == query)
+            .then(|| state.version.clone())
+            .flatten()
+    }
+
     pub fn new() -> std::io::Result<Self> {
         Self::spawn(Lane::Ngram)
     }
@@ -270,15 +303,11 @@ impl Predictor {
                     current = Some(Arc::downgrade(&model));
                     let start = Instant::now();
                     let words = if lane == Lane::Neural {
-                        let network = model
-                            .index
-                            .0
-                            .network
-                            .as_ref()
-                            .ok_or(Unavailable::MissingModel)?;
-                        let ranked = network.ranked(&job.request.prefix, &right, job.minimum);
-                        neural_peak = ranked.first().map(|(_, p)| *p);
-                        ranked.into_iter().map(|(word, _)| word).collect()
+                        let network = model.index.network().ok_or(Unavailable::MissingModel)?;
+                        let (words, peak) =
+                            network.proposals(&job.request.prefix, &right, job.minimum);
+                        neural_peak = peak;
+                        words
                     } else {
                         model
                             .index
@@ -349,7 +378,7 @@ impl Predictor {
                 .upgrade()
                 .filter(|m| !m.retired.load(Ordering::Acquire))
             {
-                s.version = Some(active.index.0.version.clone());
+                s.version = Some(active.index.version().to_owned());
             } else {
                 done.result = Err(Unavailable::Cancelled);
             }

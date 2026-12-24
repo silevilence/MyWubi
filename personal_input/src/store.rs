@@ -119,6 +119,7 @@ impl Store {
             &self.root.join("prediction.rev"),
             crate::identity()?.as_bytes(),
         )?;
+        core_engine::assistance::fusion::revoke_personal(&self.root);
         crate::predictor::evict(&self.root);
         Ok(())
     }

@@ -74,7 +74,7 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
         else -> "打开任意一项即可测试。个人数据收集和学习仍由你单独控制。"
     }, style = MaterialTheme.typography.bodyMedium)
 
-    PredictionSample(model, personal, personal || enabled)
+    PredictionSample(model, personal || enabled)
     SettingsDisclosure("候选筛选") {
         var draftCount by remember(count) { mutableIntStateOf(count) }
         var draftConfidence by remember(confidence) { mutableIntStateOf(confidence) }
@@ -120,7 +120,7 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
 }
 
 @Composable
-private fun PredictionSample(model: SettingsModel, personal: Boolean, enabled: Boolean) {
+private fun PredictionSample(model: SettingsModel, enabled: Boolean) {
     val focus = LocalFocusManager.current
     val keyboard = KeyboardOptions(platformImeOptions = PlatformImeOptions(privateImeOptions = PREDICTION_SAMPLE_FIELD))
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -131,7 +131,7 @@ private fun PredictionSample(model: SettingsModel, personal: Boolean, enabled: B
             }
         }, keyboardOptions = keyboard, label = { Text("光标前的文字") }, singleLine = true, enabled = !model.busy,
             modifier = Modifier.fillMaxWidth())
-        if (personal) OutlinedTextField(value = model.sampleRight, onValueChange = {
+        OutlinedTextField(value = model.sampleRight, onValueChange = {
             if (it.codePointCount(0, it.length) <= 256) {
                 model.sampleRight = it
                 model.clearPredictionReport()
@@ -141,30 +141,24 @@ private fun PredictionSample(model: SettingsModel, personal: Boolean, enabled: B
         Button(enabled = enabled && !model.busy && model.samplePrefix.isNotBlank(),
             onClick = {
                 focus.clearFocus()
-                model.previewPrediction(model.samplePrefix, if (personal) model.sampleRight else "")
+                model.previewPrediction(model.samplePrefix, model.sampleRight)
             }) { Text(if (model.previewRunning) "正在测试…" else "测试预测") }
         Text("按页面上的设置测试，未保存也能试。测试不会修改键盘配置。",
             style = MaterialTheme.typography.bodySmall)
-        if (model.predictionReport.isNotEmpty()) {
+        model.preview?.let { report ->
             OutlinedCard(Modifier.fillMaxWidth()) {
-                val report = model.predictionReport
-                val summary = report.substringBefore("\n\n各阶段耗时\n")
-                val stages = report.substringAfter("\n\n各阶段耗时\n", "")
-                val details = stages.substringBefore("\n\n单路与融合对照\n")
-                val ranking = stages.substringAfter("\n\n单路与融合对照\n", "")
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(summary, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    if (details.isNotBlank()) {
+                    Text(report.summary, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    if (report.stages.isNotBlank()) {
                         HorizontalDivider()
                         Text("各阶段耗时", style = MaterialTheme.typography.titleSmall)
-                        Text(details, style = MaterialTheme.typography.bodyMedium)
+                        Text(report.stages, style = MaterialTheme.typography.bodyMedium)
                     }
-                    if (ranking.isNotBlank()) {
+                    if (report.details.isNotBlank()) {
                         SettingsDisclosure("单路与融合对照") {
                             Text("各路先按原名次列出，分数为该路对合并结果的贡献。", style = MaterialTheme.typography.bodySmall)
-                            ranking.lineSequence().forEach { line ->
-                                Text(line, style = if (line == "最终排名") MaterialTheme.typography.titleSmall
-                                    else MaterialTheme.typography.bodyMedium)
+                            report.details.lineSequence().forEach { line ->
+                                Text(line, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }

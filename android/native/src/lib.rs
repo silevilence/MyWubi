@@ -5,8 +5,12 @@ static PERSONAL_CAPTURE: std::sync::OnceLock<personal_input::capture_endpoint::E
     std::sync::OnceLock::new();
 use core_engine::assistance::fusion::Lane;
 use personal_input::predictor::Queues;
-static PERSONAL_PREDICTOR: std::sync::LazyLock<Queues> = std::sync::LazyLock::new(Queues::default);
-static SAMPLE_PREDICTOR: std::sync::LazyLock<Queues> = std::sync::LazyLock::new(Queues::default);
+use std::sync::Mutex;
+
+// Only Submit creates workers. Invalidating an idle or closed session must
+// not restart it. The settings preview and the keyboard close independently.
+static PERSONAL_PREDICTOR: Mutex<Option<Queues>> = Mutex::new(None);
+static SAMPLE_PREDICTOR: Mutex<Option<Queues>> = Mutex::new(None);
 static PERSONAL_LEARNING: std::sync::OnceLock<Option<personal_input::background::Worker>> =
     std::sync::OnceLock::new();
 
@@ -55,7 +59,8 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
                 serde_json::to_value(worker.status()).ok()?
             }
             "Submit" => {
-                let worker = predictor.get(lane)?;
+                let mut queues = predictor.lock().ok()?;
+                let worker = queues.get_or_insert_with(Queues::default).get(lane)?;
                 worker.submit_filtered(
                     std::path::PathBuf::from(request["root"].as_str()?),
                     serde_json::from_value(request["request"].clone()).ok()?,
@@ -65,19 +70,31 @@ pub extern "system" fn Java_org_mywubi_NativeBridge_personalRuntime(
                 serde_json::Value::Null
             }
             "Poll" => {
-                let worker = predictor.get(lane)?;
-                let done = worker.take_timed(serde_json::from_value(request["key"].clone()).ok()?);
-                serde_json::to_value(done.map(|d| {
+                let queues = predictor.lock().ok()?;
+                let key = serde_json::from_value(request["key"].clone()).ok()?;
+                let result = queues.as_ref().and_then(|queues| {
+                    let worker = queues.get(lane)?;
+                    let d = worker.take_timed(key)?;
                     version = worker.version();
                     peak = d.neural_peak;
                     timing = Some(d.timing);
-                    d.result
-                }))
-                .ok()?
+                    Some(d.result)
+                });
+                serde_json::to_value(result).ok()?
             }
             "Invalidate" => {
-                predictor.invalidate();
+                if let Some(queues) = predictor.lock().ok()?.as_ref() {
+                    queues.invalidate();
+                }
                 serde_json::Value::Null
+            }
+            "Close" => {
+                let queues = predictor.lock().ok()?.take();
+                let active = queues.is_some();
+                if let Some(queues) = queues {
+                    queues.close_async();
+                }
+                serde_json::Value::Bool(active)
             }
             _ => return None,
         };

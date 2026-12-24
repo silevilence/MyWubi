@@ -49,6 +49,30 @@ impl Lexicon {
             .collect()
     }
 
+    /// The synchronous path uses the same pool and gates as fusion fallback.
+    pub(crate) fn recall_for_context(
+        &self,
+        prefix: &str,
+        right: Option<&str>,
+        limit: usize,
+        minimum: u8,
+    ) -> Vec<Candidate> {
+        self.recall_scored(prefix, 64, 0)
+            .into_iter()
+            .filter(|(item, score)| {
+                score * 100. >= f32::from(minimum) && fits_right(&item.text, right.unwrap_or(""))
+            })
+            .take(limit)
+            .enumerate()
+            .map(|(id, (mut item, _))| {
+                item.id = CandidateId(id);
+                item
+            })
+            .collect()
+    }
+
+    /// Lexical support in [0, 1], normalized before applying a percentage
+    /// threshold or truncating the result in dictionary order.
     pub fn recall_scored(&self, prefix: &str, limit: usize, minimum: u8) -> Vec<(Candidate, f32)> {
         if limit == 0 {
             return Vec::new();

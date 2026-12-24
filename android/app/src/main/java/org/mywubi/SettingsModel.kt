@@ -33,24 +33,25 @@ class SettingsModel(application: Application) : AndroidViewModel(application) {
     var samplePrefix by mutableStateOf("北京")
     var sampleRight by mutableStateOf("")
     var previewRunning by mutableStateOf(false); private set
-    var predictionReport by mutableStateOf(""); private set
+    internal var preview by mutableStateOf<PreviewReport?>(null); private set
+    val predictionReport get() = preview?.toString().orEmpty()
 
-    fun clearPredictionReport() { predictionReport = "" }
+    fun clearPredictionReport() { preview = null }
 
     fun previewPrediction(prefix: String, right: String) {
         if (busy) return
         val sample = JSONObject(config?.toString() ?: return)
         val label = if (dirty) "当前草稿" else "已保存设置"
         previewRunning = true
-        predictionReport = ""
+        preview = null
         work(onError = {
             previewRunning = false
-            predictionReport = "测试失败，请检查码表和预测配置"
+            preview = PreviewReport("测试失败，请检查码表和预测配置")
         }) {
-            val report = PredictionPreview.run(store.configFile, sample, prefix, right, predictionLimited(app))
+            val report = PredictionPreview.sample(store.configFile, sample, prefix, right, predictionLimited(app))
             val publish: () -> Unit = {
                 previewRunning = false
-                predictionReport = "$label · ${predictionPath(sample)}\n$report"
+                preview = report.copy(summary = "$label · ${predictionPath(sample)}\n${report.summary}")
             }
             publish
         }

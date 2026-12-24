@@ -4,6 +4,15 @@ import android.os.SystemClock
 import org.json.JSONObject
 import java.io.File
 
+/** Sections are independent of localized headings and blank lines in a report. */
+internal data class PreviewReport(val summary: String, val stages: String = "", val details: String = "") {
+    override fun toString() = buildString {
+        append(summary)
+        if (stages.isNotBlank()) append("\n\n各阶段耗时\n").append(stages)
+        if (details.isNotBlank()) append("\n\n单路与融合对照\n").append(details)
+    }
+}
+
 /** Caller runs on the settings worker. No live session, editor, capture or saved config changes. */
 internal object PredictionPreview {
     private fun duration(us: Long) = when {
@@ -53,8 +62,11 @@ internal object PredictionPreview {
         }
     }
 
+    fun run(file: File, config: JSONObject, prefix: String, right: String, limited: Boolean): String =
+        sample(file, config, prefix, right, limited).toString()
+
     @Synchronized
-    fun run(file: File, config: JSONObject, prefix: String, right: String, limited: Boolean): String {
+    fun sample(file: File, config: JSONObject, prefix: String, right: String, limited: Boolean): PreviewReport {
         val start = SystemClock.elapsedRealtimeNanos()
         val general = config.getJSONObject("prediction")
         val hasModel = general.optBoolean("enabled") && !general.isNull("model")
@@ -113,13 +125,13 @@ internal object PredictionPreview {
                 val report = outcome?.report
                 val lanes = report?.optJSONArray("lanes")
                 val parallel = (0 until (lanes?.length() ?: 0)).count { lanes?.optJSONObject(it)?.optString("lane") != "Dictionary" }
-                return buildString {
+                val summary = buildString {
                     appendLine("候选　${words.ifEmpty { "无" }}")
                     appendLine(path.replace(" ∥ ", "\n").replace(" → ", "\n→ "))
                     if (parallel > 0 && report != null) appendLine("并行等待 ${report.time("wait_us")}")
                     appendLine("预测 ${duration(predictionUs)}　总计 ${duration((end - start) / 1000)}")
-                    appendLine()
-                    appendLine("各阶段耗时")
+                }.trimEnd()
+                val stages = buildString {
                     if (hasModel && !limited) appendLine("模型配置 ${duration((configuredAt - start) / 1000)}")
                     append(preparation)
                     appendLine("准备测试环境 ${duration(setupUs)}")
@@ -132,14 +144,13 @@ internal object PredictionPreview {
                         appendLine()
                         if (parallel > 1) appendLine(if (parallel == 3) "三路同时运行，耗时不相加。" else "两路同时运行，耗时不相加。")
                         append("预测用时包含等待结果的时间，分项仅列已完成的步骤。")
-                        report?.optString("details")?.takeIf { it.isNotBlank() }?.let {
-                            append("\n\n单路与融合对照\n").append(it)
-                        }
                     }
                 }.trimEnd()
+                return PreviewReport(summary, stages, report?.optString("details").orEmpty())
             }
         } finally {
             workers.invalidate()
+            runCatching { workers.personal("Close") }
             if (hasModel) runCatching { workers.model("Close") }
         }
     }

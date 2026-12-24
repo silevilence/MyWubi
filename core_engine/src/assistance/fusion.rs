@@ -1,17 +1,29 @@
 //! One post-commit round. Adapters enqueue work, the session admits each
 //! response once and publishes an immutable order when the round closes.
 mod diagnostics;
+mod revision;
 use super::{
     prediction::{fits_right, Lexicon},
     PredictionResponse, ProposalRequest, ScoreRequest, Unavailable,
 };
 use crate::{personal::PredictionMode, session::PredictionSource, Config};
+pub use revision::revoke_personal;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
+/// Reject diffuse classifier output equally in model validation and live fusion.
+pub fn neural_admitted(peak: Option<f32>) -> bool {
+    peak.is_some_and(|p| (0.65..=1.).contains(&p))
+}
+
+/// One source of post-commit suggestions. The dictionary is fallback-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Lane {
     Ngram,
@@ -21,6 +33,7 @@ pub enum Lane {
 }
 
 impl Lane {
+    /// Whether configuration allows this source, regardless of model availability.
     pub fn enabled(self, config: &Config) -> bool {
         let personal = &config.personal;
         match self {
@@ -39,7 +52,7 @@ impl Lane {
             Self::Ngram if count == 1 => (55, 60, 1),
             Self::Ngram if position == 1 => (10, 15, 1),
             Self::Ngram => (5, 15, 2),
-            Self::Neural if !peak.is_some_and(|p| (0.65..=1.).contains(&p)) => return 0.,
+            Self::Neural if !neural_admitted(peak) => return 0.,
             Self::Neural if position == 1 => (65, 76, 1),
             Self::Neural => (5, 16, 2),
             Self::General => (1, 63, 1),
@@ -56,6 +69,7 @@ impl Lane {
     }
 }
 
+/// One worker reply. Only the neural lane supplies a peak probability in [0, 1].
 #[derive(Deserialize)]
 pub struct Answer {
     pub lane: Lane,
@@ -65,6 +79,7 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// Mark a lane as finished without a usable response.
     pub fn failed(lane: Lane, error: Unavailable) -> Self {
         Self {
             lane,
@@ -118,18 +133,22 @@ impl Answer {
     }
 }
 
+/// Outcome and time in microseconds from round start to collection.
 #[derive(Serialize)]
 pub struct Branch {
     pub lane: Lane,
     pub elapsed_us: u64,
     pub error: Option<Unavailable>,
 }
+/// A source's one-based position and calibrated support in [0, 1].
 #[derive(Serialize)]
 pub struct Contribution {
     pub lane: Lane,
     pub position: usize,
     pub score: f32,
 }
+/// A merged word with combined support in [0, 1]. Only visible words have
+/// a one-based rank. Filtered words retain their original contributions.
 #[derive(Serialize)]
 pub struct Ranked {
     pub text: String,
@@ -138,6 +157,7 @@ pub struct Ranked {
     pub rank: Option<usize>,
     pub filtered: Option<Filter>,
 }
+/// Why a proposed word was excluded from the displayed list.
 #[derive(Serialize)]
 pub enum Filter {
     WeakNeural,
@@ -147,6 +167,7 @@ pub enum Filter {
 }
 
 impl Ranked {
+    /// Winning source used to attribute acceptance of this specific word.
     pub fn source(&self) -> PredictionSource {
         self.contributions
             .iter()
@@ -155,6 +176,8 @@ impl Ranked {
     }
 }
 
+/// Immutable outcome. Parallel wait is measured in microseconds up to the
+/// last collected answer, excluding fusion and any dictionary fallback.
 #[derive(Serialize)]
 pub struct Report {
     pub source: PredictionSource,
@@ -163,10 +186,12 @@ pub struct Report {
     pub wait_us: u64,
 }
 impl Report {
+    /// Visible words in final selection order.
     pub fn visible(&self) -> impl Iterator<Item = &Ranked> {
         self.ranking.iter().filter(|item| item.rank.is_some())
     }
 }
+/// Polling result. Stale requests cannot change a newer view.
 #[derive(Serialize)]
 #[serde(tag = "state", content = "report")]
 pub enum Progress {
@@ -175,14 +200,17 @@ pub enum Progress {
     Complete(Report),
 }
 
+/// Collects one reply per active lane under a shared deadline.
 pub struct Round {
     started: Instant,
     pub(crate) deadline: Instant,
     pending: Vec<Lane>,
     received: BTreeMap<Lane, (Answer, u64)>,
+    revoked: Option<Arc<AtomicBool>>,
 }
 
 impl Round {
+    /// Start the configured clock before dispatching any work.
     pub fn new(config: &Config) -> Self {
         let started = Instant::now();
         Self {
@@ -193,9 +221,15 @@ impl Round {
                 .filter(|l| l.enabled(config))
                 .collect(),
             received: BTreeMap::new(),
+            revoked: None,
         }
     }
 
+    pub(crate) fn watch_profile(&mut self, profile: std::path::PathBuf) {
+        self.revoked = Some(revision::subscribe(profile));
+    }
+
+    /// Lanes still awaiting their first on-time reply.
     pub fn pending(&self) -> &[Lane] {
         &self.pending
     }
@@ -227,6 +261,7 @@ impl Round {
         self.pending.is_empty()
     }
 
+    /// Consume a closed round and apply validation, fusion and display limits once.
     pub fn finish(
         self,
         request: &ScoreRequest,
@@ -242,9 +277,14 @@ impl Round {
             .unwrap_or(0);
         let mut lanes = Vec::new();
         let mut merged = BTreeMap::<String, Vec<Contribution>>::new();
+        let revoked = self
+            .revoked
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
         for (lane, (answer, elapsed_us)) in self.received {
             let peak = answer.neural_peak;
-            let words = if lane != Lane::General && right.is_none() {
+            let words = if revoked && matches!(lane, Lane::Ngram | Lane::Neural) {
+                Err(Unavailable::Cancelled)
+            } else if lane != Lane::General && right.is_none() {
                 Err(Unavailable::Capability)
             } else {
                 answer.words(request, config)

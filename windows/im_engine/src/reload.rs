@@ -29,14 +29,53 @@ fn paths(runtime: &RuntimeSnapshot) -> Vec<PathBuf> {
     paths
 }
 
+fn personal_root(runtime: &RuntimeSnapshot) -> Option<PathBuf> {
+    runtime
+        .config
+        .personal
+        .predict
+        .then(|| core_engine::config_path::personal_store_path(&runtime.config_path))?
+}
+
+// A portable configuration can keep its personal store outside the config
+// directory. Watch that store too, without making journal writes reload tables.
+fn watch_targets(runtime: &RuntimeSnapshot, targets: &[PathBuf]) -> Vec<PathBuf> {
+    let mut all = targets.to_vec();
+    if let Some(root) = personal_root(runtime) {
+        if root.is_dir() || root.parent().is_some_and(Path::is_dir) {
+            all.push(root.join("prediction.rev"));
+        }
+    }
+    all
+}
+
+fn revision_changed(event: &Event, root: &Path) -> bool {
+    event_matches(event, &[root.join("prediction.rev")])
+}
+
 fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>) -> notify::Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut watcher: RecommendedWatcher = notify::recommended_watcher(move |result| {
-        let _ = tx.send(result);
-    })?;
+    let current = runtime.clone();
+    let mut watcher: RecommendedWatcher =
+        notify::recommended_watcher(move |result: notify::Result<Event>| {
+            // Do this before the reload debounce: a general answer may arrive while
+            // the settings process clears history or rolls back the personal model.
+            if let Ok(event) = &result {
+                if let Some(root) = personal_root(&current.load()) {
+                    if revision_changed(event, &root) {
+                        core_engine::assistance::fusion::revoke_personal(&root);
+                    }
+                }
+            }
+            let _ = tx.send(result);
+        })?;
     let mut targets = paths(&runtime.load());
     let mut watched = BTreeSet::new();
-    update_watches(&mut watcher, &mut watched, &targets);
+    update_watches(
+        &mut watcher,
+        &mut watched,
+        &watch_targets(&runtime.load(), &targets),
+    );
     while let Ok(result) = rx.recv() {
         let event = match result {
             Ok(event) => event,
@@ -88,7 +127,11 @@ fn watch_loop(runtime: Arc<ArcSwap<RuntimeSnapshot>>) -> notify::Result<()> {
             }
             Err(err) => log::error!("[reload] 重载失败，继续保留旧快照: {err}"),
         }
-        update_watches(&mut watcher, &mut watched, &targets);
+        update_watches(
+            &mut watcher,
+            &mut watched,
+            &watch_targets(&runtime.load(), &targets),
+        );
     }
     Ok(())
 }
@@ -195,6 +238,21 @@ mod tests {
     use super::*;
     use core_engine::{Config, Dictionary};
     use std::path::PathBuf;
+
+    #[test]
+    fn a_profile_revision_cancels_answers_without_reloading_tables() {
+        use notify::{event::ModifyKind, EventKind};
+        let mut runtime = runtime_snapshot();
+        runtime.config.personal.predict = true;
+        let root = personal_root(&runtime).unwrap();
+        let write =
+            |name: &str| Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join(name));
+        let event = write("prediction.rev");
+        assert!(revision_changed(&event, &root));
+        assert!(!revision_changed(&write("journal.json"), &root));
+        assert!(!revision_changed(&event, &root.with_file_name("other")));
+        assert!(!event_requires_reload(&event, &runtime));
+    }
 
     #[test]
     fn appearance_fast_path_normalizes_windows_paths_but_keeps_resource_changes() {

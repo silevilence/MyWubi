@@ -198,7 +198,7 @@ impl InputSession {
     pub fn pump_prediction(&self) -> bool {
         self.prepare_model();
         let mut core = self.core.lock();
-        let Some(request) = core.prediction_request() else {
+        let Some(request) = core.pending_prediction_request() else {
             self.personal_predictor.invalidate();
             if let Some(client) = self.model.lock().as_ref() {
                 if Lane::General.enabled(core.config()) {
@@ -209,22 +209,24 @@ impl InputSession {
             }
             return false;
         };
+        let key = request.key;
         let mut answers = Vec::new();
         if !core.prediction_overdue() {
             // Enqueue all outstanding lanes first. Repeated timer ticks reuse
             // the same jobs, then collect any newly completed answers.
-            answers = self.personal_predictor.submit_pending(&core, &request);
+            answers = self.personal_predictor.submit_pending(&core, request);
             if core.pending_lanes().contains(&Lane::General) {
                 let mut slot = self.model.lock();
                 if slot.is_none() {
                     *slot = crate::model_client::Client::new().ok();
                 }
                 if let Some(client) = slot.as_ref() {
-                    client.submit(
-                        core.model_store_path(),
-                        core.config().prediction.for_recall(),
-                        request.clone(),
-                    );
+                    client.submit(request, || {
+                        (
+                            core.model_store_path(),
+                            core.config().prediction.for_recall(),
+                        )
+                    });
                     if let Some(result) = client.take(request.key) {
                         answers.push(Answer {
                             lane: Lane::General,
@@ -239,7 +241,7 @@ impl InputSession {
             answers.extend(self.personal_predictor.ready(&core, request.key));
         }
         let changed = matches!(
-            core.advance_prediction(request.key, answers, None),
+            core.advance_prediction(key, answers, None),
             Progress::Complete(_)
         );
         if changed {
@@ -256,7 +258,7 @@ impl InputSession {
                 client.invalidate();
             }
         }
-        core.prediction_request().is_some()
+        core.waiting_for_prediction()
     }
     fn observe_display(&self, core: &Session, data: &CandidateData) {
         if let Some(capture) = self.personal.lock().as_mut().filter(|c| c.enabled()) {

@@ -11,6 +11,7 @@ const HIDDEN: usize = 16;
 const CLASSES: usize = 128;
 const MAX_TRAIN: usize = 2048;
 
+/// Small CPU classifier whose output labels are confirmed personal phrases.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Network {
     embeddings: Vec<[f32; HIDDEN]>,
@@ -77,8 +78,11 @@ impl Network {
                 continue;
             }
             let observe = |net: &Self, metrics: &mut learning::Metrics| {
-                let words = net.predict(&sample.left, &sample.right, 0);
+                let (words, peak) = net.proposals(&sample.left, &sample.right, 0);
                 metrics.samples += 1;
+                if !core_engine::assistance::fusion::neural_admitted(peak) {
+                    return;
+                }
                 metrics.top1 += usize::from(words.first() == Some(&sample.target));
                 metrics.top3 += usize::from(words.contains(&sample.target));
                 metrics.covered += usize::from(!words.is_empty());
@@ -97,6 +101,7 @@ impl Network {
         Self::fit(history, cancel, deadline)
     }
 
+    /// Fit a raw classifier for evaluation. Use validated training for deployment.
     pub fn train(history: &[Sample]) -> Option<Self> {
         Self::fit(
             history,
@@ -214,12 +219,18 @@ impl Network {
                 .flatten()
                 .all(|x| x.is_finite())
     }
+    /// Raw top words at the given percentage floor, without the fusion gate.
     pub fn predict(&self, left: &str, right: &str, minimum: u8) -> Vec<String> {
-        self.ranked(left, right, minimum)
-            .into_iter()
-            .map(|(text, _)| text)
-            .collect()
+        self.proposals(left, right, minimum).0
     }
+    /// Return words and the strongest eligible probability in a single inference.
+    pub fn proposals(&self, left: &str, right: &str, minimum: u8) -> (Vec<String>, Option<f32>) {
+        let ranked = self.ranked(left, right, minimum);
+        let peak = ranked.first().map(|(_, probability)| *probability);
+        (ranked.into_iter().map(|(text, _)| text).collect(), peak)
+    }
+    /// Up to three raw words and probabilities in [0, 1], above chance and
+    /// at or above the requested percentage floor.
     pub fn ranked(&self, left: &str, right: &str, minimum: u8) -> Vec<(String, f32)> {
         if core_engine::assistance::prediction::ends_sentence(left) {
             return Vec::new();
@@ -243,6 +254,7 @@ impl Network {
             .map(|(word, probability)| (word.clone(), probability))
             .collect()
     }
+    /// In-memory weight bytes, excluding labels and serialization overhead.
     pub fn parameter_bytes(&self) -> usize {
         (self.embeddings.len() + self.output.len()) * HIDDEN * std::mem::size_of::<f32>()
     }

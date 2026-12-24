@@ -629,6 +629,36 @@ fn prediction_commit_keeps_the_entire_confirmed_prefix() {
     }
 }
 
+#[test]
+fn dictionary_preview_and_live_input_both_skip_text_already_after_the_caret() {
+    use core_engine::assistance::fusion::Progress;
+    for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
+        let mut r = runtime(true, 1);
+        r.config.prediction.display_limit = 2;
+        let existing = r.dict.prediction_lexicon().recall("北京", 1)[0]
+            .text
+            .clone();
+        let mut live = Session::new(&r, profile, HostContext::default());
+        live.observe_personal_right(Some(&existing));
+        apply(&mut live, Action::InsertLiteral("北京".into()));
+        let (mut preview, _) = Session::prediction_preview(&r, profile, "北京", &existing);
+        let key = preview.prediction_request().unwrap().key;
+        assert!(matches!(
+            preview.advance_prediction(key, vec![], None),
+            Progress::Complete(_)
+        ));
+        let words = |s: &Session| {
+            s.candidate_window(0, 10)
+                .candidates
+                .into_iter()
+                .map(|c| c.text)
+                .collect::<Vec<_>>()
+        };
+        assert!(!words(&live).contains(&existing));
+        assert_eq!(words(&live), words(&preview));
+        assert_eq!(words(&live).len(), 2);
+    }
+}
 fn three_routes(profile: BehaviorProfile) -> Session {
     let mut r = runtime(true, 1);
     r.config.personal.predict = true;

@@ -916,7 +916,11 @@ class MyWubiService : InputMethodService() {
         if ((!state.optBoolean("prediction_enabled") && !state.optBoolean("personal_prediction_enabled")) || editor.ownsPreedit) return
         if (!inputPolicy.allowsAssistance || hasSelection) { invalidatePrediction(); return }
         val before = try { connection?.getTextBeforeCursor(512, 0)?.toString()?.let(PredictionPrefix::bounded) } catch (_: RuntimeException) { null }
-        val right = if(state.optBoolean("personal_prediction_enabled")) try {connection?.getTextAfterCursor(512,0)?.toString()}catch(_:RuntimeException){null} else null
+        // A proposal is at most 16 code points, or 32 UTF-16 units.
+        val rightLimit = if (state.optBoolean("personal_prediction_enabled")) 512 else 32
+        val right = try {
+            connection?.getTextAfterCursor(rightLimit, 0)?.toString()
+        } catch (_: RuntimeException) { null }
         NativeBridge.call("PredictionContext", "session" to s.value, "editor" to editorEpoch,
             "epoch" to editorEpoch, "prefix" to before, "right" to right, "invalidate" to false)
     }

@@ -695,8 +695,9 @@ impl Session {
                 })
                 .unwrap_or_default()
         } else if let Some(lexicon) = lexicon {
-            lexicon.recall_filtered(
+            lexicon.recall_for_context(
                 self.prefix.prefix(),
+                self.personal_right.as_deref(),
                 self.config.prediction_limit(),
                 settings.min_confidence,
             )
@@ -731,7 +732,13 @@ impl Session {
                         })
                         .collect(),
                 };
-                self.prediction_wait = Some((request, fusion::Round::new(&self.config)));
+                let mut round = fusion::Round::new(&self.config);
+                if self.config.personal.predict {
+                    if let Some(profile) = self.personal_store_path() {
+                        round.watch_profile(profile);
+                    }
+                }
+                self.prediction_wait = Some((request, round));
                 self.view = SessionView::default();
             } else {
                 self.view = prediction.view();
@@ -739,11 +746,13 @@ impl Session {
             self.prediction = Some(prediction);
         }
     }
-    /// A snapshot of pending model work; adapters enqueue it once off the input path.
+    /// Borrow the current work for inexpensive repeated polling on the input path.
+    pub fn pending_prediction_request(&self) -> Option<&assistance::ScoreRequest> {
+        self.prediction_wait.as_ref().map(|(request, _)| request)
+    }
+    /// An owned snapshot for adapters that move the request off the input path.
     pub fn prediction_request(&self) -> Option<crate::assistance::ScoreRequest> {
-        self.prediction_wait
-            .as_ref()
-            .map(|(request, _)| request.clone())
+        self.pending_prediction_request().cloned()
     }
     pub fn model_store_path(&self) -> std::path::PathBuf {
         crate::config_path::model_store_path(&self.resources.config_path)
@@ -755,7 +764,9 @@ impl Session {
         self.personal_right.as_deref()
     }
     pub fn observe_personal_right(&mut self, right: Option<&str>) {
-        if self.config.personal.predict && self.personal_right.as_deref() != right {
+        if (self.config.personal.predict || self.config.prediction.enabled)
+            && self.personal_right.as_deref() != right
+        {
             self.clear_prediction_context();
         }
         self.personal_right = right.map(str::to_owned);
@@ -773,6 +784,7 @@ impl Session {
             .as_ref()
             .is_some_and(|(_, round)| std::time::Instant::now() >= round.deadline)
     }
+    /// Enabled sources still waiting for a reply on the acknowledged commit.
     pub fn pending_lanes(&self) -> &[fusion::Lane] {
         self.prediction_wait
             .as_ref()
@@ -833,6 +845,7 @@ impl Session {
         Progress::Complete(report)
     }
 
+    /// Attribute a visible prediction by its zero-based selection index.
     pub fn prediction_origin(&self, index: usize) -> Option<PredictionSource> {
         self.prediction
             .as_ref()
@@ -1004,8 +1017,9 @@ impl Session {
                     .prediction_dict
                     .prediction_for_input()
                     .map(|lexicon| {
-                        lexicon.recall_filtered(
+                        lexicon.recall_for_context(
                             &request.prefix,
+                            self.personal_right.as_deref(),
                             self.config.prediction_limit(),
                             self.config.prediction.min_confidence,
                         )

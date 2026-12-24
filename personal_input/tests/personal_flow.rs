@@ -834,6 +834,115 @@ fn personal_confidence_precedes_truncation_and_requires_matching_right_context()
     assert!(model.predict_filtered("北京", "东", 1, 0).is_empty());
 }
 
+#[test]
+fn revocation_discards_personal_words_already_waiting_for_a_general_answer() {
+    use core_engine::{
+        assistance::{fusion::*, *},
+        runtime::RuntimeSnapshot,
+        session::Session,
+        BehaviorProfile,
+    };
+    for change in ["clear", "rollback", "other-profile"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let store = Store::beside_config(&path).unwrap();
+        fill(&store, 40);
+        let cancel = AtomicBool::new(false);
+        learning::train(&store, &cancel).unwrap();
+        store
+            .append((41..=60).map(event).collect(), 0, &config())
+            .unwrap();
+        learning::train(&store, &cancel).unwrap();
+        let mut config = core_engine::Config::default();
+        config.personal.predict = true;
+        config.personal.prediction_mode = core_engine::personal::PredictionMode::Both;
+        config.prediction.enabled = true;
+        config.prediction.wait_ms = 1000;
+        config.prediction.model = Some(core_engine::config::ModelSelection {
+            id: "fixture".into(),
+            version: "v1".into(),
+        });
+        let r = RuntimeSnapshot {
+            dict: core_engine::Dictionary::from_text("b\t北\n").unwrap(),
+            config,
+            revision: 1,
+            expressions: Default::default(),
+            temporary: Default::default(),
+            config_path: path,
+            system_table_path: "s".into(),
+            user_table_path: "u".into(),
+        };
+        let (mut session, _) =
+            Session::prediction_preview(&r, BehaviorProfile::TouchV1, "明天去", "");
+        let key = session.prediction_request().unwrap().key;
+        let answer = |lane, text: &str| Answer {
+            lane,
+            neural_peak: Some(0.95),
+            result: Ok(PredictionResponse::Proposed(ProposalResponse {
+                key,
+                protocol: PROTOCOL_VERSION,
+                words: vec![text.into()],
+            })),
+        };
+        assert!(matches!(
+            session.advance_prediction(
+                key,
+                vec![
+                    answer(Lane::Ngram, "图书馆"),
+                    answer(Lane::Neural, "图书馆")
+                ],
+                None
+            ),
+            Progress::Pending
+        ));
+        match change {
+            "clear" => store.clear(false).unwrap(),
+            "rollback" => learning::rollback(&store).unwrap(),
+            _ => Store::new(dir.path().join("other")).clear(false).unwrap(),
+        }
+        let Progress::Complete(report) =
+            session.advance_prediction(key, vec![answer(Lane::General, "公园")], None)
+        else {
+            panic!("missing answer")
+        };
+        let words = report
+            .visible()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>();
+        if change == "other-profile" {
+            assert_eq!(words, ["图书馆", "公园"]);
+        } else {
+            assert_eq!(words, ["公园"], "{change}");
+            assert!(!report.explanation().contains("图书馆"));
+            assert!(report
+                .lanes
+                .iter()
+                .take(2)
+                .all(|b| b.error == Some(Unavailable::Cancelled)));
+        }
+    }
+}
+#[test]
+fn weak_network_hits_cannot_pass_the_promotion_gate() {
+    let mut training = samples::build((1..=25).map(|n| {
+        let mut e = event(n);
+        if n % 2 == 0 {
+            if let Change::Commit { text, .. } = &mut e.change {
+                *text = "实验室".into();
+            }
+        }
+        e
+    }))
+    .kept;
+    let trial = network::Network::train(&training[..20]).unwrap();
+    let words = trial.ranked("明天去", "", 0);
+    assert!((0.5..0.65).contains(&words[0].1));
+    for sample in &mut training[20..] {
+        // Every validation label matches the raw guess, but none can be displayed.
+        sample.target.clone_from(&words[0].0);
+    }
+    assert!(network::Network::validated(&training).is_none());
+}
 fn personal_request(id: u64) -> core_engine::assistance::ScoreRequest {
     serde_json::from_value(serde_json::json!({
         "protocol":1,"task":"Predict","language":"zh","prefix":"明天去","code":"","candidates":[],

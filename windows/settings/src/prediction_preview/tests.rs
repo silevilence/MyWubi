@@ -9,14 +9,17 @@ fn changing_the_draft_discards_a_finished_but_unread_result() {
             cancel: cancel.clone(),
             reply,
         }),
-        result: "上次测试".into(),
+        result: Some(PreviewReport {
+            summary: "上次测试".into(),
+            ..Default::default()
+        }),
         ..Default::default()
     };
-    tx.send("旧草稿".into()).unwrap();
+    tx.send(Err("旧草稿".into())).unwrap();
     panel.invalidate();
     panel.poll();
     assert!(cancel.load(Ordering::Acquire));
-    assert!(panel.result.is_empty());
+    assert!(panel.result.is_none());
     assert!(panel.pending.is_none());
 }
 
@@ -44,24 +47,24 @@ fn preview_respects_draft_filters_without_saving_or_requiring_components() {
     });
     let cancel = AtomicBool::new(false);
     let report = run(&path, config.clone(), "北京", "", &cancel).unwrap();
+    for text in ["通用模型未就绪", "并行等待", "总计"] {
+        assert!(report.summary.contains(text), "{report:?}");
+    }
     for text in [
-        "通用模型未就绪",
         "回退词典",
-        "并行等待",
-        "总计",
         "第 1 名",
         "超过数量上限",
         "轻量网络",
         "个人词频",
     ] {
-        assert!(report.contains(text), "{report}");
+        assert!(report.details.contains(text), "{report:?}");
     }
-    assert!(!report.contains("第 2 名"));
+    assert!(!report.details.contains("第 2 名"));
     config.prediction.min_confidence = 100;
     let strict = run(&path, config.clone(), "北京", "", &cancel).unwrap();
     assert!(
-        strict.starts_with("候选　无") && strict.contains("低于最低置信度"),
-        "{strict}"
+        strict.summary.starts_with("候选　无") && strict.details.contains("低于最低置信度"),
+        "{strict:?}"
     );
     cancel.store(true, Ordering::Release);
     assert!(run(&path, config, "北京", "", &cancel).is_err());
@@ -165,10 +168,10 @@ fn preview_using_packaged_worker() {
     let saved = std::fs::read(&path).unwrap();
     let report = run(&path, config, "北京", "", &AtomicBool::new(false)).unwrap();
     assert!(
-        report.contains("通用模型 ·") && report.contains("第 1 名　市"),
-        "{report}"
+        report.details.contains("通用模型 ·") && report.details.contains("第 1 名　市"),
+        "{report:?}"
     );
-    assert!(!report.contains("回退词典"), "{report}");
+    assert!(!report.details.contains("回退词典"), "{report:?}");
     assert_eq!(std::fs::read(&path).unwrap(), saved);
-    println!("{report}");
+    println!("{}\n{}", report.summary, report.details);
 }

@@ -51,18 +51,23 @@ impl Client {
             }
         }
     }
-    pub fn submit(&self, root: PathBuf, config: PredictionConfig, request: ScoreRequest) {
+    pub fn submit(
+        &self,
+        request: &ScoreRequest,
+        settings: impl FnOnce() -> (PathBuf, PredictionConfig),
+    ) {
         if let Ok(mut s) = self.shared.0.lock() {
             if s.current == Some(request.key) {
                 return;
             }
+            let (root, config) = settings();
             s.current = Some(request.key);
             s.released = false;
             s.result = None;
             s.pending = Some(Job {
                 root,
                 config,
-                request: Some(request),
+                request: Some(request.clone()),
             });
             self.shared.1.notify_one();
         }
@@ -333,7 +338,7 @@ mod lifecycle_tests {
         let mut recovery_config = config.clone();
         recovery_config.wait_ms = 50;
         let start = Instant::now();
-        client.submit(root.clone(), recovery_config, request.clone());
+        client.submit(&request, || (root.clone(), recovery_config));
         assert!(
             start.elapsed() < Duration::from_millis(100),
             "input was blocked by restart"
@@ -353,7 +358,7 @@ mod lifecycle_tests {
         exchange(serde_json::json!({"op":"Configure","root":root,"config":config})).unwrap();
         assert_eq!(ready(), replacement);
         request.key.request += 1;
-        client.submit(root.clone(), config.clone(), request.clone());
+        client.submit(&request, || (root.clone(), config.clone()));
         let start = Instant::now();
         let response = loop {
             if let Some(response) = client.take(request.key) {

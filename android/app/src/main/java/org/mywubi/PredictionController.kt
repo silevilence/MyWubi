@@ -146,6 +146,7 @@ class PredictionController(
 
     fun close() {
         pause()
+        runCatching { workers.personal("Close") }
         closeModel()
         currentSession = null
     }

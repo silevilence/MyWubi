@@ -22,9 +22,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug, Default)]
+struct PreviewReport {
+    summary: String,
+    details: String,
+}
+
 struct Pending {
     cancel: Arc<AtomicBool>,
-    reply: mpsc::Receiver<String>,
+    reply: mpsc::Receiver<Result<PreviewReport, String>>,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -36,7 +42,7 @@ pub(crate) struct Panel {
     prefix: String,
     right: String,
     pending: Option<Pending>,
-    result: String,
+    result: Option<PreviewReport>,
 }
 impl Default for Panel {
     fn default() -> Self {
@@ -44,13 +50,13 @@ impl Default for Panel {
             prefix: "北京".into(),
             right: String::new(),
             pending: None,
-            result: String::new(),
+            result: None,
         }
     }
 }
 impl Panel {
     pub fn invalidate(&mut self) {
-        self.result.clear();
+        self.result = None;
         if let Some(pending) = &self.pending {
             pending.cancel.store(true, Ordering::Release);
         }
@@ -62,10 +68,13 @@ impl Panel {
         let report = match pending.reply.try_recv() {
             Ok(report) => report,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => "测试已中断".into(),
+            Err(mpsc::TryRecvError::Disconnected) => Err("测试已中断".into()),
         };
         if !pending.cancel.load(Ordering::Acquire) {
-            self.result = report;
+            self.result = Some(report.unwrap_or_else(|summary| PreviewReport {
+                summary,
+                ..Default::default()
+            }));
         }
         self.pending = None;
     }
@@ -76,11 +85,11 @@ impl Panel {
             reply,
             cancel: cancel.clone(),
         });
-        self.result.clear();
+        self.result = None;
         let (prefix, right) = (self.prefix.clone(), self.right.clone());
         let (path, config) = (path.to_owned(), config.clone());
         std::thread::spawn(move || {
-            let result = run(&path, config, &prefix, &right, &cancel).unwrap_or_else(|error| error);
+            let result = run(&path, config, &prefix, &right, &cancel);
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -142,18 +151,13 @@ impl Panel {
         {
             self.start(ui.ctx().clone(), path, config);
         }
-        if !self.result.is_empty() {
-            let (summary, details) = self.result.split_once("\n\n").unwrap_or((&self.result, ""));
-            ui.label(summary);
-            if !details.is_empty() {
+        if let Some(report) = &self.result {
+            ui.label(&report.summary);
+            if !report.details.is_empty() {
                 ui.collapsing("单路与融合对照", |ui| {
                     ui.small("每路按原名次列出，分数为该路对合并结果的贡献。");
-                    for line in details.lines() {
-                        if line == "最终排名" {
-                            ui.strong(line);
-                        } else {
-                            ui.label(line);
-                        }
+                    for line in report.details.lines() {
+                        ui.label(line);
                     }
                 });
             }
@@ -167,7 +171,7 @@ fn run(
     prefix: &str,
     right: &str,
     cancel: &AtomicBool,
-) -> Result<String, String> {
+) -> Result<PreviewReport, String> {
     let started = Instant::now();
     config
         .validate_for(ValidationContext::Read)
@@ -239,11 +243,14 @@ fn run(
     let general_setup = start.duration_since(started).saturating_sub(setup);
     let ranking_time = elapsed.saturating_sub(recall + Duration::from_micros(report.wait_us));
     let words = if words.is_empty() { "无" } else { &words };
-    Ok(format!(
-        "候选　{words}{note}\n并行等待 {:.2} ms　预测 {:.2} ms　总计 {:.2} ms\n准备环境 {:.2} ms　模型准备与预热 {:.2} ms\n词典初次召回 {:.2} ms　结果校验与回退 {:.2} ms\n\n{}",
-        report.wait_us as f64/1000.,ms(elapsed),ms(total),ms(setup),ms(general_setup),
-        ms(recall),ms(ranking_time),report.explanation()
-    ))
+    Ok(PreviewReport {
+        summary: format!(
+            "候选　{words}{note}\n并行等待 {:.2} ms　预测 {:.2} ms　总计 {:.2} ms\n准备环境 {:.2} ms　模型准备与预热 {:.2} ms\n词典初次召回 {:.2} ms　结果校验与回退 {:.2} ms",
+            report.wait_us as f64/1000.,ms(elapsed),ms(total),ms(setup),ms(general_setup),
+            ms(recall),ms(ranking_time)
+        ),
+        details: report.explanation(),
+    })
 }
 
 #[cfg(test)]

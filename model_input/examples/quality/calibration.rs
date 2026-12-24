@@ -51,12 +51,11 @@ pub fn measure(
         let dictionary = lexicon.recall(&sample.left, 16);
         let mut observe =
             |name: &str, words: &[String]| counts.observe(name, words, &sample.target);
-        let neural = network
+        let (words, peak) = network
             .as_ref()
-            .map(|net| net.ranked(&sample.left, &sample.right, 0))
+            .map(|net| net.proposals(&sample.left, &sample.right, 0))
             .unwrap_or_default();
-        let peak = neural.first().map_or(0., |(_, p)| *p);
-        let words: Vec<_> = neural.into_iter().map(|(text, _)| text).collect();
+        let peak = peak.unwrap_or(0.);
         observe(
             if peak >= 0.5 {
                 "NeuralStrong"

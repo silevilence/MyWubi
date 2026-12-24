@@ -95,9 +95,7 @@ impl<'a> Replay<'a> {
         });
         let neural = network.map(|net| {
             start(Lane::Neural, move |left, right| {
-                let words = net.ranked(left, right, 0);
-                let peak = words.first().map(|(_, p)| *p);
-                (words.into_iter().map(|(w, _)| w).collect(), peak)
+                net.proposals(left, right, 0)
             })
         });
         Self {
