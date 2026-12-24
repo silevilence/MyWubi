@@ -294,11 +294,93 @@ fn network_can_break_a_close_personal_tie_but_not_override_clear_support() {
 }
 
 #[test]
+fn late_personal_consensus_cancels_speculation_instead_of_waiting_out_the_deadline() {
+    let c = config();
+    let mut round = Round::new(&c);
+    assert_eq!(round.pending(), [Lane::Ngram, Lane::Neural]);
+    std::thread::sleep(std::time::Duration::from_millis(75));
+    assert!(round.pending().contains(&Lane::General));
+    let report = round
+        .advance(
+            vec![
+                proposed(Lane::Ngram, &["学校"]),
+                proposed(Lane::Neural, &["学校"]),
+            ],
+            None,
+            &request(),
+            &c,
+            Some(""),
+            None,
+        )
+        .expect("a slow general job must not delay a decisive result");
+    assert!(!report.general_skipped);
+    assert_eq!(
+        report.lanes.last().unwrap().error,
+        Some(Unavailable::Cancelled)
+    );
+    assert_eq!(report.visible().next().unwrap().text, "学校");
+}
+
+#[test]
+fn filters_and_near_ties_consult_the_model_even_if_the_display_cap_is_one() {
+    for case in ["right", "threshold", "near tie", "bad reply", "no context"] {
+        let mut c = config();
+        c.prediction.display_limit = 1;
+        c.prediction.min_confidence = if case == "threshold" { 100 } else { 0 };
+        let right = match case {
+            "right" => Some("学校门口"),
+            "no context" => None,
+            _ => Some(""),
+        };
+        let mut round = Round::new(&c);
+        let mut ngram = proposed(Lane::Ngram, &["学校"]);
+        if case == "bad reply" {
+            ngram = proposed(Lane::Ngram, &["学校", "学校"]);
+        }
+        let neural = if case == "near tie" {
+            let mut answer = proposed(Lane::Neural, &["书店"]);
+            answer.evidence.neural_peak = Some(0.99);
+            answer
+        } else {
+            Answer::failed(Lane::Neural, Unavailable::Empty)
+        };
+        assert!(
+            round
+                .advance(vec![ngram, neural], None, &request(), &c, right, None)
+                .is_none(),
+            "{case}"
+        );
+        assert_eq!(round.pending(), [Lane::General], "{case}");
+        let report = round
+            .advance(
+                vec![proposed(Lane::General, &["医院"])],
+                None,
+                &request(),
+                &c,
+                right,
+                None,
+            )
+            .unwrap();
+        assert!(!report.general_skipped);
+        let expected = match case {
+            "threshold" => None,
+            "near tie" => Some("学校"),
+            _ => Some("医院"),
+        };
+        assert_eq!(
+            report.visible().next().map(|w| w.text.as_str()),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn disabled_lanes_and_duplicate_answers_cannot_contribute() {
     let mut c = config();
     c.personal.prediction_mode = PredictionMode::Neural;
     let mut round = Round::new(&c);
-    assert_eq!(round.pending(), [Lane::Neural, Lane::General]);
+    assert_eq!(round.pending(), [Lane::Neural]);
     assert!(!round.collect(
         vec![
             proposed(Lane::Ngram, &["医院"]),

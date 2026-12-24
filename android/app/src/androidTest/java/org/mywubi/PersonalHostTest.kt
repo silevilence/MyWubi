@@ -117,7 +117,7 @@ class PersonalHostTest {
                     .put("loading", "preload_keep").put("max_candidates", 1).put("threads",4).put("device", "cpu")
                 val parallel = PredictionPreview.run(store.configFile, config, "明天去", "", false)
                 assertTrue(parallel, parallel.startsWith("候选　图书馆") && parallel.contains("个人词频 + 轻量网络"))
-                for (label in listOf("qwen25-words","三路同时运行","并行等待","总计","单路与融合对照","通用模型","第 1 名"))
+                for (label in listOf("qwen25-words","跳过通用模型","两条个人路径同时运行","总计","单路与融合对照","第 1 名"))
                     assertTrue(parallel,parallel.contains(label))
                 File(app.filesDir, "parallel-both.txt").writeText(parallel)
                 // A cold general worker cannot displace an already received personal answer.
@@ -160,7 +160,7 @@ class PersonalHostTest {
             val firstCandidate=fresh(By.desc(Pattern.compile("候选 图书馆(?:，.*)?")).pkg("org.mywubi"))
             val path=LastPredictionDevice.path.orEmpty()
             assertTrue(path,path.contains("个人预测 · 命中") && path.contains("轻量网络 · 命中"))
-            if (installed.isFile) assertTrue(path,path.contains("qwen25-words"))
+            if (installed.isFile) assertTrue(path,path.contains("qwen25-words") && path.contains("跳过通用模型"))
             assertFalse(path,path.contains("图书馆"))
             File(app.filesDir,"fusion-keyboard.txt").writeText(path)
             firstCandidate.click()

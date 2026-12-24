@@ -73,8 +73,12 @@ impl Answer {
             evidence: Evidence::default(),
         }
     }
-    fn words(self, request: &ScoreRequest, config: &Config) -> Result<Vec<String>, Unavailable> {
-        match self.result? {
+    fn words<'a>(
+        &'a self,
+        request: &'a ScoreRequest,
+        config: &Config,
+    ) -> Result<Vec<&'a str>, Unavailable> {
+        match self.result.as_ref().map_err(|e| *e)? {
             PredictionResponse::Proposed(reply) => {
                 reply.validate(
                     &ProposalRequest {
@@ -90,19 +94,20 @@ impl Answer {
                     },
                     request.key,
                 )?;
-                Ok(reply.words)
+                Ok(reply.words.iter().map(String::as_str).collect())
             }
-            PredictionResponse::Scored(mut reply) if self.lane == Lane::General => {
+            PredictionResponse::Scored(reply) if self.lane == Lane::General => {
                 reply.validate(request, request.key)?;
-                let accepted = reply.prediction_accepted.ok_or(Unavailable::Uncalibrated)?;
+                let accepted = reply
+                    .prediction_accepted
+                    .as_ref()
+                    .ok_or(Unavailable::Uncalibrated)?;
                 if accepted.is_empty() {
                     return Err(Unavailable::LowConfidence);
                 }
-                reply
-                    .scores
-                    .sort_by(|a, b| b.value.total_cmp(&a.value).then(a.id.0.cmp(&b.id.0)));
-                Ok(reply
-                    .scores
+                let mut scores: Vec<_> = reply.scores.iter().collect();
+                scores.sort_by(|a, b| b.value.total_cmp(&a.value).then(a.id.0.cmp(&b.id.0)));
+                Ok(scores
                     .into_iter()
                     .filter(|s| accepted.contains(&s.id))
                     .filter_map(|s| {
@@ -110,7 +115,7 @@ impl Answer {
                             .candidates
                             .iter()
                             .find(|c| c.id == s.id)
-                            .map(|c| c.text.clone())
+                            .map(|c| c.text.as_str())
                     })
                     .collect())
             }
@@ -170,11 +175,26 @@ pub struct Report {
     pub lanes: Vec<Branch>,
     pub ranking: Vec<Ranked>,
     pub wait_us: u64,
+    /// A reliable personal result closed the round before general dispatch.
+    pub general_skipped: bool,
 }
 impl Report {
     /// Visible words in final selection order.
     pub fn visible(&self) -> impl Iterator<Item = &Ranked> {
         self.ranking.iter().filter(|item| item.rank.is_some())
+    }
+    fn decisive(&self) -> bool {
+        // The display cap must not turn two close alternatives into a clear winner.
+        let mut eligible = self
+            .ranking
+            .iter()
+            .filter(|w| matches!(w.filtered, None | Some(Filter::Count)));
+        eligible.next().is_some_and(|best| {
+            best.score >= 0.75
+                && eligible
+                    .next()
+                    .is_none_or(|other| best.score - other.score >= 0.1)
+        })
     }
 }
 /// Polling result. Stale requests cannot change a newer view.
@@ -191,6 +211,7 @@ pub struct Round {
     started: Instant,
     pub(crate) deadline: Instant,
     pending: Vec<Lane>,
+    defer_general_until: Option<Instant>,
     received: BTreeMap<Lane, (Answer, u64)>,
     revoked: Option<Arc<AtomicBool>>,
 }
@@ -199,9 +220,15 @@ impl Round {
     /// Start the configured clock before dispatching any work.
     pub fn new(config: &Config) -> Self {
         let started = Instant::now();
+        let budget = Duration::from_millis(config.prediction.wait_ms.into());
+        // Reserve most of the original deadline for the general model if a
+        // personal worker stalls on a cold profile or a contended store.
+        let defer_general_until = (config.personal.predict && Lane::General.enabled(config))
+            .then(|| started + (budget / 3).min(Duration::from_millis(60)));
         Self {
             started,
-            deadline: started + Duration::from_millis(config.prediction.wait_ms.into()),
+            deadline: started + budget,
+            defer_general_until,
             pending: [Lane::Ngram, Lane::Neural, Lane::General]
                 .into_iter()
                 .filter(|l| l.enabled(config))
@@ -215,9 +242,55 @@ impl Round {
         self.revoked = Some(revision::subscribe(profile));
     }
 
-    /// Lanes still awaiting their first on-time reply.
+    /// Outstanding lanes that can be dispatched now. Adapters refresh this
+    /// slice on each tick, including when no worker has replied yet.
     pub fn pending(&self) -> &[Lane] {
+        if self
+            .defer_general_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return self
+                .pending
+                .strip_suffix(&[Lane::General])
+                .unwrap_or(&self.pending);
+        }
         &self.pending
+    }
+
+    /// Use the exact visible order and filters to decide whether to dispatch
+    /// the general model. Never publish the provisional list on a weak result.
+    pub fn advance(
+        &mut self,
+        answers: Vec<Answer>,
+        stop: Option<Unavailable>,
+        request: &ScoreRequest,
+        config: &Config,
+        right: Option<&str>,
+        lexicon: Option<&Lexicon>,
+    ) -> Option<Report> {
+        if self.collect(answers, stop) {
+            return Some(self.finish(request, config, right, lexicon));
+        }
+        if self.pending != [Lane::General] {
+            return None;
+        }
+        let until = self.defer_general_until.take()?;
+        let released = Instant::now() >= until;
+        let mut report = self.finish(request, config, right, None);
+        if !report.decisive() {
+            return None;
+        }
+        if released {
+            report.lanes.push(Branch {
+                lane: Lane::General,
+                elapsed_us: report.wait_us,
+                error: Some(Unavailable::Cancelled),
+            });
+        } else {
+            report.general_skipped = true;
+        }
+        self.pending.clear();
+        Some(report)
     }
 
     /// Answers received before the deadline survive a slower sibling. A late
@@ -247,9 +320,10 @@ impl Round {
         self.pending.is_empty()
     }
 
-    /// Consume a closed round and apply validation, fusion and display limits once.
+    /// Rank current replies without consuming them. A weak personal result
+    /// may still be revoked while waiting for the general model.
     pub fn finish(
-        self,
+        &self,
         request: &ScoreRequest,
         config: &Config,
         right: Option<&str>,
@@ -262,11 +336,12 @@ impl Round {
             .max()
             .unwrap_or(0);
         let mut lanes = Vec::new();
-        let mut merged = BTreeMap::<String, Vec<Contribution>>::new();
+        let mut merged = BTreeMap::<&str, Vec<Contribution>>::new();
         let revoked = self
             .revoked
+            .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire));
-        for (lane, (answer, elapsed_us)) in self.received {
+        for (&lane, (answer, elapsed_us)) in &self.received {
             let evidence = answer.evidence;
             let words = if revoked && matches!(lane, Lane::Ngram | Lane::Neural) {
                 Err(Unavailable::Cancelled)
@@ -277,7 +352,7 @@ impl Round {
             };
             lanes.push(Branch {
                 lane,
-                elapsed_us,
+                elapsed_us: *elapsed_us,
                 error: words.as_ref().err().copied(),
             });
             let words = words.unwrap_or_default();
@@ -295,7 +370,7 @@ impl Round {
             .map(|(text, contributions)| {
                 let score = score::combine(&contributions);
                 Ranked {
-                    text,
+                    text: text.to_owned(),
                     contributions,
                     score,
                     rank: None,
@@ -396,6 +471,7 @@ impl Round {
             lanes,
             ranking,
             wait_us,
+            general_skipped: false,
         }
     }
 }

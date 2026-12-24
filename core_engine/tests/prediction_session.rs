@@ -675,6 +675,52 @@ fn three_routes(profile: BehaviorProfile) -> Session {
 }
 
 #[test]
+fn local_agreement_publishes_once_without_requesting_the_general_model() {
+    use core_engine::assistance::{fusion::*, PredictionResponse, ProposalResponse};
+    for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
+        let mut s = three_routes(profile);
+        let key = s.prediction_request().unwrap().key;
+        assert_eq!(s.pending_lanes(), [Lane::Ngram, Lane::Neural]);
+        let reply = |lane| Answer {
+            lane,
+            evidence: Evidence {
+                neural_peak: (lane == Lane::Neural).then_some(0.94),
+                suffix: (lane == Lane::Ngram).then_some(SuffixSupport {
+                    length: 3,
+                    weight: 20,
+                    total: 20,
+                    runner_up: 0,
+                }),
+                ..Default::default()
+            },
+            result: Ok(PredictionResponse::Proposed(ProposalResponse {
+                protocol: 1,
+                key,
+                words: vec!["学校".into()],
+            })),
+        };
+        assert!(matches!(
+            s.advance_prediction(key, vec![reply(Lane::Neural)], None),
+            Progress::Pending
+        ));
+        assert_eq!(s.pending_lanes(), [Lane::Ngram]);
+        let Progress::Complete(report) = s.advance_prediction(key, vec![reply(Lane::Ngram)], None)
+        else {
+            panic!("strong local results still wait for the general model")
+        };
+        assert_eq!(report.lanes.len(), 2);
+        assert!(report.explanation().contains("跳过通用模型"));
+        assert!(matches!(
+            s.advance_prediction(key, vec![reply(Lane::General)], None),
+            Progress::Stale
+        ));
+        assert!(
+            matches!(apply(&mut s,Action::Space),EditSessionOp::CommitAndReplace{text,..} if text=="学校")
+        );
+    }
+}
+
+#[test]
 fn privacy_change_cancels_three_routes_and_blocks_new_work() {
     use core_engine::assistance::fusion::Progress;
     for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
@@ -684,7 +730,13 @@ fn privacy_change_cancels_three_routes_and_blocks_new_work() {
         {
             let mut s = three_routes(profile);
             let key = s.prediction_request().unwrap().key;
-            assert_eq!(s.pending_lanes().len(), 3);
+            assert_eq!(
+                s.pending_lanes(),
+                [
+                    core_engine::assistance::fusion::Lane::Ngram,
+                    core_engine::assistance::fusion::Lane::Neural
+                ]
+            );
             s.invalidate_context(
                 HostContext {
                     purpose,

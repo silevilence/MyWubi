@@ -244,7 +244,7 @@ pub fn intelligence(ui: &mut Ui, state: &mut AppState) {
             state.config.prediction.enabled = prediction;
             state.mark_dirty();
         }
-        ui.small("通用模型可与个人预测同时运行，无合适候选时查本地词典。空格选第一项，数字键或点击选词，继续编码即忽略。默认关闭。");
+        ui.small("个人预测把握高时直接显示，否则按需调用通用模型。没有合适候选时查本地词典。空格选第一项，数字键或点击选词，继续编码即忽略。默认关闭。");
         let mut count = state.config.prediction_limit() as u8;
         if ui
             .add(egui::Slider::new(&mut count, 1..=10).text("最多显示的预测词数"))

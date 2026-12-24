@@ -491,7 +491,8 @@ impl Registry {
                         json!({"state":"Complete","report":data})
                     }
                     Progress::Complete(report) => json!({"state":"Complete","report":{
-                        "source":report.source, "lanes":report.lanes, "wait_us":report.wait_us
+                        "source":report.source, "lanes":report.lanes, "wait_us":report.wait_us,
+                        "general_skipped":report.general_skipped
                     }}),
                     other => json!(other),
                 }

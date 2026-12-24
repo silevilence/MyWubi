@@ -147,7 +147,7 @@ class PredictionRouteTest {
         }
     }
 
-    @Test fun allLanesSubmitBeforePollingAndRetainAnswersUntilDeadline() {
+    @Test fun strongLocalResultsSkipGeneralAndWeakOrSlowWorkersShareOneDeadline() {
         val loaded = store.readConfig()
         NativeHandle(loaded.getLong("version")).use {
             val config = loaded.getJSONObject("config")
@@ -155,8 +155,8 @@ class PredictionRouteTest {
             val prediction = config.getJSONObject("prediction").put("enabled", true)
                 .put("model", JSONObject().put("id", "test-model").put("version", "v1"))
                 .put("display_limit", 3).put("min_confidence", 0)
-            for (slow in listOf("None", "General", "Personal")) {
-                prediction.put("wait_ms", if (slow == "None") 1000 else 300)
+            for (scenario in listOf("Strong", "Miss", "General", "Personal")) {
+                prediction.put("wait_ms", 500)
                 val sample = NativeBridge.objectCall("PredictionPreview", "path" to store.configFile.path,
                     "config" to config, "prefix" to "北京", "right" to "")
                 NativeHandle(sample.getLong("handle")).use { owner ->
@@ -170,41 +170,58 @@ class PredictionRouteTest {
                             val lane = if (fields.toMap()["neural"] == true) "Neural" else "Ngram"
                             calls.add("$lane/$op")
                             val reply = JSONObject().put("ok", true)
-                            if (op == "Poll" && slow != "Personal") {
-                                reply.put("value", answer("市")).put("neural_peak", 0.91)
+                            if (op == "Poll" && scenario != "Personal") {
+                                val value = if (scenario == "Miss") JSONObject().put("Err", "Empty") else answer("市")
+                                val evidence = if (lane == "Ngram") {
+                                    val n = if (scenario == "Strong") 2 else 1
+                                    JSONObject().put("suffix", JSONObject().put("length", n)
+                                        .put("weight", 12).put("total", 12).put("runner_up", 0))
+                                } else JSONObject().put("neural_peak", if (scenario == "Strong") 0.91 else 0.2)
+                                reply.put("value", value).put("evidence", evidence)
                             }
                             return reply
                         }
                         override fun model(op: String, vararg fields: Pair<String, Any>): JSONObject {
                             calls.add("General/$op")
                             val reply = JSONObject().put("ok", true)
-                            if (op == "PollTimed" && slow != "General")
+                            if (op == "PollTimed" && scenario != "General")
                                 reply.put("value", JSONObject().put("result", answer("大学")))
                             return reply
                         }
                     }
                     val route = PredictionRoute(owner.value, work, backend, diagnostics = true)
                     val first = route.poll(work, false, true)
-                    assertEquals(listOf("Ngram/Submit", "Neural/Submit", "General/Submit"), calls.take(3))
-                    if (slow == "None") {
+                    assertEquals(listOf("Ngram/Submit", "Neural/Submit"), calls.take(2))
+                    assertFalse(calls.contains("General/Submit"))
+                    if (scenario == "Strong") {
                         assertEquals("Personal", first?.source)
                         val ranking = first!!.report!!.getJSONArray("ranking")
                         assertTrue(first.report!!.getString("details").contains("个人词频 + 轻量网络"))
+                        assertTrue(first.path.contains("跳过通用模型"))
+                        assertTrue(calls.none { it.startsWith("General/") })
                         assertEquals(2, ranking.getJSONObject(0).getJSONArray("contributions").length())
                         assertEquals("市", ranking.getJSONObject(0).getString("text"))
                         val origins = NativeBridge.objectCall("Candidates", "session" to owner.value,
                             "offset" to 0, "count" to 3).getJSONArray("origins")
                         assertEquals("Personal", origins.getString(0))
-                        assertEquals("Model", origins.getString(1))
+                        assertEquals(1, origins.length())
                     } else {
                         assertNull(first)
-                        android.os.SystemClock.sleep(320)
-                        val result = route.poll(predictionWork(owner.value), false, true)
-                        assertEquals(if (slow == "Personal") "Model" else "Personal", result?.source)
-                        assertTrue(result!!.path.contains("超过 300 毫秒"))
-                        assertTrue(calls.contains("General/Invalidate"))
+                        if (scenario == "Personal") android.os.SystemClock.sleep(90)
+                        val second = route.poll(predictionWork(owner.value), false, true)
+                        if (scenario == "Miss") {
+                            assertEquals("Model", second?.source)
+                        } else {
+                            assertNull(second)
+                            android.os.SystemClock.sleep(520)
+                            val result = route.poll(predictionWork(owner.value), false, true)
+                            assertEquals(if (scenario == "Personal") "Model" else "Personal", result?.source)
+                            assertTrue(result!!.path.contains("超过 500 毫秒"))
+                            assertTrue(calls.contains("General/Invalidate"))
+                        }
+                        assertEquals(1, calls.count { it == "General/Submit" })
+                        assertEquals(1, calls.count { it == "General/PollTimed" })
                     }
-                    assertEquals(1, calls.count { it == "General/PollTimed" })
                     assertTrue(predictionWork(owner.value).isNull("request"))
                 }
             }
@@ -224,7 +241,7 @@ class PredictionRouteTest {
             val output = PredictionPreview.run(store.configFile, config, "北京", "", false)
             assertTrue(output, output.contains("个人预测") && output.contains("qwen25-words · CPU · 命中"))
             assertTrue(output, output.contains("候选　市"))
-            assertTrue(output, output.contains("推理与筛选") && output.contains("两路同时运行"))
+            assertTrue(output, output.contains("推理与筛选") && output.contains("通用模型按需参与"))
             File(app.filesDir, "parallel-qwen.txt").writeText(output)
         }
     }

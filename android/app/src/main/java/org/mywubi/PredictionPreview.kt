@@ -142,7 +142,7 @@ internal object PredictionPreview {
                     details(outcome)
                     if (outcome != null) {
                         appendLine()
-                        if (parallel > 1) appendLine(if (parallel == 3) "三路同时运行，耗时不相加。" else "两路同时运行，耗时不相加。")
+                        if (parallel > 1) appendLine(if (outcome.modelOutcome != null) "通用模型按需参与，所有来源共用等待时限。" else "两条个人路径同时运行，耗时不相加。")
                         append("预测用时包含等待结果的时间，分项仅列已完成的步骤。")
                     }
                 }.trimEnd()

@@ -46,6 +46,9 @@ impl Report {
     /// the session and include queueing, unlike worker-only inference times.
     pub fn explanation(&self) -> String {
         let mut output = String::new();
+        if self.general_skipped {
+            output.push_str("个人预测把握较高，已跳过通用模型。\n");
+        }
         if self.lanes.iter().any(|b| b.lane != Lane::Dictionary) {
             let _ = writeln!(
                 output,

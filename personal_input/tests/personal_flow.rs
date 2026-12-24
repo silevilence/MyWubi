@@ -884,7 +884,14 @@ fn revocation_discards_personal_words_already_waiting_for_a_general_answer() {
         let answer = |lane, text: &str| Answer {
             lane,
             evidence: Evidence {
-                neural_peak: Some(0.95),
+                // Weak agreement on a one-character match must still wait.
+                suffix: Some(SuffixSupport {
+                    length: 1,
+                    weight: 4,
+                    total: 4,
+                    runner_up: 0,
+                }),
+                neural_peak: Some(0.66),
                 ..Default::default()
             },
             result: Ok(PredictionResponse::Proposed(ProposalResponse {

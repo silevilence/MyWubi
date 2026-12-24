@@ -212,8 +212,8 @@ impl InputSession {
         let key = request.key;
         let mut answers = Vec::new();
         if !core.prediction_overdue() {
-            // Enqueue all outstanding lanes first. Repeated timer ticks reuse
-            // the same jobs, then collect any newly completed answers.
+            // Recheck dispatch on every tick. A slow personal store can
+            // release the general lane even without a new personal reply.
             answers = self.personal_predictor.submit_pending(&core, request);
             if core.pending_lanes().contains(&Lane::General) {
                 let mut slot = self.model.lock();

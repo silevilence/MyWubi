@@ -784,7 +784,7 @@ impl Session {
             .as_ref()
             .is_some_and(|(_, round)| std::time::Instant::now() >= round.deadline)
     }
-    /// Enabled sources still waiting for a reply on the acknowledged commit.
+    /// Sources ready for dispatch or polling on the acknowledged commit.
     pub fn pending_lanes(&self) -> &[fusion::Lane] {
         self.prediction_wait
             .as_ref()
@@ -809,21 +809,20 @@ impl Session {
         if request.key != key {
             return Progress::Stale;
         }
-        if !round.collect(answers, stop) {
-            return Progress::Pending;
-        }
-        let Some((request, round)) = self.prediction_wait.take() else {
-            return Progress::Stale;
-        };
-        let Some(prediction) = self.prediction.as_mut().filter(|p| p.query == key.query) else {
-            return Progress::Stale;
-        };
-        let report = round.finish(
-            &request,
+        let Some(report) = round.advance(
+            answers,
+            stop,
+            request,
             &self.config,
             self.personal_right.as_deref(),
             self.prediction_dict.prediction_for_input(),
-        );
+        ) else {
+            return Progress::Pending;
+        };
+        self.prediction_wait = None;
+        let Some(prediction) = self.prediction.as_mut().filter(|p| p.query == key.query) else {
+            return Progress::Stale;
+        };
         prediction.origins = report.visible().map(|item| item.source()).collect();
         prediction.items = report
             .visible()

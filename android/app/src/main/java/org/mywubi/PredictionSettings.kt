@@ -67,7 +67,7 @@ internal fun PredictionSettings(model: SettingsModel, config: JSONObject, genera
     }
     SettingToggle("通用预测（含词典）", enabled, !model.busy) { model.change("prediction", "enabled", it) }
     Text(when {
-        personal && enabled && selected != null -> "个人预测和通用模型同时运行。相同的词合并计分，按综合得分排序。都没有合适的词时再查词典。"
+        personal && enabled && selected != null -> "个人预测把握高时直接显示。结果不确定或等待较久时，再调用通用模型。没有合适的词时查词典。"
         personal && enabled -> "先查个人习惯。没有合适的词时，按上方顺序继续。"
         personal -> "只查个人习惯。未学到相关用法时，候选栏会留空。"
         enabled -> "上屏后按顺序预测。空格选第一项，继续打码会收起预测。"

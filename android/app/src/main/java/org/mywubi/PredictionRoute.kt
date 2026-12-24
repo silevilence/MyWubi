@@ -17,10 +17,10 @@ internal fun predictionPath(config: JSONObject): String {
                 else -> add("个人预测")
             }
         }
-        general?.optJSONObject("model")?.let { add(it.modelLabel()) }
     }
     return buildList {
         if (lanes.isNotEmpty()) add(lanes.joinToString(" + ") + if (lanes.size > 1) "（并行）" else "")
+        general?.optJSONObject("model")?.let { add(if (lanes.isEmpty()) it.modelLabel() else "按需调用 " + it.modelLabel()) }
         if (general != null) add("词典")
     }.joinToString(" → ").ifEmpty { "预测已关闭" }
 }
@@ -59,6 +59,11 @@ internal fun dictionaryMiss(config: JSONObject) =
 
 internal fun predictionWork(session: Long) =
     NativeBridge.objectCall("PredictionWork", "session" to session, "routed" to true)
+
+internal fun JSONObject.requestsGeneral(): Boolean {
+    val lanes = getJSONArray("lanes")
+    return (0 until lanes.length()).any { lanes.getString(it) == "General" }
+}
 
 internal data class PredictionOutcome(
     val source: String,
@@ -101,14 +106,11 @@ internal class PredictionRoute(
     val identity = key.toString()
     private val config = work.getJSONObject("config")
     val model = config.optJSONObject("model")?.takeIf { config.optBoolean("enabled") }
-    private val pending = work.getJSONArray("lanes").let { lanes ->
-        (0 until lanes.length()).mapTo(linkedSetOf()) { lanes.getString(it) }
-    }
+    private val pending = linkedSetOf<String>()
     private val starts = mutableMapOf<String, Long>()
     private val timings = mutableMapOf<String, JSONObject>()
     private var version: String? = null
     private var execution: JSONObject? = null
-    private var started = false
     var nextPollMs = POLL_MS
         private set
 
@@ -116,8 +118,12 @@ internal class PredictionRoute(
         JSONObject().put("lane", lane).put("result", JSONObject().put("Err", reason))
 
     private fun submit(work: JSONObject, configured: Boolean, replies: JSONArray) {
-        started = true
-        for (lane in pending.toList()) {
+        // The core can release the general model after personal replies or
+        // when the store is slow. Submit each lane once.
+        val lanes = work.getJSONArray("lanes")
+        for (index in 0 until lanes.length()) {
+            val lane = lanes.getString(index)
+            if (lane in starts) continue
             starts[lane] = SystemClock.elapsedRealtimeNanos()
             val ok = runCatching {
                 if (lane == "General") {
@@ -128,10 +134,7 @@ internal class PredictionRoute(
                         "right" to work.opt("right")).getBoolean("ok")
                 }
             }.getOrDefault(false)
-            if (!ok) {
-                pending.remove(lane)
-                replies.put(failureAnswer(lane, "Load"))
-            }
+            if (ok) pending.add(lane) else replies.put(failureAnswer(lane, "Load"))
         }
     }
 
@@ -163,8 +166,8 @@ internal class PredictionRoute(
         }
         val replies = JSONArray()
         if (stop == null) {
-            nextPollMs = if (!started && pending.any { it != "General" }) 2L else POLL_MS
-            if (!started) submit(work, configured, replies)
+            nextPollMs = if (starts.isEmpty() && !work.requestsGeneral()) 2L else POLL_MS
+            submit(work, configured, replies)
             for (lane in pending.toList()) {
                 val answer = runCatching { read(lane) }.getOrElse { failureAnswer(lane, "Inference") } ?: continue
                 pending.remove(lane)
@@ -176,7 +179,10 @@ internal class PredictionRoute(
         val reply = NativeBridge.objectCall("AdvancePrediction", "session" to session, "key" to key,
             "answers" to replies, "stop" to stop, "diagnostics" to diagnostics)
         val finishUs = (SystemClock.elapsedRealtimeNanos() - before) / 1000
-        if (reply.getString("state") == "Pending") return null
+        if (reply.getString("state") == "Pending") {
+            if (pending.isEmpty()) nextPollMs = 0L
+            return null
+        }
         if (pending.isNotEmpty()) workers.invalidate()
         val report = reply.optJSONObject("report") ?: return PredictionOutcome("Stale", "输入位置已改变")
         val lanes = report.getJSONArray("lanes")
@@ -207,6 +213,7 @@ internal class PredictionRoute(
         if (source == "Model") modelOutcome = "已显示预测候选"
         val path = buildList {
             if (steps.isNotEmpty()) add(steps.joinToString(" ∥ "))
+            if (report.optBoolean("general_skipped")) add("个人预测把握较高，已跳过通用模型 " + model?.optString("id"))
             if (source == "Dictionary") add("词典 · 命中")
             if (source == "Empty" && config.optBoolean("enabled")) add(dictionaryMiss(config))
         }.joinToString(" → ")

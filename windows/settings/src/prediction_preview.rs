@@ -5,7 +5,7 @@ use core_engine::{
         fusion::{Answer, Lane, Progress},
         Unavailable,
     },
-    config::ValidationContext,
+    config::{ModelLoading, ValidationContext},
     runtime::{LoadPolicy, RuntimeBuilder},
     session::Session,
     BehaviorProfile, Config,
@@ -99,13 +99,20 @@ impl Panel {
         ui.separator();
         ui.strong("测试预测");
         ui.small("按当前草稿测试，不会保存、上屏或用于学习。可切换上方个人预测方式后再测。");
-        let lanes = [Lane::Ngram, Lane::Neural, Lane::General]
+        let lanes = [Lane::Ngram, Lane::Neural]
             .into_iter()
             .filter(|lane| lane.enabled(config))
             .map(Lane::label)
             .collect::<Vec<_>>();
         let enabled = !lanes.is_empty() || config.prediction.enabled;
         let mut path_label = lanes.join(" + ");
+        if Lane::General.enabled(config) {
+            if path_label.is_empty() {
+                path_label.push_str(Lane::General.label());
+            } else {
+                path_label.push_str(" → 按需调用通用模型");
+            }
+        }
         if config.prediction.enabled {
             if !path_label.is_empty() {
                 path_label.push_str(" → ");
@@ -187,7 +194,8 @@ fn run(
     let config = &runtime.config;
     let mut note = String::new();
     let mut general = None;
-    if Lane::General.enabled(config) && !cancel.load(Ordering::Acquire) {
+    let preload = config.prediction.loading == ModelLoading::PreloadKeep;
+    if Lane::General.enabled(config) && preload && !cancel.load(Ordering::Acquire) {
         match Process::prepare(path, config, cancel) {
             Ok(process) => general = Some(process),
             Err(error) => note = format!("\n通用模型未就绪 · {error}"),
@@ -203,21 +211,31 @@ fn run(
     let key = request.key;
     let personal = Queues::default();
     let mut answers = personal.submit_pending(&session, &request);
-    if session.pending_lanes().contains(&Lane::General) {
-        let result = general
-            .as_mut()
-            .ok_or(Unavailable::MissingModel)
-            .and_then(|p| p.submit(request));
-        if let Err(error) = result {
-            answers.push(Answer::failed(Lane::General, error));
-        }
-    }
+    let mut unsent = Some(request);
     let report = loop {
         if cancel.load(Ordering::Acquire) {
             return Err("已取消测试".into());
         }
         answers.extend(personal.ready(&session, key));
-        if session.pending_lanes().contains(&Lane::General) {
+        if !session.prediction_overdue() && session.pending_lanes().contains(&Lane::General) {
+            if let Some(request) = unsent.take() {
+                if !preload {
+                    match Process::prepare(path, config, cancel) {
+                        Ok(process) => general = Some(process),
+                        Err(error) => note = format!("\n通用模型未就绪 · {error}"),
+                    }
+                }
+                if session.prediction_overdue() {
+                    continue;
+                }
+                let result = general
+                    .as_mut()
+                    .ok_or(Unavailable::MissingModel)
+                    .and_then(|p| p.submit(request));
+                if let Err(error) = result {
+                    answers.push(Answer::failed(Lane::General, error));
+                }
+            }
             if let Some(result) = general.as_mut().and_then(|p| p.poll(key)) {
                 answers.push(Answer {
                     lane: Lane::General,
@@ -229,6 +247,11 @@ fn run(
         match session.advance_prediction(key, std::mem::take(&mut answers), None) {
             Progress::Complete(report) => break report,
             Progress::Stale => return Err("测试请求已失效".into()),
+            Progress::Pending
+                if unsent.is_some() && session.pending_lanes().contains(&Lane::General) =>
+            {
+                continue
+            }
             Progress::Pending => std::thread::sleep(Duration::from_millis(2)),
         }
     };

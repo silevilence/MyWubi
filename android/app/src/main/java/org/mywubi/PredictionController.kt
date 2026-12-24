@@ -95,7 +95,8 @@ class PredictionController(
 
         val limited = resourcePressure()
         if (limited && configured) runCatching { workers.model("Pause", "paused" to true) }
-        val ready = hasModel && !limited && runCatching { configure(work.getString("root"), config) }.getOrDefault(false)
+        val ready = hasModel && !limited && (preload || work.requestsGeneral()) &&
+            runCatching { configure(work.getString("root"), config) }.getOrDefault(false)
         if (request == null) {
             main.postDelayed(poll, 1000)
             return

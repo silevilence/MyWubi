@@ -122,13 +122,7 @@ impl<'a> Replay<'a> {
             let inbox = match lane {
                 Lane::Ngram => &self.ngram,
                 Lane::Neural => &self.neural,
-                Lane::General => {
-                    self.worker
-                        .ok_or("general model missing")?
-                        .submit(request.clone())?;
-                    submitted = true;
-                    continue;
-                }
+                Lane::General => continue,
                 Lane::Dictionary => unreachable!(),
             };
             if let Some(inbox) = inbox {
@@ -144,30 +138,53 @@ impl<'a> Replay<'a> {
                 answers.push(Answer::failed(lane, Unavailable::MissingModel));
             }
         }
-        loop {
+        let report = loop {
             answers.extend(replies.try_iter());
-            if let Some(result) = self.worker.and_then(|w| w.take(request.key)) {
+            if let Some(result) = self
+                .worker
+                .filter(|_| submitted)
+                .and_then(|w| w.take(request.key))
+            {
                 answers.push(Answer {
                     lane: Lane::General,
                     result,
                     evidence: Evidence::default(),
                 });
             }
-            if round.collect(std::mem::take(&mut answers), None) {
-                break;
+            if let Some(report) = round.advance(
+                std::mem::take(&mut answers),
+                None,
+                request,
+                self.config,
+                Some(right),
+                Some(self.lexicon),
+            ) {
+                break report;
+            }
+            if !submitted && round.pending().contains(&Lane::General) {
+                self.worker
+                    .ok_or("general model missing")?
+                    .submit(request.clone())?;
+                submitted = true;
+                continue;
             }
             // Wake immediately on personal recall. Use the same model poll
             // interval as the historical baseline.
             if let Ok(answer) = replies.recv_timeout(Duration::from_micros(200)) {
                 answers.push(answer);
             }
-        }
-        let report = round.finish(request, self.config, Some(right), Some(self.lexicon));
+        };
         let timeout = report
             .lanes
             .iter()
             .any(|b| b.error == Some(Unavailable::Timeout));
-        if timeout {
+        if submitted
+            && (timeout
+                || report
+                    .lanes
+                    .iter()
+                    .any(|b| b.lane == Lane::General && b.error == Some(Unavailable::Cancelled)))
+        {
             if let Some(w) = self.worker {
                 w.invalidate();
             }
