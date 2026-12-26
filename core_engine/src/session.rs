@@ -307,6 +307,14 @@ impl Session {
         self.state_machine().width
     }
 
+    pub(crate) fn punctuation_labels(&self) -> std::collections::BTreeMap<char, &str> {
+        crate::punctuation::defaults()
+            .iter()
+            .filter(|row| !row.second)
+            .filter_map(|row| Some((row.key, self.engine.punctuation_label(row.key)?)))
+            .collect()
+    }
+
     /// No edit, query revision or candidate position changes on a width switch.
     pub fn toggle_width(&mut self) -> Result<config::CharacterWidth, SessionError> {
         use config::CharacterWidth::{Full, Half};
@@ -1178,7 +1186,10 @@ impl Session {
                     | Action::InputCode(_)
                     | Action::InputSymbol(_)
                     | Action::Legacy(
-                        InputEvent::Char(_) | InputEvent::ShiftLetter(_) | InputEvent::Symbol(_),
+                        InputEvent::Char(_)
+                        | InputEvent::ShiftLetter(_)
+                        | InputEvent::Symbol(_)
+                        | InputEvent::Punctuation(_),
                     ) => true,
                     Action::InsertLiteral(text) => !text.is_empty() && text.len() <= 65536,
                     _ => false,
@@ -1207,17 +1218,20 @@ impl Session {
         }
         let sm = self.state_machine();
         if sm.mode() != InputMode::Main
-            || matches!(event, InputEvent::Char(c) | InputEvent::Symbol(c) if sm.is_temporary_trigger(*c))
+            || matches!(event, InputEvent::Char(c) | InputEvent::Symbol(c) | InputEvent::Punctuation(c) if sm.is_temporary_trigger(*c))
         {
             return true;
         }
         match event {
-            InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c)
+            InputEvent::Char(c)
+            | InputEvent::ShiftLetter(c)
+            | InputEvent::Symbol(c)
+            | InputEvent::Punctuation(c)
                 if sm.accepts_code_char(*c) =>
             {
                 true
             }
-            InputEvent::Symbol(_) | InputEvent::Space => true,
+            InputEvent::Symbol(_) | InputEvent::Punctuation(_) | InputEvent::Space => true,
             _ => !sm.spelling().is_empty(),
         }
     }
@@ -1312,15 +1326,20 @@ impl Session {
         let rollback = (self.legacy()
             && (matches!(action, Action::Legacy(_) | Action::SelectCandidate(_, _))
                 || self.state_machine().mode().expression_kind().is_some())
-            && self.state_machine().mode() != InputMode::Main)
-            .then(|| self.engine.clone());
+            && (self.state_machine().mode() != InputMode::Main
+                || matches!(action, Action::Legacy(InputEvent::Punctuation(_)))
+                || self.state_machine().has_mapped_suffix()))
+        .then(|| self.engine.clone());
         let action = if !self.legacy() && self.context.purpose != InputPurpose::Text {
             match action {
                 Action::InputText(c, _)
                 | Action::InputCode(c)
                 | Action::InputSymbol(c)
                 | Action::Legacy(
-                    InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c),
+                    InputEvent::Char(c)
+                    | InputEvent::ShiftLetter(c)
+                    | InputEvent::Symbol(c)
+                    | InputEvent::Punctuation(c),
                 ) => Action::InsertLiteral(c.to_string()),
                 Action::InsertLiteral(text) => Action::InsertLiteral(text),
                 Action::Space
@@ -1644,7 +1663,18 @@ impl Session {
                 AckStatus::Stale
             }
             _ => {
-                self.engine.reset_context();
+                // Only advance the quote side if the host confirmed a write.
+                let source = if matches!(
+                    outcome,
+                    HostOutcome::PartiallyApplied {
+                        completed_steps: 1..
+                    }
+                ) {
+                    &pending.next
+                } else {
+                    &self.published_engine
+                };
+                self.engine.reset_after_failure(source);
                 self.engine.invalidate_query();
                 self.published_engine = self.engine.clone();
                 self.view = SessionView::default();
@@ -1792,6 +1822,7 @@ impl Session {
         } else {
             let mut sm = self.state_machine().clone();
             sm.reset();
+            sm.clear_quotes();
             self.engine = SemanticEngine::new(sm, self.engine.profile);
         }
         self.engine.invalidate_query();

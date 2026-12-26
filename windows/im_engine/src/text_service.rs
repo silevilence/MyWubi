@@ -1477,9 +1477,13 @@ impl TextService {
             if self.digit_punctuation.lock().key_down(
                 press,
                 digit,
-                matches!(event, Some(InputEvent::Symbol(_))),
+                matches!(event, Some(InputEvent::Punctuation(_))),
             ) {
-                return None;
+                // A raw key still belongs to a table that declares it as a code.
+                // Otherwise Char is passed through to the editor unchanged.
+                if let Some(InputEvent::Punctuation(c)) = event {
+                    return Some(InputEvent::Char(c));
+                }
             }
         }
         event

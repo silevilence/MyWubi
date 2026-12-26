@@ -32,6 +32,22 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.state.punctuation_editor.is_some() {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.state.punctuation_editor = None;
+            } else {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::none()
+                            .fill(egui::Color32::WHITE)
+                            .inner_margin(24.0),
+                    )
+                    .show(ctx, |ui| crate::panels::show_active(ui, &mut self.state));
+            }
+            self.poll_update_worker(ctx);
+            return;
+        }
         #[cfg(windows)]
         if crate::tray_activation::take_new_word() {
             self.state.active_panel = Panel::Dictionary;

@@ -43,6 +43,28 @@ fn release(ids: &[u64]) {
 }
 
 #[test]
+fn punctuation_editor_shares_defaults_and_keyboard_labels_follow_session_width() {
+    let data = ok(json!({"op":"PunctuationRows"}));
+    let rows = data["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 34);
+    assert_eq!(rows[0]["key"], "'");
+    assert_eq!(rows[0]["paired"], "‘");
+    assert_eq!(rows[1]["paired"], "’");
+    assert!(rows[1]["second"].as_bool().unwrap());
+    assert!(rows
+        .iter()
+        .any(|row| row["name"] == "Shift + 6" && row["half"] == "……"));
+    let (dir, runtime, session) = fixture();
+    let labels = || ok(json!({"op":"State","session":session}))["punctuation_labels"].clone();
+    assert_eq!(labels()["."], "。");
+    assert_eq!(labels()["-"], "-");
+    ok(json!({"op":"ToggleWidth","session":session}));
+    assert_eq!(labels()["-"], "－");
+    release(&[session, runtime]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn phrase_trial_updates_segments_and_reopens_the_saved_rule() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scheme.dict");

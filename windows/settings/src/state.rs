@@ -90,6 +90,7 @@ pub struct AppState {
     pub expressions: crate::expression_catalog::ExpressionCatalog,
     pub models: crate::model_catalog::ModelCatalog,
     pub(crate) prediction_preview: crate::prediction_preview::Panel,
+    pub(crate) punctuation_editor: Option<Vec<core_engine::punctuation::Mapping>>,
     /// 当前配置（内存中的工作副本）。
     pub config: Config,
     pub(crate) disk_snapshot: Option<Vec<u8>>,
@@ -181,6 +182,7 @@ impl AppState {
             personal: crate::personal_panel::PersonalPanel::default(),
             models: crate::model_catalog::ModelCatalog::default(),
             prediction_preview: Default::default(),
+            punctuation_editor: None,
             config,
             disk_snapshot,
             desktop_effects,

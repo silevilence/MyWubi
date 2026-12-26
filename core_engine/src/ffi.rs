@@ -28,6 +28,7 @@ struct Envelope {
 #[serde(tag = "op", deny_unknown_fields)]
 enum Request {
     KeyboardCapabilities,
+    PunctuationRows,
     BuildRuntime {
         path: PathBuf,
     },
@@ -444,7 +445,7 @@ impl Registry {
             }
             Request::State { session } => {
                 let s = self.session(session)?;
-                json!({"status":s.status(),"groups":s.state_machine().group_sequence(),"group_search_status":s.state_machine().group_search_status(),"view":s.snapshot(),"base":s.base_mode(),"width":s.character_width(),"temporary":s.temporary_mode(),"revision":s.revision(),"pinyin":s.capability(TemporaryMode::Pinyin),"emoji":s.capability(TemporaryMode::Emoji),"kaomoji":s.capability(TemporaryMode::Kaomoji),"kana":s.capability(TemporaryMode::Kana),"math":s.capability(TemporaryMode::Math),"punctuation":s.capability(TemporaryMode::Punctuation),"symbols":s.capability(TemporaryMode::Symbols),"special_capabilities":crate::expressions::ExpressionKind::ALL.into_iter().map(|kind|(kind.slug(),s.capability(kind.temporary_mode()))).collect::<std::collections::BTreeMap<_,_>>(),"prediction_enabled":s.config().prediction.enabled,"personal_prediction_enabled":s.config().personal.predict,"prediction_waiting":s.waiting_for_prediction()})
+                json!({"status":s.status(),"groups":s.state_machine().group_sequence(),"group_search_status":s.state_machine().group_search_status(),"view":s.snapshot(),"base":s.base_mode(),"width":s.character_width(),"punctuation_labels":s.punctuation_labels(),"temporary":s.temporary_mode(),"revision":s.revision(),"pinyin":s.capability(TemporaryMode::Pinyin),"emoji":s.capability(TemporaryMode::Emoji),"kaomoji":s.capability(TemporaryMode::Kaomoji),"kana":s.capability(TemporaryMode::Kana),"math":s.capability(TemporaryMode::Math),"punctuation":s.capability(TemporaryMode::Punctuation),"symbols":s.capability(TemporaryMode::Symbols),"special_capabilities":crate::expressions::ExpressionKind::ALL.into_iter().map(|kind|(kind.slug(),s.capability(kind.temporary_mode()))).collect::<std::collections::BTreeMap<_,_>>(),"prediction_enabled":s.config().prediction.enabled,"personal_prediction_enabled":s.config().personal.predict,"prediction_waiting":s.waiting_for_prediction()})
             }
             Request::SaveFrequency { path, confirm } => {
                 json!(frequency::materialize(&path, confirm.as_deref()).map_err(|e| err(5, e))?)
@@ -630,6 +631,16 @@ impl Registry {
                     return Err(err(6, "file changed during read"));
                 }
                 json!({"config":config,"inactive":config.inactive_fields(),"version":self.version(path,before)?})
+            }
+            Request::PunctuationRows => {
+                let rows = crate::punctuation::defaults()
+                    .iter()
+                    .map(|row| {
+                        json!({"name":row.name(), "key":row.key, "second":row.second,
+                        "half":row.half, "full":row.full, "paired":row.paired_quote()})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"rows":rows})
             }
             Request::KeyboardCapabilities => {
                 json!({"protocol":1,"input_groups":1,"max_positions":crate::group_input::MAX_POSITIONS,"max_group":crate::group_input::MAX_GROUP,"layouts":1,"directions":8})

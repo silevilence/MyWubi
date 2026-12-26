@@ -94,3 +94,33 @@ fn explicit_private_storage_ignores_executable_directory_and_preserves_existing_
     assert_eq!(std::fs::read_to_string(&result.path).unwrap(), "# existing");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+#[test]
+fn punctuation_overrides_are_sparse_and_invalid_rows_do_not_reach_the_keyboard() {
+    let customized = r#"[basic]
+punctuation = [
+    { key = "/", half = "/", full = "／" },
+    { key = "\\", half = "、", full = "——" },
+    { key = "'", second = true, half = "』", full = "」" },
+]"#;
+    let encoded = Config::from_str(customized)
+        .unwrap()
+        .to_string_toml()
+        .unwrap();
+    assert!(encoded.contains("——"));
+    assert_eq!(
+        Config::from_str(&encoded)
+            .unwrap()
+            .to_string_toml()
+            .unwrap(),
+        encoded
+    );
+    for invalid in [
+        customized.replace("——", ""),
+        customized.replace("——", "\\n"),
+        customized.replace("key = \"/\"", "key = \"a\""),
+        customized.replace("key = \"/\"", "key = \"\\\\\""),
+        customized.replace("key = \"'\"", "key = \"-\""),
+    ] {
+        assert!(Config::from_str(&invalid).is_err(), "{invalid}");
+    }
+}

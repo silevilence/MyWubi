@@ -196,6 +196,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             state.mark_dirty();
         }
 
+        if ui.button("自定义标点…").clicked() {
+            state.punctuation_editor = Some(state.config.basic.punctuation.rows());
+        }
+
         // 标点输入
         ui.horizontal(|ui| {
             ui.label("标点输入:");

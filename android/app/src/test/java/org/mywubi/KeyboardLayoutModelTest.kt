@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class KeyboardLayoutModelTest {
+    @Test fun mappedChineseKeysKeepRawActionsAndExplicitSymbolsStayLiteral() {
+        val labels = mapOf("/" to "——", "\\" to "、", "." to "。", "\"" to "“")
+        val keys = BuiltinKeyboardLayouts.symbols(false, labels).keys
+        for ((key, label) in labels) {
+            assertEquals(label, keys.single { it.action.value == key }.label)
+        }
+        assertEquals(32, keys.map { it.action.value }.toSet().size)
+        assertTrue(keys.all { it.action.kind == "Character" })
+        assertTrue(BuiltinKeyboardLayouts.symbols(true, labels).keys.all {
+            it.action.kind == "InputSymbol" && it.label == it.action.value
+        })
+        assertEquals("InputSymbol", BuiltinKeyboardLayouts.numbers(false, "回车").keys.first { it.label == "." }.action.kind)
+    }
+
     @Test fun templatesPreserveCharactersAndNeverOverlap() {
         val layouts=listOf(BuiltinKeyboardLayouts.letters(),BuiltinKeyboardLayouts.numbers(false,"回车"),
             BuiltinKeyboardLayouts.numbers(true,"拨号"),BuiltinKeyboardLayouts.symbols(false),BuiltinKeyboardLayouts.symbols(true))

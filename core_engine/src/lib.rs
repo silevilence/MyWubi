@@ -23,6 +23,7 @@ pub mod personal;
 pub mod phrase;
 mod pinyin;
 pub mod portable_words;
+pub mod punctuation;
 pub mod quick_word;
 mod ranked_prefix;
 pub mod runtime;

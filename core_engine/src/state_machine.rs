@@ -38,6 +38,8 @@ pub enum InputEvent {
     Char(char),
     /// 布局转换后由 Shift 产生的大写字母，区别于大写锁定。
     ShiftLetter(char),
+    /// 布局产生的原始标点键，先处理编码和模式入口，再按宽度查表。
+    Punctuation(char),
     /// 由前端按当前键盘布局翻译出的符号字符；不进入编码缓冲。
     Symbol(char),
     /// 空格键（按 `commit_mode` 行为决定上屏/翻页/选定）。
@@ -145,6 +147,11 @@ pub struct StateMachine {
     pub(crate) menu_pinyin: bool,
     pub(crate) uppercase_english: UppercaseEnglish,
     pub(crate) width: CharacterWidth,
+    pub(crate) punctuation: crate::punctuation::Punctuation,
+    pub(crate) ascii_punctuation_after_digit: bool,
+    quote_second: [bool; 2],
+    // Byte offsets keep even a custom ASCII suffix out of the code lookup.
+    buffered_keys: Vec<(usize, char)>,
     /// 原始输入缓冲区：保存用户当前已输入但尚未上屏的字符串。
     spelling: String,
     /// 当前候选页。
@@ -230,6 +237,10 @@ impl StateMachine {
             menu_pinyin: true,
             uppercase_english: UppercaseEnglish::default(),
             width: CharacterWidth::default(),
+            punctuation: Default::default(),
+            ascii_punctuation_after_digit: false,
+            quote_second: [false; 2],
+            buffered_keys: Vec::new(),
             spelling: String::new(),
             page: 0,
             candidates: Vec::new(),
@@ -332,7 +343,7 @@ impl StateMachine {
         if self.mode != InputMode::Main {
             return true;
         }
-        if matches!(event, InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) if self.is_temporary_trigger(*c))
+        if matches!(event, InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) | InputEvent::Punctuation(c) if self.is_temporary_trigger(*c))
         {
             return true;
         }
@@ -346,6 +357,14 @@ impl StateMachine {
             InputEvent::Char(c) | InputEvent::ShiftLetter(c) => {
                 self.accepts_code_char(c)
                     || (is_buffered_punctuation(c) && !self.spelling.is_empty())
+            }
+            InputEvent::Punctuation(c) => {
+                self.accepts_code_char(c)
+                    || quote_index(c).is_some()
+                    || !self.spelling.is_empty()
+                    || self
+                        .mapped_punctuation(c)
+                        .is_some_and(|text| text != c.encode_utf8(&mut [0; 4]))
             }
             InputEvent::Symbol(c) => {
                 self.dict.table_config().charset.contains(c)
@@ -370,6 +389,7 @@ impl StateMachine {
         self.mode = InputMode::Main;
         self.menu_return = InputMode::Main;
         self.spelling.clear();
+        self.buffered_keys.clear();
         self.page = 0;
         self.candidates.clear();
         self.code_hints.clear();
@@ -427,7 +447,7 @@ impl StateMachine {
         if self.mode != InputMode::Main {
             return self.handle_temporary(event);
         }
-        if matches!(event, InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) if self.is_temporary_trigger(c))
+        if matches!(event, InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) | InputEvent::Punctuation(c) if self.is_temporary_trigger(c))
         {
             self.mode = InputMode::Menu;
             return self.refresh_temporary();
@@ -441,9 +461,12 @@ impl StateMachine {
                     self.on_char(c)
                 }
             }
-            InputEvent::Symbol(c) if self.dict.table_config().charset.contains(c) => {
+            InputEvent::Symbol(c) | InputEvent::Punctuation(c)
+                if self.dict.table_config().charset.contains(c) =>
+            {
                 self.on_char(c)
             }
+            InputEvent::Punctuation(c) => self.on_punctuation(c),
             InputEvent::Symbol(c) => {
                 let mut buf = [0; 4];
                 let text = shifted_chinese_symbol(c).unwrap_or_else(|| c.encode_utf8(&mut buf));
@@ -555,6 +578,54 @@ impl StateMachine {
         }
     }
 
+    pub fn mapped_punctuation(&self, key: char) -> Option<&str> {
+        let second = quote_index(key).is_some_and(|i| self.quote_second[i]);
+        self.punctuation.output(key, second, self.width)
+    }
+
+    fn advance_quote(&mut self, key: char) {
+        if let Some(i) = quote_index(key) {
+            self.quote_second[i] = !self.quote_second[i];
+        }
+    }
+
+    pub(crate) fn clear_quotes(&mut self) {
+        self.quote_second = [false; 2];
+    }
+
+    pub(crate) fn has_mapped_suffix(&self) -> bool {
+        !self.buffered_keys.is_empty()
+    }
+
+    fn on_punctuation(&mut self, key: char) -> Transition {
+        let Some(text) = self.mapped_punctuation(key).map(str::to_owned) else {
+            return Transition::Passthrough(InputEvent::Punctuation(key));
+        };
+        if self.spelling.is_empty() && quote_index(key).is_none() && text.chars().eq([key]) {
+            return Transition::Passthrough(InputEvent::Punctuation(key));
+        }
+        self.advance_quote(key);
+        if self.spelling.is_empty() {
+            return Transition::Commit(text);
+        }
+        if self.candidates.is_empty() || self.has_buffered_punctuation() {
+            self.buffered_keys.push((self.spelling.len(), key));
+        }
+        self.on_symbol(key, &text)
+    }
+
+    fn undo_buffered_keys(&mut self, from: usize) {
+        while self
+            .buffered_keys
+            .last()
+            .is_some_and(|(start, _)| *start >= from)
+        {
+            if let Some((_, key)) = self.buffered_keys.pop() {
+                self.advance_quote(key);
+            }
+        }
+    }
+
     fn on_symbol(&mut self, c: char, text: &str) -> Transition {
         if self.spelling.is_empty() {
             if !text.is_ascii() {
@@ -625,6 +696,7 @@ impl StateMachine {
             return Transition::Passthrough(InputEvent::Backspace);
         }
         self.spelling.pop();
+        self.undo_buffered_keys(self.spelling.len());
         if self.spelling.is_empty() {
             self.reset();
             return Transition::Cleared;
@@ -656,6 +728,7 @@ impl StateMachine {
         if self.spelling.is_empty() {
             return Transition::Passthrough(InputEvent::Esc);
         }
+        self.undo_buffered_keys(0);
         self.reset();
         Transition::Cleared
     }
@@ -903,8 +976,11 @@ impl StateMachine {
     }
 
     fn lookup_key(&self) -> &str {
-        let mut end = self.spelling.len();
-        for (idx, ch) in self.spelling.char_indices() {
+        let mut end = self
+            .buffered_keys
+            .first()
+            .map_or(self.spelling.len(), |&(start, _)| start);
+        for (idx, ch) in self.spelling[..end].char_indices() {
             if !self.accepts_code_char(ch) {
                 end = idx;
                 break;
@@ -922,6 +998,14 @@ impl StateMachine {
             && self.state == InputState::Selecting
             && !self.has_buffered_punctuation()
             && (!self.dict.table_config().charset.contains(c) || self.has_shortcut_candidates())
+    }
+}
+
+fn quote_index(key: char) -> Option<usize> {
+    match key {
+        '\'' => Some(0),
+        '"' => Some(1),
+        _ => None,
     }
 }
 

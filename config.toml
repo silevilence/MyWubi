@@ -21,8 +21,11 @@ uppercase_english = "shift"
 character_width = "half"
 # 标点输入: "buffered_commit" 加入缓冲后最后一起上屏, "direct_commit" 立即上屏
 punctuation_mode = "buffered_commit"
-# Windows：刚输入数字时，紧接着的标点使用英文形式
+# 刚输入数字时，紧接着的标点使用英文形式
 ascii_punctuation_after_digit = false
+# 只保存自定义标点，空列表使用原有映射。引号第二次输出加 second = true。
+# 示例：punctuation = [{ key = "/", half = "/", full = "／" }]
+punctuation = []
 # Windows 选词数字越界时，false 上屏本页首选和数字，true 保留编码并忽略数字
 ignore_unmatched_candidate_digit = false
 

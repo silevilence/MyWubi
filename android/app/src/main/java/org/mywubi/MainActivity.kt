@@ -166,6 +166,7 @@ private fun SettingsScreen(model: SettingsModel, diagnostics: DiagnosticViewMode
                     TableChoice("全半角快捷键（Windows）", widthKeys.first { it.second == widthKey }.first,
                         widthKeys.filterNot { it.second != "disabled" && it.second == hotkeys.optString("quick_word") },
                         !model.busy) { model.change("hotkey", "toggle_width", it) }
+                    PunctuationSettings(model, basic)
                     SettingToggle("启用用户词库", dict.getBoolean("enable_user_dict"), !model.busy) { model.change("dictionary", "enable_user_dict", it) }
                     HorizontalDivider()
                     val frequency = config.getJSONObject("frequency")

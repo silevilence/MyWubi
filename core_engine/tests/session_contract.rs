@@ -52,6 +52,159 @@ fn legacy_text(s: &mut Session, text: &str) {
     }
 }
 
+fn punctuation_session(profile: BehaviorProfile) -> Session {
+    let mut r = runtime(1);
+    Arc::make_mut(&mut r).config = Config::from_str(
+        r#"[basic]
+auto_commit_unique = false
+ascii_punctuation_after_digit = true
+punctuation = [
+    { key = "/", half = "——", full = "／" },
+    { key = "\\", half = "abc", full = "＼" },
+    { key = "^", half = "^", full = "↑" },
+    { key = "'", half = "‘", full = "『" },
+    { key = "'", second = true, half = "’", full = "』" },
+    { key = '"', half = "“", full = "「" },
+    { key = '"', second = true, half = "”", full = "」" },
+]"#,
+    )
+    .unwrap();
+    Session::new(&r, profile, HostContext::default())
+}
+
+fn key_symbol(c: char) -> Action {
+    let event = serde_json::from_value(serde_json::json!({"Punctuation":c})).unwrap();
+    Action::Legacy(event)
+}
+
+fn committed(s: &mut Session, action: Action, expected: &str) {
+    assert!(s.would_handle(&action));
+    let p = apply(s, action);
+    assert!(
+        matches!(&p.op, EditSessionOp::CommitAndReplace {text, ..} if text == expected),
+        "{:?} != {expected}",
+        p.op
+    );
+}
+
+#[test]
+fn physical_punctuation_preserves_original_keys_until_width_and_code_are_known() {
+    let mut s = punctuation_session(BehaviorProfile::LegacyV1);
+    committed(&mut s, key_symbol('/'), "——");
+    committed(&mut s, key_symbol('\\'), "abc");
+    committed(&mut s, key_symbol('.'), "。");
+    assert!(!s.would_handle(&key_symbol('^')));
+    legacy_text(&mut s, "a");
+    committed(&mut s, key_symbol('^'), "甲^");
+    s.toggle_width().unwrap();
+    committed(&mut s, key_symbol('^'), "↑");
+    committed(&mut s, key_symbol('/'), "／");
+    committed(&mut s, key_symbol('\\'), "＼");
+    committed(&mut s, key_symbol('-'), "－");
+}
+
+#[test]
+fn punctuation_reload_preserves_width_and_respects_table_codes_and_entry_keys() {
+    let mut r = runtime(2);
+    let next = Arc::make_mut(&mut r);
+    next.config = Config::from_str(
+        r#"[basic]
+auto_commit_unique = false
+punctuation = [
+    { key = "/", half = "《", full = "》" },
+    { key = ".", half = "※", full = "！！" },
+    { key = "!", half = "？", full = "？？" },
+]"#,
+    )
+    .unwrap();
+    next.dict =
+        Dictionary::from_text("---\ncharset: 'abc/'\ntemporary:\n  key: '!'\n---\n/\t码\na\t字\n")
+            .unwrap();
+    let mut s = session(BehaviorProfile::LegacyV1);
+    s.toggle_width().unwrap();
+    if let Some(edit) = s.apply_runtime(r.clone()).unwrap() {
+        s.acknowledge(edit.token, HostOutcome::Applied);
+    }
+    committed(&mut s, key_symbol('.'), "！！");
+    apply(&mut s, key_symbol('/'));
+    assert_eq!(s.state_machine().spelling(), "/");
+    committed(&mut s, InputEvent::Space.into(), "码");
+    apply(&mut s, key_symbol('!'));
+    assert_eq!(s.state_machine().mode(), InputMode::Menu);
+    apply(&mut s, InputEvent::Esc.into());
+    legacy_text(&mut s, "a");
+    committed(&mut s, key_symbol('!'), "字？？");
+    let mut s = Session::new(&r, BehaviorProfile::TouchV1, HostContext::default());
+    text(&mut s, "/");
+    committed(&mut s, Action::Space, "码");
+}
+
+#[test]
+fn mapped_suffix_backspace_cancel_and_numeric_exceptions_preserve_the_original_intent() {
+    let mut s = punctuation_session(BehaviorProfile::LegacyV1);
+    legacy_text(&mut s, "z");
+    apply(&mut s, key_symbol('\\'));
+    assert_eq!(s.state_machine().spelling(), "zabc");
+    apply(&mut s, key_symbol('\''));
+    apply(&mut s, InputEvent::Backspace.into());
+    apply(&mut s, key_symbol('\''));
+    assert_eq!(s.state_machine().spelling(), "zabc‘");
+    apply(&mut s, InputEvent::Esc.into());
+    committed(&mut s, key_symbol('\''), "‘");
+    let mut s = punctuation_session(BehaviorProfile::TouchV1);
+    for (c, expected) in [
+        ('3', "3"),
+        ('.', "."),
+        ('1', "1"),
+        ('4', "4"),
+        ('/', "/"),
+        ('/', "——"),
+        ('.', "。"),
+    ] {
+        committed(&mut s, Action::InputText(c, TextIntent::Normal), expected);
+    }
+    committed(&mut s, Action::InputSymbol('/'), "/");
+    committed(&mut s, Action::InsertLiteral("http://a".into()), "http://a");
+}
+
+#[test]
+fn a_rejected_quote_retries_the_same_side_and_both_kinds_alternate_independently() {
+    for profile in [BehaviorProfile::LegacyV1, BehaviorProfile::TouchV1] {
+        let mut s = punctuation_session(profile);
+        let key = |c| {
+            if profile == BehaviorProfile::LegacyV1 {
+                key_symbol(c)
+            } else {
+                Action::InputText(c, TextIntent::Normal)
+            }
+        };
+        for _ in 0..2 {
+            assert!(s.would_handle(&key('"')));
+        }
+        let p = s.prepare(key('"')).unwrap();
+        assert!(matches!(p.op,EditSessionOp::CommitAndReplace {text,..} if text=="“"));
+        assert_eq!(
+            s.acknowledge(p.token, HostOutcome::RejectedBeforeWrite)
+                .status,
+            AckStatus::Retained
+        );
+        committed(&mut s, key('"'), "“");
+        committed(&mut s, key('\''), "‘");
+        s.toggle_width().unwrap();
+        committed(&mut s, key('"'), "」");
+        committed(&mut s, key('\''), "』");
+        committed(&mut s, key('"'), "「");
+        s.invalidate_context(
+            HostContext {
+                editor: 99,
+                ..Default::default()
+            },
+            true,
+        );
+        committed(&mut s, key('"'), "「");
+    }
+}
+
 #[test]
 fn touch_english_converts_direct_letters_without_rewriting_lookup_results() {
     let mut r = runtime(1);

@@ -129,30 +129,10 @@ fn classify_printable_char(c: char, vk: u16) -> InputEvent {
     if (VK_MULTIPLY.0..=VK_DIVIDE.0).contains(&vk) {
         return InputEvent::Char(c);
     }
-    if core_engine::state_machine::shifted_chinese_symbol(c).is_some() {
-        return InputEvent::Symbol(c);
-    }
-    ascii_to_chinese_punctuation(c).map_or(InputEvent::Char(c), InputEvent::Symbol)
-}
-
-fn ascii_to_chinese_punctuation(c: char) -> Option<char> {
-    match c {
-        ',' => Some('，'),
-        '.' => Some('。'),
-        '?' => Some('？'),
-        '!' => Some('！'),
-        ';' => Some('；'),
-        ':' => Some('：'),
-        '\'' => Some('’'),
-        '"' => Some('”'),
-        '(' => Some('（'),
-        ')' => Some('）'),
-        '[' => Some('【'),
-        ']' => Some('】'),
-        '<' => Some('《'),
-        '>' => Some('》'),
-        '/' | '\\' => Some('、'),
-        _ => None,
+    if c.is_ascii_punctuation() {
+        InputEvent::Punctuation(c)
+    } else {
+        InputEvent::Char(c)
     }
 }
 
@@ -500,10 +480,10 @@ mod tests {
     }
 
     #[test]
-    fn classify_shifted_punctuation_as_symbol() {
+    fn shifted_punctuation_keeps_the_printable_key() {
         assert_eq!(
             classify_printable_char('!', VK_1.0),
-            InputEvent::Symbol('！')
+            InputEvent::Punctuation('!')
         );
     }
 
@@ -525,15 +505,24 @@ mod tests {
     }
 
     #[test]
-    fn ascii_punctuation_maps_to_chinese_symbol() {
-        assert_eq!(
-            classify_printable_char(',', VK_OEM_COMMA.0),
-            InputEvent::Symbol('，')
-        );
-        assert_eq!(
-            classify_printable_char('.', VK_OEM_PERIOD.0),
-            InputEvent::Symbol('。')
-        );
+    fn distinct_physical_keys_keep_their_legacy_defaults() {
+        let mut machine = core_engine::StateMachine::new(core_engine::Dictionary::empty());
+        for (key, vk, expected) in [
+            (',', VK_OEM_COMMA, "，"),
+            ('.', VK_OEM_PERIOD, "。"),
+            ('/', VK_OEM_2, "、"),
+            ('\\', VK_OEM_5, "、"),
+            ('!', VK_1, "！"),
+            ('\'', VK_OEM_7, "’"),
+            ('"', VK_OEM_7, "”"),
+        ] {
+            let event = classify_printable_char(key, vk.0);
+            assert_eq!(event, InputEvent::Punctuation(key));
+            assert_eq!(
+                machine.handle(event),
+                core_engine::Transition::Commit(expected.into())
+            );
+        }
     }
 
     #[test]

@@ -187,6 +187,7 @@ pub struct SemanticEngine {
     pub profile: BehaviorProfile,
     base: BaseMode,
     temporary: Option<TemporaryMode>,
+    digit_before_punctuation: bool,
     query_revision: QueryRevision,
     view_revision: u64,
 }
@@ -199,6 +200,7 @@ impl SemanticEngine {
             profile,
             base: BaseMode::Main,
             temporary: None,
+            digit_before_punctuation: false,
             query_revision: QueryRevision {
                 engine: NEXT_ENGINE.fetch_add(1, Ordering::Relaxed),
                 version: 0,
@@ -212,6 +214,16 @@ impl SemanticEngine {
 
     pub fn state_machine(&self) -> &StateMachine {
         &self.sm
+    }
+
+    pub(crate) fn punctuation_label(&self, key: char) -> Option<&str> {
+        if self.digit_before_punctuation
+            || self.sm.mode != InputMode::Main
+            || self.sm.dict.table_config().charset.contains(key)
+        {
+            return None;
+        }
+        self.sm.mapped_punctuation(key)
     }
 
     pub(crate) fn set_width(&mut self, width: CharacterWidth) {
@@ -622,6 +634,14 @@ impl SemanticEngine {
 
     pub fn reset_context(&mut self) {
         self.end_temporary();
+        self.sm.clear_quotes();
+        self.digit_before_punctuation = false;
+    }
+
+    pub(crate) fn reset_after_failure(&mut self, confirmed: &Self) {
+        self.end_temporary();
+        self.sm.quote_second = confirmed.sm.quote_second;
+        self.digit_before_punctuation = false;
     }
 
     fn persistent_english(&self) -> bool {
@@ -806,7 +826,13 @@ impl SemanticEngine {
             self.temporary,
         );
         let page = self.sm.page;
+        let direct_digit = self.sm.ascii_punctuation_after_digit
+            && self.sm.mode == InputMode::Main
+            && matches!(action, Action::InputText(c, TextIntent::Normal) if c.is_ascii_digit()
+                && !self.sm.dict.table_config().charset.contains(c) && !self.sm.has_shortcut_candidates());
         let result = self.dispatch_inner(action);
+        self.digit_before_punctuation =
+            direct_digit && matches!(result.transition, Transition::Commit(_));
         if let Some(previous) =
             return_temporary.filter(|_| restores_entry_mode && self.sm.expression_query.is_none())
         {
@@ -998,6 +1024,19 @@ impl SemanticEngine {
             }
             Action::InputText(c, TextIntent::Normal)
                 if self.sm.mode == InputMode::Main
+                    && c.is_ascii_punctuation()
+                    && !self.digit_before_punctuation =>
+            {
+                let text = self
+                    .sm
+                    .mapped_punctuation(c)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| c.to_string());
+                self.sm.advance_quote(c);
+                self.insert_literal(&text)
+            }
+            Action::InputText(c, TextIntent::Normal)
+                if self.sm.mode == InputMode::Main
                     || (self.persistent_english() && !c.is_alphabetic()) =>
             {
                 self.insert_literal(&self.sm.width.direct(c).to_string())
@@ -1094,6 +1133,7 @@ impl SemanticEngine {
             profile: self.profile,
             base: BaseMode::Main,
             temporary: None,
+            digit_before_punctuation: false,
             query_revision: self.query_revision,
             view_revision: self.view_revision,
         }

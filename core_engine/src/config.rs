@@ -188,10 +188,13 @@ pub struct Basic {
     /// 每次启动时的字符宽度，运行中切换不写回配置。
     #[serde(default)]
     pub character_width: CharacterWidth,
+    /// 中文标点的自定义行，未设置的键沿用内置输出。
+    #[serde(default)]
+    pub punctuation: crate::punctuation::Punctuation,
     /// 标点输入处理策略。
     #[serde(default)]
     pub punctuation_mode: PunctuationMode,
-    /// On Windows, type ASCII punctuation immediately after a digit key that inserted text.
+    /// Type ASCII punctuation immediately after a digit key that inserted text.
     #[serde(default)]
     pub ascii_punctuation_after_digit: bool,
     /// Ignore an unassigned candidate number during keyboard selection.
@@ -358,6 +361,7 @@ impl Default for Basic {
             menu_pinyin: true,
             uppercase_english: UppercaseEnglish::default(),
             character_width: CharacterWidth::default(),
+            punctuation: Default::default(),
             punctuation_mode: PunctuationMode::BufferedCommit,
             ascii_punctuation_after_digit: false,
             ignore_unmatched_candidate_digit: false,
@@ -581,6 +585,7 @@ impl Config {
 
     /// 语义校验。
     fn validate(&self) -> Result<(), Error> {
+        self.basic.punctuation.validate()?;
         for preference in [&self.skins.windows, &self.skins.android] {
             preference
                 .validate()

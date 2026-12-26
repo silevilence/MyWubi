@@ -518,9 +518,10 @@ impl StateMachine {
         } else {
             if query.input == ExpressionInput::Literal {
                 match event {
-                    InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) => {
-                        query.input_code(c)
-                    }
+                    InputEvent::Char(c)
+                    | InputEvent::ShiftLetter(c)
+                    | InputEvent::Symbol(c)
+                    | InputEvent::Punctuation(c) => query.input_code(c),
                     InputEvent::Space => query.input_code(' '),
                     InputEvent::Backspace => query.backspace(),
                     InputEvent::Esc => return self.exit_expression(),
@@ -548,9 +549,10 @@ impl StateMachine {
                 {
                     query.select_word(c as usize - '0' as usize)
                 }
-                InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) => {
-                    query.input_code(c)
-                }
+                InputEvent::Char(c)
+                | InputEvent::ShiftLetter(c)
+                | InputEvent::Symbol(c)
+                | InputEvent::Punctuation(c) => query.input_code(c),
                 InputEvent::PageNext => {
                     query.builder.on_page_next();
                 }

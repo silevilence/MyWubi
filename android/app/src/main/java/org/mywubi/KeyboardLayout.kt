@@ -80,22 +80,31 @@ object BuiltinKeyboardLayouts {
     fun numbers(phone: Boolean, enterLabel: String): KeyboardLayout {
         val keys=mutableListOf<LayoutKey>()
         (if(phone) listOf("+","*","#",",") else listOf("+","-","/","=")).forEachIndexed { row,label ->
-            keys += LayoutKey("left.$row",label,0f,row.toFloat(),1f,action=LayoutAction("Character",label),role="function")
+            keys += LayoutKey("left.$row",label,0f,row.toFloat(),1f,action=LayoutAction("InputSymbol",label),role="function")
         }
         listOf("123","456","789",".0,").forEachIndexed { row,values ->
-            values.forEachIndexed { column,c -> keys += LayoutKey("number.$row.$column",c.toString(),1f+column*1.5f,row.toFloat(),1.5f,action=LayoutAction("Character",c.toString())) }
+            values.forEachIndexed { column,c -> keys += LayoutKey("number.$row.$column",c.toString(),1f+column*1.5f,row.toFloat(),1.5f,
+                action=LayoutAction(if (c.isDigit()) "Character" else "InputSymbol",c.toString())) }
         }
         listOf("⌫" to "Backspace","ABC" to "Letters","符号" to "Symbols",enterLabel to "Enter").forEachIndexed { row,(label,action) ->
             keys += LayoutKey("right.$row",label,5.5f,row.toFloat(),1.5f,action=LayoutAction(action),role=if(action=="Enter") "selected" else "function")
         }
         return KeyboardLayout(if(phone) "builtin.phone" else "builtin.numbers",7f,4f,keys)
     }
-    fun symbols(ascii: Boolean): KeyboardLayout {
-        val rows=if(ascii) listOf("!@#$%^&*", "()[]{}<>", "-_=+\\|/~", "`'\":;?,.")
-            else listOf("，。！？、：；", "（）【】《》“”", "@#￥%&*+", "-_=/'\"~")
+    fun symbols(ascii: Boolean, punctuation: Map<String,String>? = null): KeyboardLayout {
+        val rows = when {
+            ascii -> listOf("!@#$%^&*", "()[]{}<>", "-_=+\\|/~", "`'\":;?,.")
+            punctuation != null -> listOf(",.!?;:/\\", "()[]<>\"'", "@#$%^&*+", "-_=~`|{}")
+            else -> listOf("，。！？、：；", "（）【】《》“”", "@#￥%&*+", "-_=/'\"~")
+        }
         return KeyboardLayout("builtin.symbols.$ascii",8f,4f,rows.flatMapIndexed { row,values ->
-            values.mapIndexed { column,c -> LayoutKey("symbol.$row.$column",c.toString(),column*8f/values.length,row.toFloat(),8f/values.length,
-                action=LayoutAction("Character",c.toString())) }
+            values.mapIndexed { column,c ->
+                val raw = c.toString()
+                val label = if (ascii) raw else punctuation?.get(raw) ?: raw
+                val action = if (ascii && punctuation != null) "InputSymbol" else "Character"
+                LayoutKey("symbol.$row.$column",label,column*8f/values.length,row.toFloat(),8f/values.length,
+                    action=LayoutAction(action,raw))
+            }
         })
     }
 }

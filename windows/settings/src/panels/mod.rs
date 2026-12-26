@@ -7,6 +7,7 @@ pub mod basic;
 pub(crate) mod diagnostics;
 pub mod dictionary;
 pub mod expression_trial;
+mod punctuation;
 pub mod shortcuts;
 mod special_backup;
 pub mod special_input;
@@ -17,6 +18,9 @@ use eframe::egui::Ui;
 
 /// 渲染当前激活面板。
 pub fn show_active(ui: &mut Ui, state: &mut AppState) {
+    if state.punctuation_editor.is_some() {
+        return punctuation::show(ui, state);
+    }
     match state.active_panel {
         Panel::Basic => basic::show(ui, state),
         Panel::Intelligence => basic::intelligence(ui, state),

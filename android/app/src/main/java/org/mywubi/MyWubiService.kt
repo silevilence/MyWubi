@@ -479,6 +479,9 @@ class MyWubiService : InputMethodService() {
             base = state.optString("base", "Main"),
             temporary = temporary,
             fullWidth = state.optString("width") == "full",
+            punctuationLabels = state.optJSONObject("punctuation_labels")?.let { labels ->
+                labels.keys().asSequence().associateWith { labels.getString(it) }
+            },
             pinyinAvailable = state.optJSONObject("pinyin")?.optBoolean("available") == true,
             modesAvailable = inputPolicy.purpose == "Text",
             layout = inputPolicy.layout,

@@ -437,6 +437,35 @@ fn click_setting(ctx: &eframe::egui::Context, state: &mut AppState, label: &str)
 }
 
 #[test]
+fn punctuation_editor_cancels_edits_and_persists_only_confirmed_rows() {
+    use core_engine::config::CharacterWidth;
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path());
+    let mut state = AppState::load_isolated(path.clone());
+    let ctx = eframe::egui::Context::default();
+    let click = |state: &mut AppState, label| click_setting(&ctx, state, label);
+    click(&mut state, "自定义标点");
+    click(&mut state, "使用成对引号");
+    click(&mut state, "取消");
+    assert!(!state.has_unsaved_changes());
+    click(&mut state, "自定义标点");
+    click(&mut state, "使用成对引号");
+    click(&mut state, "恢复本项");
+    click(&mut state, "确定");
+    assert!(state.has_unsaved_changes());
+    assert!(settings::save::save(&mut state));
+    let saved = Config::load(&path).unwrap().basic.punctuation;
+    assert_eq!(saved.output('\'', false, CharacterWidth::Half), Some("’"));
+    assert_eq!(saved.output('"', false, CharacterWidth::Full), Some("“"));
+    click(&mut state, "自定义标点");
+    click(&mut state, "恢复全部默认");
+    click(&mut state, "确定");
+    assert!(settings::save::save(&mut state));
+    let reset = Config::load(path).unwrap().basic.punctuation;
+    assert_eq!(reset.output('"', false, CharacterWidth::Full), Some("”"));
+}
+
+#[test]
 fn backup_panel_keeps_private_data_unselected_until_checked() {
     let root = tempfile::tempdir().unwrap();
     let mut state = AppState::load_isolated(fixture(root.path()));

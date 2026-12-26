@@ -41,6 +41,8 @@ impl RuntimeSnapshot {
         sm.menu_pinyin = self.config.basic.menu_pinyin;
         sm.uppercase_english = self.config.basic.uppercase_english;
         sm.width = self.config.basic.character_width;
+        sm.punctuation = self.config.basic.punctuation.clone();
+        sm.ascii_punctuation_after_digit = self.config.basic.ascii_punctuation_after_digit;
         sm.set_temporary_tables(Arc::clone(&self.temporary));
         sm.set_expression_resources(
             Arc::clone(&self.expressions),

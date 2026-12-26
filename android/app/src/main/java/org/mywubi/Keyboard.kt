@@ -85,6 +85,7 @@ data class KeyboardModel(
     val status: String = "正在加载码表…", val statusError: Boolean = false,
     val base: String = "Main", val temporary: String? = null,
     val fullWidth: Boolean = false,
+    val punctuationLabels: Map<String, String>? = null,
     val pinyinAvailable: Boolean = false, val modesAvailable: Boolean = false, val candidates: List<CandidateItem> = emptyList(),
     val partialWindow: Boolean = false, val query: String = "{}", val total: Int = 0, val offset: Int = 0,
     val layout: String = "letters", val enterLabel: String = "回车", val privateInput: Boolean = false,
@@ -159,6 +160,9 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
     val showExpanded = expanded && latest.value.candidates.isNotEmpty() && !model.privateInput
     val temporaryEnglish = model.temporary == "English"
     val chinese = model.base == "Main" && !temporaryEnglish && !model.privateInput
+    val mappings = model.punctuationLabels?.takeIf {
+        chinese && model.layout == "letters" && model.temporary == null && model.expression == null
+    }
     var asciiSymbols by remember(model.epoch, model.base, temporaryEnglish, model.privateInput, model.layout) {
         mutableStateOf(!chinese || model.layout != "letters")
     }
@@ -392,17 +396,17 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                         modifier=Modifier.imeAction("下一组",canNext,next)) {Text("下一组", maxLines=1)}
                 }
             } else {
-                val layout = remember(panel, asciiSymbols, model.layout, model.enterLabel, model.customLayout, model.privateInput) {
+                val layout = remember(panel, asciiSymbols, model.layout, model.enterLabel, model.customLayout, model.privateInput, mappings) {
                     when(panel) {
                         "letters" -> model.customLayout?.takeIf { !model.privateInput && supportsTextKeyboard(model.layout) }
                             ?: BuiltinKeyboardLayouts.letters()
                         "numbers" -> BuiltinKeyboardLayouts.numbers(model.layout == "phone", model.enterLabel)
-                        else -> BuiltinKeyboardLayouts.symbols(asciiSymbols)
+                        else -> BuiltinKeyboardLayouts.symbols(asciiSymbols, mappings)
                     }
                 }
                 TypingGrid(layout, model.enabled, model.epoch, model.enterLabel, model.privateInput,
                     !model.privateInput && model.layout == "letters" && (chinese || model.temporary == "Pinyin"),
-                    model.base, model.mappingIdentity, model.expression?.input == "Literal", shiftState, { panel = it }, dispatch)
+                    mappings, model.base, model.mappingIdentity, model.expression?.input == "Literal", shiftState, { panel = it }, dispatch)
             }
             if (panel != "numbers" || showExpanded) CompositionLocalProvider(LocalKeyboardKeyHeight provides footerHeight) { Row(Modifier.fillMaxWidth()) {
                 val showBackspace = showExpanded || panel == "symbols"
@@ -413,14 +417,14 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                     repeat=showBackspace,description=if(showBackspace) "退格" else "符号",function=true,clearAction={dispatch("ClearEditor")}) {
                     if(showBackspace) dispatch("Backspace") else {panel="symbols";expanded=false}
                 }
-                val punctuation = when(model.layout) { "email" -> "@"; "url" -> "/"; else -> if(chinese) "，" else "," }
+                val punctuation = when(model.layout) { "email" -> "@"; "url" -> "/"; else -> if(chinese && mappings == null) "，" else "," }
                 if (panel == "symbols") {
                     Key(if(asciiSymbols) "英符" else "中符",model.enabled,model.epoch,Modifier.weight(1.3f),
                         description=if(asciiSymbols) "切换为中文符号" else "切换为英文符号",function=true) {asciiSymbols=!asciiSymbols}
-                } else Key(punctuation,model.enabled,model.epoch,Modifier.weight(0.9f),previewEnabled=!model.privateInput) {input(punctuation)}
+                } else Key(mappings?.get(punctuation) ?: punctuation,model.enabled,model.epoch,Modifier.weight(0.9f),previewEnabled=!model.privateInput) {input(punctuation)}
                 Key("空格",model.enabled,model.epoch,Modifier.weight(3.4f),space=true) {dispatch("Space")}
-                val period = if (chinese && model.layout == "letters") "。" else "."
-                Key(period,model.enabled,model.epoch,Modifier.weight(0.9f),previewEnabled=!model.privateInput) {
+                val period = if (chinese && model.layout == "letters" && mappings == null) "。" else "."
+                Key(mappings?.get(period) ?: period,model.enabled,model.epoch,Modifier.weight(0.9f),previewEnabled=!model.privateInput) {
                     input(period)
                 }
                 if (temporaryEnglish) {
@@ -574,7 +578,7 @@ private fun PinyinButton(mode: KeyMode, description: String, enabled: Boolean, a
 // Candidate updates leave the typing grid in place while the toolbar changes.
 @Composable
 private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, enterLabel: String,
-                       privateInput: Boolean, chineseSymbols: Boolean, base: String, mappingIdentity: JSONObject?,
+                       privateInput: Boolean, chineseSymbols: Boolean, mappings: Map<String,String>?, base: String, mappingIdentity: JSONObject?,
                        literalSearch: Boolean, shiftState: MutableState<KeyMode>, changePanel: (String) -> Unit,
                        dispatch: (Any) -> Unit) {
     var shift by shiftState
@@ -599,7 +603,8 @@ private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, en
                 else -> key.label
             }
             val symbol=key.alternate ?: if(layout.id == "builtin.26" && character != null)
-                letterSymbol(character, chineseSymbols) else null
+                letterSymbol(character, chineseSymbols && mappings == null) else null
+            val mappedHold = if (mappings != null && layout.id == "builtin.26" && symbol?.singleOrNull()?.isDigit() == false) symbol else null
             val up = key.directions[0]?.takeIf { it.isSymbol }?.value
             val down = key.directions[4]?.takeIf { it.isSymbol }?.value
             val pairedHints = if (key.action.kind == "Group" && key.groupCharacters.size == 2 &&
@@ -610,7 +615,8 @@ private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, en
                     return
                 }
                 when(action.kind) {
-                    "InputSymbol" -> dispatch(JSONObject().put("InputSymbol",action.value))
+                    "InputSymbol" -> if (action.value == mappedHold) input(action.value)
+                        else dispatch(JSONObject().put("InputSymbol",action.value))
                     "Character" -> {
                         input(if (action == key.action) value else action.value,
                             shifted = action == key.action && isLetter && shift == KeyMode.Once)
@@ -635,6 +641,7 @@ private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, en
                 }
             }
             fun actionName(action: LayoutAction)=when {
+                action.kind == "InputSymbol" && action.value == mappedHold -> mappings?.get(action.value) ?: action.value
                 action.kind == "Group" -> "字符组 ${action.value}"
                 action.kind == "Character" && action == key.action -> value
                 else -> action.value.ifEmpty { action.kind }
