@@ -1182,15 +1182,8 @@ impl Session {
                 && self.gate
                 && self.context.supports_insert
                 && match action {
-                    Action::InputText(..)
-                    | Action::InputCode(_)
-                    | Action::InputSymbol(_)
-                    | Action::Legacy(
-                        InputEvent::Char(_)
-                        | InputEvent::ShiftLetter(_)
-                        | InputEvent::Symbol(_)
-                        | InputEvent::Punctuation(_),
-                    ) => true,
+                    Action::InputText(..) | Action::InputCode(_) | Action::InputSymbol(_) => true,
+                    Action::Legacy(event) => event.printable().is_some(),
                     Action::InsertLiteral(text) => !text.is_empty() && text.len() <= 65536,
                     _ => false,
                 };
@@ -1217,23 +1210,12 @@ impl Session {
             return false;
         }
         let sm = self.state_machine();
-        if sm.mode() != InputMode::Main
-            || matches!(event, InputEvent::Char(c) | InputEvent::Symbol(c) | InputEvent::Punctuation(c) if sm.is_temporary_trigger(*c))
-        {
-            return true;
-        }
-        match event {
-            InputEvent::Char(c)
-            | InputEvent::ShiftLetter(c)
-            | InputEvent::Symbol(c)
-            | InputEvent::Punctuation(c)
-                if sm.accepts_code_char(*c) =>
-            {
-                true
-            }
-            InputEvent::Symbol(_) | InputEvent::Punctuation(_) | InputEvent::Space => true,
-            _ => !sm.spelling().is_empty(),
-        }
+        // The core has already decided whether a printable key or space is
+        // usable. Only editing/navigation commands require an active round.
+        sm.mode() != InputMode::Main
+            || !sm.spelling().is_empty()
+            || event.printable().is_some()
+            || matches!(event, InputEvent::Space)
     }
     fn token(&self) -> EditToken {
         EditToken {
@@ -1332,15 +1314,12 @@ impl Session {
         .then(|| self.engine.clone());
         let action = if !self.legacy() && self.context.purpose != InputPurpose::Text {
             match action {
-                Action::InputText(c, _)
-                | Action::InputCode(c)
-                | Action::InputSymbol(c)
-                | Action::Legacy(
-                    InputEvent::Char(c)
-                    | InputEvent::ShiftLetter(c)
-                    | InputEvent::Symbol(c)
-                    | InputEvent::Punctuation(c),
-                ) => Action::InsertLiteral(c.to_string()),
+                Action::InputText(c, _) | Action::InputCode(c) | Action::InputSymbol(c) => {
+                    Action::InsertLiteral(c.to_string())
+                }
+                Action::Legacy(e) if let Some(c) = e.printable() => {
+                    Action::InsertLiteral(c.to_string())
+                }
                 Action::InsertLiteral(text) => Action::InsertLiteral(text),
                 Action::Space
                 | Action::Enter

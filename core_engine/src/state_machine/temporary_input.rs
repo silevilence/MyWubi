@@ -87,10 +87,7 @@ impl StateMachine {
             InputEvent::Char(c) if c.is_ascii_digit() => {
                 return self.on_candidate_digit(c);
             }
-            InputEvent::Char(c)
-            | InputEvent::ShiftLetter(c)
-            | InputEvent::Symbol(c)
-            | InputEvent::Punctuation(c) => {
+            e if let Some(c) = e.printable() => {
                 if self.mode == InputMode::Pinyin {
                     if c == '\'' {
                         if self.spelling.is_empty() || self.spelling.ends_with('\'') {

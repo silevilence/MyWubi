@@ -4,13 +4,14 @@ use core_engine::punctuation::{defaults, Mapping, Punctuation};
 use eframe::egui::{self, RichText, Ui};
 
 pub(crate) fn show(ui: &mut Ui, state: &mut AppState) {
+    let other_changes = state.has_unsaved_changes();
     let Some(rows) = &mut state.punctuation_editor else {
         return;
     };
     ui_style::heading(
         ui,
         "自定义标点",
-        "可输入多个字符，如 …… 或 ——。要原样输出，请填入按键本身。修改在「保存更改」后生效。",
+        "可输入多个字符，如 …… 或 ——。要原样输出，请填入按键本身。",
     );
     let mut cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let mut confirm = false;
@@ -72,7 +73,12 @@ pub(crate) fn show(ui: &mut Ui, state: &mut AppState) {
             paired_quotes(rows);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            confirm = ui_style::primary(ui, "确定", validation.is_ok()).clicked();
+            let label = if other_changes {
+                "确定并保存全部更改"
+            } else {
+                "确定并保存"
+            };
+            confirm = ui_style::primary(ui, label, validation.is_ok()).clicked();
             cancel |= ui.button("取消").clicked();
         });
     });
@@ -85,6 +91,9 @@ pub(crate) fn show(ui: &mut Ui, state: &mut AppState) {
                 state.mark_dirty();
             }
             state.punctuation_editor = None;
+            if state.has_unsaved_changes() {
+                crate::save::save(state);
+            }
         }
     }
 }

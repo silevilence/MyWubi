@@ -19,9 +19,8 @@ import androidx.compose.ui.window.DialogProperties
 import org.json.JSONArray
 import org.json.JSONObject
 
-private data class Output(val half: String, val full: String) {
-    fun valid() = listOf(half, full).all { it.isNotEmpty() && it.none(Char::isISOControl) }
-}
+private fun String.validOutput() = isNotEmpty() && none(Char::isISOControl)
+private data class Output(val half: String, val full: String)
 
 private fun JSONObject.output() = Output(getString("half"), getString("full"))
 
@@ -44,7 +43,7 @@ internal fun PunctuationSettings(model: SettingsModel, basic: JSONObject) {
         model.change("basic", "ascii_punctuation_after_digit", it)
     }
     var open by rememberSaveable { mutableStateOf(false) }
-    OutlinedButton(onClick = { open = true }, enabled = !model.busy) { Text("自定义标点") }
+    OutlinedButton(onClick = { open = true }, enabled = !model.busy && model.pack == null) { Text("自定义标点") }
     if (!open) return
     val rows = remember { punctuationRows() }
     val initial = remember {
@@ -68,7 +67,7 @@ internal fun PunctuationSettings(model: SettingsModel, basic: JSONObject) {
                     val wide = maxWidth >= 600.dp && LocalDensity.current.fontScale <= 1.3f
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
-                            Text("可填多个字符，如 …… 或 ——。要原样输出，请填按键本身。修改后在常规页点「保存设置」生效。",
+                            Text("可填多个字符，如 …… 或 ——。要原样输出，请填按键本身。",
                                 style = MaterialTheme.typography.bodySmall)
                             Row {
                                 TextButton(onClick = { rows.forEachIndexed { i, row -> draft[i] = row.default } },
@@ -89,7 +88,7 @@ internal fun PunctuationSettings(model: SettingsModel, basic: JSONObject) {
                                     OutlinedTextField(value = output, singleLine = true,
                                         onValueChange = { text ->
                                             draft[i] = if (half) draft[i].copy(half = text) else draft[i].copy(full = text)
-                                        }, label = { Text(title) }, isError = output.isEmpty() || output.any(Char::isISOControl),
+                                        }, label = { Text(title) }, isError = !output.validOutput(),
                                         modifier = Modifier.weight(1f).semantics { contentDescription = "${row.name} $title" })
                                 }
                             }
@@ -107,7 +106,7 @@ internal fun PunctuationSettings(model: SettingsModel, basic: JSONObject) {
                         }
                     }
                 }
-                val valid = draft.all { it.valid() }
+                val valid = draft.all { it.half.validOutput() && it.full.validOutput() }
                 if (!valid) Text("请填入标点，不可留空或使用控制字符。", color = MaterialTheme.colorScheme.error)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { open = false }) { Text("取消") }
@@ -120,9 +119,14 @@ internal fun PunctuationSettings(model: SettingsModel, basic: JSONObject) {
                                     .put("second", row.second).put("half", output.half).put("full", output.full))
                             }
                             model.change("basic", "punctuation", changed)
+                            model.save()
                         }
                         open = false
-                    }) { Text("确定") }
+                    }) { Text(when {
+                        draft == initial -> "确定"
+                        model.dirty -> "确定并保存全部更改"
+                        else -> "确定并保存"
+                    }) }
                 }
             }
         }

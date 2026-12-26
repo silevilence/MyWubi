@@ -452,17 +452,119 @@ fn punctuation_editor_cancels_edits_and_persists_only_confirmed_rows() {
     click(&mut state, "使用成对引号");
     click(&mut state, "恢复本项");
     click(&mut state, "确定");
-    assert!(state.has_unsaved_changes());
-    assert!(settings::save::save(&mut state));
+    assert!(!state.has_unsaved_changes());
     let saved = Config::load(&path).unwrap().basic.punctuation;
     assert_eq!(saved.output('\'', false, CharacterWidth::Half), Some("’"));
     assert_eq!(saved.output('"', false, CharacterWidth::Full), Some("“"));
     click(&mut state, "自定义标点");
     click(&mut state, "恢复全部默认");
     click(&mut state, "确定");
-    assert!(settings::save::save(&mut state));
+    assert!(!state.has_unsaved_changes());
     let reset = Config::load(path).unwrap().basic.punctuation;
     assert_eq!(reset.output('"', false, CharacterWidth::Full), Some("”"));
+}
+
+#[test]
+fn punctuation_fields_remain_editable_at_minimum_window_size_and_high_dpi() {
+    use core_engine::config::CharacterWidth;
+    use eframe::egui::{self, Event, Key, Modifiers};
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path());
+    let mut state = AppState::load_isolated(path.clone());
+    let ctx = egui::Context::default();
+    click_setting(&ctx, &mut state, "自定义标点");
+    settings::fonts::load_chinese_fonts(&ctx);
+    settings::ui_style::install(&ctx);
+    let mut render = |scale, events| {
+        let mut input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(820.0, 620.0),
+            )),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none().inner_margin(24.0))
+                .show(ctx, |ui| settings::panels::show_active(ui, &mut state));
+        })
+    };
+    let center = |frame: &egui::FullOutput, label: &str| {
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => {
+                    let bounds = t.visual_bounding_rect();
+                    assert!(
+                        s.clip_rect.contains_rect(bounds),
+                        "clipped {label} {bounds:?} {:?}",
+                        s.clip_rect
+                    );
+                    Some(bounds.center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    for scale in [1.0, 1.5, 2.0] {
+        render(scale, vec![]);
+        let view = render(scale, vec![]);
+        for label in [
+            "名称",
+            "按键",
+            "中文半角",
+            "中文全角",
+            "恢复本项",
+            "恢复全部默认",
+            "使用成对引号",
+            "取消",
+            "确定并保存",
+        ] {
+            center(&view, label);
+        }
+    }
+    for (column, replacement) in [("中文半角", "——"), ("中文全角", "『")] {
+        let view = render(2.0, vec![]);
+        let pos = egui::pos2(center(&view, column).x, center(&view, "' 第一次").y);
+        for pressed in [true, false] {
+            render(
+                2.0,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        render(
+            2.0,
+            vec![
+                Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+                Event::Paste(replacement.to_owned()),
+            ],
+        );
+    }
+    click_setting(&ctx, &mut state, "确定并保存");
+    let saved = Config::load(path).unwrap().basic.punctuation;
+    assert_eq!(saved.output('\'', false, CharacterWidth::Half), Some("——"));
+    assert_eq!(saved.output('\'', false, CharacterWidth::Full), Some("『"));
 }
 
 #[test]

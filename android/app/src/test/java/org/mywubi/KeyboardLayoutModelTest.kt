@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class KeyboardLayoutModelTest {
+    @Test fun websitePunctuationNeverUsesAChineseMapping() {
+        val url = KeyboardModel(layout = "url")
+        for (key in listOf("/",".",":","?","&","-")) assertEquals("Literal", url.textIntent(key))
+        assertEquals("Normal", url.textIntent("a"))
+        assertEquals("Normal", url.copy(temporary = "English").textIntent("/"))
+        assertEquals("Normal", url.copy(temporary = "Pinyin").textIntent("'"))
+        assertEquals("Normal", KeyboardModel().textIntent("/"))
+    }
+
     @Test fun mappedChineseKeysKeepRawActionsAndExplicitSymbolsStayLiteral() {
         val labels = mapOf("/" to "——", "\\" to "、", "." to "。", "\"" to "“")
         val keys = BuiltinKeyboardLayouts.symbols(false, labels).keys

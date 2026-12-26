@@ -178,9 +178,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     }
                 });
         });
-        if state.config.hotkey.toggle_width == WidthKey::CtrlShiftF12
-            && state.config.hotkey.quick_word == core_engine::config::QuickWordKey::CtrlShiftF12
-        {
+        if state.config.hotkey.width_conflicts_with_quick_word() {
             ui.colored_label(
                 crate::ui_style::ERROR,
                 "与快速造词快捷键冲突，请更换其中一个。",

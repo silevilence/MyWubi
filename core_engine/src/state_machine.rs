@@ -60,6 +60,17 @@ pub enum InputEvent {
     FindExpressions,
 }
 
+impl InputEvent {
+    pub(crate) fn printable(&self) -> Option<char> {
+        match *self {
+            Self::Char(c) | Self::ShiftLetter(c) | Self::Symbol(c) | Self::Punctuation(c) => {
+                Some(c)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// These shifted number keys remain available to custom code tables before conversion.
 pub fn shifted_chinese_symbol(key: char) -> Option<&'static str> {
     match key {
@@ -343,7 +354,9 @@ impl StateMachine {
         if self.mode != InputMode::Main {
             return true;
         }
-        if matches!(event, InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) | InputEvent::Punctuation(c) if self.is_temporary_trigger(*c))
+        if event
+            .printable()
+            .is_some_and(|c| self.is_temporary_trigger(c))
         {
             return true;
         }
@@ -364,7 +377,7 @@ impl StateMachine {
                     || !self.spelling.is_empty()
                     || self
                         .mapped_punctuation(c)
-                        .is_some_and(|text| text != c.encode_utf8(&mut [0; 4]))
+                        .is_some_and(|text| !text.chars().eq([c]))
             }
             InputEvent::Symbol(c) => {
                 self.dict.table_config().charset.contains(c)
@@ -447,7 +460,9 @@ impl StateMachine {
         if self.mode != InputMode::Main {
             return self.handle_temporary(event);
         }
-        if matches!(event, InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) | InputEvent::Punctuation(c) if self.is_temporary_trigger(c))
+        if event
+            .printable()
+            .is_some_and(|c| self.is_temporary_trigger(c))
         {
             self.mode = InputMode::Menu;
             return self.refresh_temporary();

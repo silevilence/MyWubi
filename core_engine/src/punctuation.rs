@@ -137,6 +137,10 @@ impl Punctuation {
             .find(|row| row.key == key && row.second == second)
     }
 
+    pub(crate) fn edited_keys(&self) -> String {
+        self.0.iter().map(|row| row.key).collect()
+    }
+
     pub fn rows(&self) -> Vec<Mapping> {
         defaults()
             .iter()

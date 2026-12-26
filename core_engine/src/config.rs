@@ -392,6 +392,12 @@ impl Default for DictionaryCfg {
     }
 }
 
+impl Hotkey {
+    pub fn width_conflicts_with_quick_word(&self) -> bool {
+        self.toggle_width == WidthKey::CtrlShiftF12 && self.quick_word == QuickWordKey::CtrlShiftF12
+    }
+}
+
 impl Default for Hotkey {
     fn default() -> Self {
         Self {
@@ -635,9 +641,7 @@ impl Config {
     }
 
     fn validate_hotkey_conflicts(&self) -> Result<(), Error> {
-        if self.hotkey.toggle_width == WidthKey::CtrlShiftF12
-            && self.hotkey.quick_word == QuickWordKey::CtrlShiftF12
-        {
+        if self.hotkey.width_conflicts_with_quick_word() {
             return Err(Error::Invalid(
                 "hotkey.toggle_width".into(),
                 "全半角切换与快速造词都使用 Ctrl + Shift + F12，请更换其中一个快捷键".into(),

@@ -518,10 +518,7 @@ impl StateMachine {
         } else {
             if query.input == ExpressionInput::Literal {
                 match event {
-                    InputEvent::Char(c)
-                    | InputEvent::ShiftLetter(c)
-                    | InputEvent::Symbol(c)
-                    | InputEvent::Punctuation(c) => query.input_code(c),
+                    e if let Some(c) = e.printable() => query.input_code(c),
                     InputEvent::Space => query.input_code(' '),
                     InputEvent::Backspace => query.backspace(),
                     InputEvent::Esc => return self.exit_expression(),
@@ -549,10 +546,6 @@ impl StateMachine {
                 {
                     query.select_word(c as usize - '0' as usize)
                 }
-                InputEvent::Char(c)
-                | InputEvent::ShiftLetter(c)
-                | InputEvent::Symbol(c)
-                | InputEvent::Punctuation(c) => query.input_code(c),
                 InputEvent::PageNext => {
                     query.builder.on_page_next();
                 }
@@ -563,6 +556,11 @@ impl StateMachine {
                     query.message = Some("请使用查找操作查看表情，查询文字不会上屏。".into())
                 }
                 InputEvent::FindExpressions => return Transition::None,
+                e => {
+                    if let Some(c) = e.printable() {
+                        query.input_code(c)
+                    }
+                }
             }
         }
         self.refresh_expression()

@@ -1758,7 +1758,15 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                         uVKey: vkey,
                         uModifiers: TF_MOD_CONTROL | TF_MOD_SHIFT,
                     };
-                    let name: Vec<u16> = "快速造词".encode_utf16().collect();
+                    let name: Vec<u16> = if guid == crate::guids::GUID_WORD_F12
+                        && cfg.hotkey.toggle_width == core_engine::config::WidthKey::CtrlShiftF12
+                    {
+                        "切换全半角"
+                    } else {
+                        "快速造词"
+                    }
+                    .encode_utf16()
+                    .collect();
                     if unsafe { kmgr.PreserveKey(saved_tid, &guid, &key, &name) }.is_ok() {
                         self.lifecycle.record(Registration::PreservedKey(guid, key));
                     }
@@ -2202,11 +2210,34 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         Ok(BOOL(0))
     }
 
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "TSF supplies a GUID through a safe windows-rs trait callback"
+    )]
     fn OnPreservedKey(&self, _pic: Ref<'_, ITfContext>, rguid: *const GUID) -> Result<BOOL> {
-        let guid = unsafe { &*rguid };
+        // SAFETY: TSF keeps this GUID valid for the duration of the callback.
+        let guid = unsafe { rguid.as_ref() }.ok_or(E_INVALIDARG)?;
         if *guid == crate::guids::GUID_WORD_W || *guid == crate::guids::GUID_WORD_F12 {
-            use core_engine::config::QuickWordKey;
-            let configured = self.config_snapshot().hotkey.quick_word;
+            use core_engine::config::{QuickWordKey, WidthKey};
+            self.sync_runtime_if_needed();
+            let bindings = self.config_snapshot().hotkey;
+            // Some TSF hosts dispatch the preserved chord without a KeyDown.
+            self.shift_toggle_tracker.lock().on_key_down(
+                if *guid == crate::guids::GUID_WORD_F12 {
+                    0x7b
+                } else {
+                    0x57
+                },
+                true,
+            );
+            if *guid == crate::guids::GUID_WORD_F12
+                && bindings.toggle_width == WidthKey::CtrlShiftF12
+                && !bindings.width_conflicts_with_quick_word()
+            {
+                self.width_button.toggle();
+                return Ok(BOOL(1));
+            }
+            let configured = bindings.quick_word;
             let enabled = matches!(configured, QuickWordKey::CtrlShiftW)
                 && *guid == crate::guids::GUID_WORD_W
                 || matches!(configured, QuickWordKey::CtrlShiftF12)
@@ -2278,6 +2309,38 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn preserved_ctrl_shift_f12_respects_the_current_binding_and_shift_release() {
+        use core_engine::config::{QuickWordKey, WidthKey};
+        let mut cfg = Config::default();
+        cfg.hotkey.quick_word = QuickWordKey::Disabled;
+        cfg.hotkey.toggle_width = WidthKey::CtrlShiftF12;
+        let service = windows::core::ComObject::new(TextService::from_config(
+            Dictionary::empty(),
+            &cfg,
+            Arc::new(ArcSwap::from_pointee(CandidateData::hidden(
+                ThemeSnapshot::default(),
+            ))),
+        ));
+        let sink: ITfKeyEventSink = service.to_interface();
+        unsafe {
+            assert!(!sink
+                .OnPreservedKey(None, &crate::guids::GUID_WORD_W)
+                .unwrap()
+                .as_bool());
+            assert!(sink
+                .OnPreservedKey(None, &crate::guids::GUID_WORD_F12)
+                .unwrap()
+                .as_bool());
+            assert!(service.input.full_width());
+            assert!(!sink
+                .OnPreservedKey(None, &GUID_PRESERVED_SHIFT)
+                .unwrap()
+                .as_bool());
+            assert!(service.input.chinese());
+        }
     }
 
     #[test]
