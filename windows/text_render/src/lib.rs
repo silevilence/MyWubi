@@ -434,8 +434,13 @@ impl BitmapBody {
         qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - self.radius
     }
 
+    // Include the antialiased edge down to one unit of 8-bit coverage.
+    fn covers(distance: f32) -> bool {
+        (0.5 - distance) * 255.0 >= 0.5
+    }
+
     pub fn contains(self, x: i32, y: i32) -> bool {
-        self.distance(x as f32 - self.margin + 0.5, y as f32 - self.margin + 0.5) <= 0.0
+        Self::covers(self.distance(x as f32 - self.margin + 0.5, y as f32 - self.margin + 0.5))
     }
 }
 
@@ -454,8 +459,38 @@ impl Bitmap {
     /// Masks content and composites a border and soft shadow in premultiplied space.
     /// The returned margin is visual decoration only; callers offset existing hit boxes.
     pub fn framed(&self, radius: f32, border_width: f32, border: u32, shadow: f32) -> Result<Self> {
+        self.frame(radius, border_width, border, shadow, false)
+            .map(|(bitmap, _)| bitmap)
+    }
+
+    /// Separate non-interactive pixels for a click-through layered window.
+    /// Win32 skips zero-alpha pixels before asking the window for a hit test.
+    pub fn window_layers(
+        &self,
+        radius: f32,
+        border_width: f32,
+        border: u32,
+        shadow: f32,
+    ) -> Result<(Self, Option<Self>)> {
+        self.frame(radius, border_width, border, shadow, true)
+    }
+
+    fn frame(
+        &self,
+        radius: f32,
+        border_width: f32,
+        border: u32,
+        shadow: f32,
+        for_window: bool,
+    ) -> Result<(Self, Option<Self>)> {
         let margin = (shadow * 2.0).ceil() as u32;
         let mut output = Self::new(self.width + margin * 2, self.height + margin * 2)?;
+        let mut decoration = (for_window && margin > 0)
+            .then(|| Self::new(output.width, output.height))
+            .transpose()?;
+        let mut shadow_pixels = decoration
+            .as_mut()
+            .map(|b| b.pixels_mut().as_chunks_mut::<4>().0);
         let width = self.width as f32;
         let height = self.height as f32;
         let body = BitmapBody {
@@ -502,8 +537,19 @@ impl Bitmap {
             for channel in 0..4 {
                 pixel[channel] = (rgba[channel] * 255.0).round().clamp(0.0, 255.0) as u8;
             }
+            if for_window {
+                let inside = BitmapBody::covers(distance);
+                if let Some(pixels) = &mut shadow_pixels {
+                    pixels[index] = if inside { [0; 4] } else { *pixel };
+                }
+                if inside {
+                    pixel[3] = pixel[3].max(1);
+                } else {
+                    *pixel = [0; 4];
+                }
+            }
         }
-        Ok(output)
+        Ok((output, decoration))
     }
 
     fn new(width: u32, height: u32) -> Result<Self> {

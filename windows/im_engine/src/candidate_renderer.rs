@@ -1,11 +1,11 @@
-//! Cached DirectWrite/Direct2D raster, presented through the existing layered HWND.
+//! Cached DirectWrite/Direct2D raster with an optional click-through shadow.
 use crate::{
     candidate_data::CandidateData,
     candidate_layout::{foreground, Scene},
     screen_geometry::compute_window_rect,
 };
 use std::sync::Arc;
-use text_render::{Draw, TextSystem};
+use text_render::{Bitmap, Draw, TextSystem};
 use windows::{
     core::Result,
     Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*},
@@ -31,6 +31,8 @@ pub(crate) struct Renderer {
     last: Option<Arc<CandidateData>>,
     geometry: Option<(i32, i32, i32, i32, i32)>,
     position: Option<(i32, i32)>,
+    // Owned by the candidate HWND, so Win32 destroys it with the owner.
+    shadow: Option<HWND>,
     scroll: f32,
     grid_scroll: f32,
     dirty: bool,
@@ -76,6 +78,9 @@ impl Renderer {
         self.dirty = true;
     }
     pub fn reset(&mut self) {
+        if self.last.is_some() {
+            self.hide_shadow();
+        }
         self.last = None;
         self.scene = None;
         self.browser = None;
@@ -225,7 +230,7 @@ impl Renderer {
                     })
                 })
                 .collect();
-            return self.present(hwnd, position, &bitmap, items).map(Some);
+            return self.present(hwnd, position, &bitmap, None, items).map(Some);
         }
         self.browser = None;
         let changed = self
@@ -387,7 +392,7 @@ impl Renderer {
                 });
             }
         }
-        let bitmap = if let Some(p) = parameters {
+        let (bitmap, shadow) = if let Some(p) = parameters {
             for (rect, _, _) in &mut next_hits {
                 rect.left += margin;
                 rect.right += margin;
@@ -399,35 +404,89 @@ impl Renderer {
                 .skin_background(
                     &data.theme.images,
                     dip,
-                    // Win32 skips alpha-zero pixels before WM_NCHITTEST.
-                    // Keep even a fully transparent skin's interior hittable.
-                    data.theme.background_color.max(0x0100_0000),
+                    data.theme.background_color,
                     &image_selections,
                 )?
-                .framed(
+                .window_layers(
                     p.number("corner_radius") * dip,
                     p.number("border_width") * dip,
                     p.color("border"),
                     shadow,
                 )?
         } else {
-            system.render(
-                width as u32,
-                height_px as u32,
-                data.theme.background_color,
-                &draws,
-            )?
+            (
+                system.render(
+                    width as u32,
+                    height_px as u32,
+                    data.theme.background_color,
+                    &draws,
+                )?,
+                None,
+            )
         };
-        self.present(hwnd, position, &bitmap, next_hits).map(Some)
+        self.present(hwnd, position, &bitmap, shadow.as_ref(), next_hits)
+            .map(Some)
+    }
+
+    fn hide_shadow(&self) {
+        if let Some(shadow) = self.shadow {
+            unsafe {
+                let _ = ShowWindow(shadow, SW_HIDE);
+            }
+        }
     }
 
     fn present(
         &mut self,
         hwnd: HWND,
         position: (i32, i32),
-        bitmap: &text_render::Bitmap,
+        bitmap: &Bitmap,
+        shadow: Option<&Bitmap>,
         items: Vec<(RECT, u64, usize)>,
     ) -> Result<HitMap> {
+        Self::update_layer(hwnd, position, bitmap)?;
+        // HTTRANSPARENT alone cannot pass nonzero-alpha pixels to other
+        // threads. Only the decorative layer may ignore all mouse input.
+        if let Some(decoration) = shadow {
+            let window = match self.shadow {
+                Some(window) => window,
+                None => {
+                    let window = unsafe {
+                        CreateWindowExW(
+                            WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+                            windows::core::w!("STATIC"),
+                            None,
+                            WS_POPUP,
+                            0,
+                            0,
+                            0,
+                            0,
+                            Some(hwnd),
+                            None,
+                            None,
+                            None,
+                        )?
+                    };
+                    self.shadow = Some(window);
+                    window
+                }
+            };
+            Self::update_layer(window, position, decoration)?;
+            unsafe {
+                let _ = ShowWindow(window, SW_SHOWNA);
+            }
+        } else {
+            self.hide_shadow();
+        }
+        self.position = Some(position);
+        self.dirty = false;
+        Ok(HitMap {
+            body: bitmap.body,
+            items,
+        })
+    }
+
+    fn update_layer(hwnd: HWND, position: (i32, i32), bitmap: &Bitmap) -> Result<()> {
         unsafe {
             UpdateLayeredWindow(
                 hwnd,
@@ -450,13 +509,7 @@ impl Renderer {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 }),
                 ULW_ALPHA,
-            )?;
+            )
         }
-        self.position = Some(position);
-        self.dirty = false;
-        Ok(HitMap {
-            body: bitmap.body,
-            items,
-        })
     }
 }

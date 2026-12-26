@@ -21,6 +21,35 @@ fn transparent_round_frame_has_premultiplied_edges_and_no_opaque_background_leak
 }
 
 #[test]
+fn window_shadow_preserves_the_frame_without_blocking_exterior_pixels() {
+    let system = TextSystem::new().unwrap();
+    let content = system.render_alpha(100, 60, 0x80ffffff, &[]).unwrap();
+    let combined = content.framed(12.0, 1.0, 0xff245d51, 4.0).unwrap();
+    let (window, shadow) = content.window_layers(12.0, 1.0, 0xff245d51, 4.0).unwrap();
+    let shadow = shadow.unwrap();
+    let width = window.width as usize;
+    for (i, original) in combined.pixels().as_chunks::<4>().0.iter().enumerate() {
+        let face = window.pixels().as_chunks::<4>().0[i];
+        let decoration = shadow.pixels().as_chunks::<4>().0[i];
+        if window.body.contains((i % width) as i32, (i / width) as i32) {
+            assert_eq!(&face, original);
+            assert_eq!(decoration, [0; 4]);
+        } else {
+            assert_eq!(face, [0; 4]);
+            assert_eq!(&decoration, original);
+        }
+    }
+    let clear = system.render_alpha(40, 20, 0, &[]).unwrap();
+    let (window, shadow) = clear.window_layers(5.0, 0.0, 0, 0.0).unwrap();
+    assert!(shadow.is_none());
+    let width = window.width as usize;
+    for (i, pixel) in window.pixels().as_chunks::<4>().0.iter().enumerate() {
+        let inside = window.body.contains((i % width) as i32, (i / width) as i32);
+        assert_eq!(pixel[3], u8::from(inside));
+    }
+}
+
+#[test]
 fn opaque_legacy_render_and_colored_text_remain_opaque() {
     let mut system = TextSystem::new().unwrap();
     let text = system.layout("你好 👩🏽‍💻 é", "Segoe UI", 20.0, 300.0).unwrap();

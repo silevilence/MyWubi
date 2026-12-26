@@ -509,10 +509,12 @@ fn handle_timer(hwnd: HWND) {
     if data.visible {
         // 实际文字尺寸、位置和贴图由 UpdateLayeredWindow 一次性提交。
         // 先用估算尺寸 SetWindowPos 会在每轮定时器中裁切右侧候选。
-        match window_data.renderer.borrow_mut().draw(hwnd, data) {
+        let mut renderer = window_data.renderer.borrow_mut();
+        match renderer.draw(hwnd, data) {
             Ok(Some(hits)) => *window_data.hits.borrow_mut() = hits,
             Ok(None) => {}
             Err(error) => {
+                renderer.reset();
                 window_data.hits.take();
                 log::error!("候选窗口系统文字渲染失败: {error}");
                 unsafe {
@@ -521,6 +523,7 @@ fn handle_timer(hwnd: HWND) {
                 return;
             }
         }
+        drop(renderer);
 
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNA);
@@ -709,6 +712,44 @@ mod tests {
         for (x, y) in [(margin, h / 2), (w / 2, h - margin - 1), (w / 2, margin)] {
             assert_eq!(window.hit(x, y), HTCLIENT as isize, "{x}, {y}");
         }
+    }
+
+    #[test]
+    fn click_through_shadow_follows_its_owner_and_hides_with_the_frame() {
+        let skin = core_engine::skin::parameters::builtin("plain", false).unwrap();
+        let window = TestWindow::new(CandidateData {
+            spelling: "a".into(),
+            theme: crate::candidate_data::ThemeSnapshot::from_parameters(skin.into()),
+            ..Default::default()
+        });
+        let shadow = unsafe { GetWindow(window.hwnd, GW_ENABLEDPOPUP) }.unwrap();
+        assert_eq!(unsafe { GetWindow(shadow, GW_OWNER) }.unwrap(), window.hwnd);
+        let style = unsafe { GetWindowLongPtrW(shadow, GWL_EXSTYLE) } as u32;
+        let required = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        assert_eq!(style & required.0, required.0);
+        let mut view = (**window.view.load()).clone();
+        for x in [100, 200] {
+            view.anchor.as_mut().unwrap().x = x;
+            window.view.store(view.clone().into());
+            window.send(WM_TIMER, TIMER_ID, 0);
+            let mut rect = RECT::default();
+            unsafe { GetWindowRect(shadow, &mut rect) }.unwrap();
+            assert_eq!(rect, window.bounds());
+            assert!(unsafe { IsWindowVisible(shadow) }.as_bool());
+        }
+        let mut plain = view.clone();
+        plain.theme = Default::default();
+        window.view.store(plain.into());
+        window.send(WM_TIMER, TIMER_ID, 0);
+        assert!(!unsafe { IsWindowVisible(shadow) }.as_bool());
+        window.view.store(view.into());
+        window.send(WM_TIMER, TIMER_ID, 0);
+        assert!(unsafe { IsWindowVisible(shadow) }.as_bool());
+        window.view.store(CandidateData::default().into());
+        window.send(WM_TIMER, TIMER_ID, 0);
+        assert!(!unsafe { IsWindowVisible(shadow) }.as_bool());
+        drop(window);
+        assert!(!unsafe { IsWindow(Some(shadow)) }.as_bool());
     }
 
     fn first_page() -> (TestWindow, isize) {
