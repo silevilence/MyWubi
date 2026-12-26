@@ -9,6 +9,11 @@ fn transparent_round_frame_has_premultiplied_edges_and_no_opaque_background_leak
     let frame = content.framed(12.0, 1.0, 0xff245d51, 4.0).unwrap();
     assert_eq!((frame.width, frame.height), (116, 76));
     assert_eq!(&frame.pixels()[..4], &[0, 0, 0, 0]);
+    assert!(!frame.body.contains(8, 8)); // cut-out corner
+    assert!(frame.pixels()[(38 * 116 + 7) * 4 + 3] > 0);
+    assert!(!frame.body.contains(7, 38)); // visible shadow
+    assert!(frame.body.contains(8, 38)); // left border
+    assert!(frame.body.contains(58, 38));
     for pixel in frame.pixels().as_chunks::<4>().0.iter() {
         assert!(pixel[..3].iter().all(|c| *c <= pixel[3]));
     }

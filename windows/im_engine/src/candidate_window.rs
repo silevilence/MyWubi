@@ -29,8 +29,7 @@ const SHUTDOWN_TIMEOUT_MS: u64 = 500;
 struct WindowData {
     data_src: std::sync::Arc<ArcSwap<CandidateData>>,
     target: HWND,
-    handle_padding: bool,
-    hits: std::cell::RefCell<Vec<(RECT, u64, usize)>>,
+    hits: std::cell::RefCell<crate::candidate_renderer::HitMap>,
     pressed: std::cell::Cell<Option<(u64, usize)>>,
     renderer: std::cell::RefCell<crate::candidate_renderer::Renderer>,
 }
@@ -45,17 +44,6 @@ pub struct CandidateWindow {
 fn is_ica_station(name: &str) -> bool {
     name.get(..4)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ICA-"))
-}
-
-fn handles_candidate_padding(exe: &str) -> bool {
-    [
-        "msedge.exe",
-        "SearchApp.exe",
-        "SearchHost.exe",
-        "SearchUI.exe",
-    ]
-    .iter()
-    .any(|host| exe.eq_ignore_ascii_case(host))
 }
 
 fn citrix_host() -> bool {
@@ -257,11 +245,6 @@ fn run_window_thread(
     let window_data = Box::new(WindowData {
         data_src,
         target: HWND(target as *mut c_void),
-        handle_padding: std::env::current_exe().ok().is_some_and(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(handles_candidate_padding)
-        }),
         hits: Default::default(),
         pressed: Default::default(),
         renderer: Default::default(),
@@ -351,7 +334,10 @@ unsafe extern "system" fn wnd_proc(
                 crate::candidate_accessibility::Accessible {
                     hwnd,
                     target: data.target,
-                    items: data.renderer.borrow().accessible_items(&data.hits.borrow()),
+                    items: data
+                        .renderer
+                        .borrow()
+                        .accessible_items(&data.hits.borrow().items),
                     name: "MyWubi 候选与特殊输入".into(),
                 }
                 .into();
@@ -364,23 +350,14 @@ unsafe extern "system" fn wnd_proc(
         WM_NCHITTEST => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowData;
             if !ptr.is_null() {
-                // Passing padding through can keep the host and candidate threads
-                // waking each other in Edge and Windows Search. Button handlers
-                // still require a real item hit. The palette also scrolls in gaps.
-                if (*ptr).handle_padding || (*ptr).data_src.load().browser.is_some() {
-                    return LRESULT(HTCLIENT as isize);
-                }
+                // Returning HTTRANSPARENT in gaps can keep the editor and popup
+                // waking each other. Only button handlers need a specific item.
                 let mut point = POINT {
                     x: (lparam.0 as u16) as i16 as i32,
                     y: ((lparam.0 >> 16) as u16) as i16 as i32,
                 };
                 if ScreenToClient(hwnd, &mut point).as_bool()
-                    && (*ptr).hits.borrow().iter().any(|(r, _, _)| {
-                        point.x >= r.left
-                            && point.x < r.right
-                            && point.y >= r.top
-                            && point.y < r.bottom
-                    })
+                    && (*ptr).hits.borrow().body.contains(point.x, point.y)
                 {
                     return LRESULT(HTCLIENT as isize);
                 }
@@ -397,6 +374,7 @@ unsafe extern "system" fn wnd_proc(
                 let hit = data
                     .hits
                     .borrow()
+                    .items
                     .iter()
                     .find(|(r, _, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
                     .map(|(_, q, id)| (*q, *id));
@@ -500,18 +478,17 @@ fn handle_timer(hwnd: HWND) {
     if data.visible {
         // 实际文字尺寸、位置和贴图由 UpdateLayeredWindow 一次性提交。
         // 先用估算尺寸 SetWindowPos 会在每轮定时器中裁切右侧候选。
-        let rendered =
-            window_data
-                .renderer
-                .borrow_mut()
-                .draw(hwnd, data, &mut window_data.hits.borrow_mut());
-        if let Err(error) = rendered {
-            window_data.hits.borrow_mut().clear();
-            log::error!("候选窗口系统文字渲染失败: {error}");
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_HIDE);
+        match window_data.renderer.borrow_mut().draw(hwnd, data) {
+            Ok(Some(hits)) => *window_data.hits.borrow_mut() = hits,
+            Ok(None) => {}
+            Err(error) => {
+                window_data.hits.take();
+                log::error!("候选窗口系统文字渲染失败: {error}");
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                return;
             }
-            return;
         }
 
         unsafe {
@@ -519,7 +496,7 @@ fn handle_timer(hwnd: HWND) {
         }
     } else {
         window_data.renderer.borrow_mut().reset();
-        window_data.hits.borrow_mut().clear();
+        window_data.hits.take();
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
@@ -576,64 +553,118 @@ mod tests {
         }
     }
 
-    #[test]
-    fn regular_candidate_padding_stays_in_edge_and_search() {
-        // Bounds of the second word in the recorded 542 × 93 candidate window.
-        let word = RECT {
-            left: 58,
-            top: 60,
-            right: 160,
-            bottom: 85,
-        };
-        let mut data = WindowData {
-            data_src: std::sync::Arc::new(ArcSwap::from_pointee(CandidateData::default())),
-            target: HWND::default(),
-            handle_padding: false,
-            hits: std::cell::RefCell::new(vec![(word, 1, 2)]),
-            pressed: Default::default(),
-            renderer: Default::default(),
-        };
-        unsafe {
-            let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE,
-                w!("STATIC"),
-                None,
-                WS_POPUP,
-                0,
-                0,
-                542,
-                93,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::addr_of_mut!(data) as _);
-            let hit = |x: isize, y: isize| {
-                wnd_proc(hwnd, WM_NCHITTEST, WPARAM(0), LPARAM((y << 16) | x)).0
-            };
-            let local = HTCLIENT as isize;
-            let through = HTTRANSPARENT as isize;
-            let results = [
-                ("msedge.exe", local),
-                ("MSEdge.EXE", local),
-                ("SearchHost.exe", local),
-                ("SearchApp.exe", local),
-                ("SearchUI.exe", local),
-                ("msedgewebview2.exe", through),
-                ("notepad.exe", through),
-            ]
-            .map(|(exe, expected)| {
-                data.handle_padding = handles_candidate_padding(exe);
-                // Replay padding samples from both stalls and a point on the word.
-                (exe, [hit(230, 46), hit(100, 43), hit(77, 70)], expected)
+    struct TestWindow(HWND);
+
+    impl TestWindow {
+        fn new(mut view: CandidateData, target: HWND) -> Self {
+            view.visible = true;
+            view.anchor = Some(crate::candidate_data::ScreenPoint { x: 100, y: 100 });
+            let data = Box::new(WindowData {
+                data_src: std::sync::Arc::new(ArcSwap::from_pointee(view)),
+                target,
+                hits: Default::default(),
+                pressed: Default::default(),
+                renderer: Default::default(),
             });
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            DestroyWindow(hwnd).unwrap();
-            for (exe, actual, expected) in results {
-                assert_eq!(actual, [expected, expected, local], "{exe}");
+            unsafe {
+                let hwnd = CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(data) as _);
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wnd_proc as *const () as _);
+                let window = Self(hwnd);
+                window.send(WM_TIMER, TIMER_ID, 0);
+                window
             }
+        }
+
+        fn send(&self, msg: u32, wp: usize, lp: isize) -> isize {
+            unsafe { SendMessageW(self.0, msg, Some(WPARAM(wp)), Some(LPARAM(lp))).0 }
+        }
+
+        fn bounds(&self) -> RECT {
+            let mut rect = RECT::default();
+            unsafe { GetWindowRect(self.0, &mut rect).unwrap() };
+            assert!(rect.right > rect.left && rect.bottom > rect.top);
+            rect
+        }
+
+        fn hit(&self, x: i32, y: i32) -> isize {
+            let rect = self.bounds();
+            let point = ((rect.top + y) << 16) | ((rect.left + x) & 0xffff);
+            self.send(WM_NCHITTEST, 0, point as isize)
+        }
+    }
+
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.0).unwrap() };
+        }
+    }
+
+    #[test]
+    fn empty_candidate_row_and_padding_belong_to_the_nonactivating_window() {
+        let window = TestWindow::new(
+            CandidateData {
+                spelling: "zzzz".into(),
+                ..Default::default()
+            },
+            HWND::default(),
+        );
+        let rect = window.bounds();
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        for (x, y) in [
+            (w - 12, h / 4),
+            (w / 2, h * 3 / 4),
+            (1, h / 2),
+            (w - 1, h - 1),
+        ] {
+            assert_eq!(window.hit(x, y), HTCLIENT as isize, "{x}, {y}");
+        }
+        for (x, y) in [(-1, 0), (0, -1), (w, 0), (0, h)] {
+            assert_eq!(window.hit(x, y), HTTRANSPARENT as isize, "{x}, {y}");
+        }
+        assert_eq!(window.send(WM_MOUSEACTIVATE, 0, 0), MA_NOACTIVATE as isize);
+    }
+
+    #[test]
+    fn rounded_body_stops_at_the_edge_of_the_skin_before_the_shadow() {
+        let skin = core_engine::skin::parameters::builtin("plain", false).unwrap();
+        let window = TestWindow::new(
+            CandidateData {
+                spelling: "a".into(),
+                theme: crate::candidate_data::ThemeSnapshot::from_parameters(skin.into()),
+                ..Default::default()
+            },
+            HWND::default(),
+        );
+        let rect = window.bounds();
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        // A single letter leaves the ordinary row at its 200 px minimum.
+        let margin = (w - 200) / 2;
+        assert!(margin > 0);
+        for (x, y) in [
+            (margin - 1, h / 2),
+            (w / 2, h - margin),
+            (margin, margin),
+            (w - margin - 1, h - margin - 1),
+        ] {
+            assert_eq!(window.hit(x, y), HTTRANSPARENT as isize, "{x}, {y}");
+        }
+        for (x, y) in [(margin, h / 2), (w / 2, h - margin - 1), (w / 2, margin)] {
+            assert_eq!(window.hit(x, y), HTCLIENT as isize, "{x}, {y}");
         }
     }
 
@@ -678,7 +709,6 @@ mod tests {
         let window_data = WindowData {
             data_src: std::sync::Arc::new(ArcSwap::from_pointee(data)),
             target: HWND::default(),
-            handle_padding: false,
             hits: Default::default(),
             pressed: Default::default(),
             renderer: Default::default(),

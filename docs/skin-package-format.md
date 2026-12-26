@@ -90,7 +90,9 @@ Android 通过 ResolveSkin 在 loader 线程预解析浅深变体；SameInputCon
 
 ## Windows 透明合成（SK-07）
 
-保持 DirectWrite 字形与彩色表情，DC target 改用 premultiplied alpha；旧 render API 仍强制不透明，新增 render_alpha 保留透明通道。Bitmap::framed 在预乘空间处理圆角蒙版、边框和轻阴影，内容先裁入原始矩形再合成装饰；阴影的边距只平移已有命中框，不增加命中范围。WM_NCHITTEST 对非交互区域返回透明命中结果。
+保持 DirectWrite 字形与彩色表情，DC target 使用预乘透明度。`render` 强制不透明，`render_alpha` 保留透明通道。`Bitmap::framed` 在预乘空间处理圆角蒙版、边框和轻阴影，先把内容裁入原始矩形再合成装饰。
+
+所有 Windows 应用都按实际绘制的圆角轮廓判断鼠标位置。主体含边框和内部空白，`WM_NCHITTEST` 返回 `HTCLIENT`，只有命中有效项目才执行操作。候选窗为全透明的背景保留最低 1/255 的不透明度，避免 [Windows 分层窗口](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows) 直接跳过内部空白。圆角外侧和装饰阴影允许点击下方窗口。
 
 依据：[Microsoft ID2D1DCRenderTarget](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nn-d2d1-id2d1dcrendertarget)。像素测试验证透明边角、半透明中心及 RGB 不超过 alpha；原有彩色表情和组合字符光栅测试回归通过。实际浅深宿主边缘、焦点和 GDI 对象曲线仍在统一验收采集。
 

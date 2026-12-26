@@ -15,6 +15,12 @@ pub(crate) const SCROLL_UP: usize = usize::MAX - 10;
 pub(crate) const SCROLL_DOWN: usize = usize::MAX - 11;
 
 #[derive(Default)]
+pub(crate) struct HitMap {
+    pub body: text_render::BitmapBody,
+    pub items: Vec<(RECT, u64, usize)>,
+}
+
+#[derive(Default)]
 pub(crate) struct Renderer {
     original: Option<Arc<CandidateData>>,
     appearance: Option<Arc<crate::skin_runtime::Snapshot>>,
@@ -76,12 +82,9 @@ impl Renderer {
         self.scroll = 0.0;
     }
 
-    pub fn draw(
-        &mut self,
-        hwnd: HWND,
-        data: Arc<CandidateData>,
-        hits: &mut Vec<(RECT, u64, usize)>,
-    ) -> Result<()> {
+    /// Publish hit geometry only after presenting a new bitmap. A cache hit
+    /// leaves both the displayed window and its previous hit map unchanged.
+    pub fn draw(&mut self, hwnd: HWND, data: Arc<CandidateData>) -> Result<Option<HitMap>> {
         let appearance = crate::skin_runtime::current();
         let appearance_changed = match (&appearance, &self.appearance) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
@@ -139,7 +142,7 @@ impl Renderer {
             self.system = Some(TextSystem::new()?);
         }
         let Some(system) = self.system.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         if let Some(browser) = &data.browser {
             let changed = self
@@ -188,7 +191,7 @@ impl Renderer {
                 self.dirty = true;
             }
             let Some(scene) = &self.browser else {
-                return Ok(());
+                return Ok(None);
             };
             self.scroll = self.scroll.clamp(0.0, scene.scroll_limit);
             let position = anchor
@@ -201,7 +204,7 @@ impl Renderer {
                 })
                 .unwrap_or((monitor.0 + 8, monitor.1 + 8));
             if !self.dirty && self.position == Some(position) {
-                return Ok(());
+                return Ok(None);
             }
             let bitmap = scene.render(system, self.scroll)?;
             unsafe {
@@ -228,7 +231,7 @@ impl Renderer {
                     ULW_ALPHA,
                 )?;
             }
-            *hits = scene
+            let items = scene
                 .hits(self.scroll)
                 .into_iter()
                 .filter_map(|(r, id, _, _)| {
@@ -248,7 +251,10 @@ impl Renderer {
                 .collect();
             self.position = Some(position);
             self.dirty = false;
-            return Ok(());
+            return Ok(Some(HitMap {
+                body: bitmap.body,
+                items,
+            }));
         }
         self.browser = None;
         let changed = self
@@ -264,7 +270,7 @@ impl Renderer {
             self.geometry = Some(geometry);
         }
         let Some(scene) = &self.scene else {
-            return Ok(());
+            return Ok(None);
         };
         let overflow = scene.height > max_height;
         let footer_height = if overflow {
@@ -295,7 +301,7 @@ impl Renderer {
             .map(|anchor| compute_window_rect(anchor, (width, height_px), monitor))
             .unwrap_or((monitor.0 + 8, monitor.1 + 8));
         if !self.dirty && self.position == Some(position) {
-            return Ok(());
+            return Ok(None);
         }
         let mut draws = Vec::new();
         let mut image_selections = Vec::new();
@@ -422,7 +428,9 @@ impl Renderer {
                 .skin_background(
                     &data.theme.images,
                     dip,
-                    data.theme.background_color,
+                    // Win32 skips alpha-zero pixels before WM_NCHITTEST.
+                    // Keep even a fully transparent skin's interior hittable.
+                    data.theme.background_color.max(0x0100_0000),
                     &image_selections,
                 )?
                 .framed(
@@ -463,9 +471,11 @@ impl Renderer {
                 ULW_ALPHA,
             )?;
         }
-        *hits = next_hits;
         self.position = Some(position);
         self.dirty = false;
-        Ok(())
+        Ok(Some(HitMap {
+            body: bitmap.body,
+            items: next_hits,
+        }))
     }
 }

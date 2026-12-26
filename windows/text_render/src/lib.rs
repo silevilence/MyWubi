@@ -418,6 +418,27 @@ fn rgba(argb: u32) -> D2D1_COLOR_F {
     }
 }
 
+/// The rounded content area in bitmap pixels, excluding the decorative shadow.
+#[derive(Clone, Copy, Default)]
+pub struct BitmapBody {
+    width: f32,
+    height: f32,
+    radius: f32,
+    margin: f32,
+}
+
+impl BitmapBody {
+    fn distance(self, x: f32, y: f32) -> f32 {
+        let qx = (x - self.width / 2.0).abs() - (self.width / 2.0 - self.radius);
+        let qy = (y - self.height / 2.0).abs() - (self.height / 2.0 - self.radius);
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - self.radius
+    }
+
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        self.distance(x as f32 - self.margin + 0.5, y as f32 - self.margin + 0.5) <= 0.0
+    }
+}
+
 /// Owns the selected DIB and memory DC. Bytes are BGRA, row-major, top-down.
 pub struct Bitmap {
     dc: HDC,
@@ -426,6 +447,7 @@ pub struct Bitmap {
     bits: *mut u8,
     pub width: u32,
     pub height: u32,
+    pub body: BitmapBody,
 }
 
 impl Bitmap {
@@ -436,7 +458,13 @@ impl Bitmap {
         let mut output = Self::new(self.width + margin * 2, self.height + margin * 2)?;
         let width = self.width as f32;
         let height = self.height as f32;
-        let radius = radius.clamp(0.0, width.min(height) / 2.0);
+        let body = BitmapBody {
+            width,
+            height,
+            radius: radius.clamp(0.0, width.min(height) / 2.0),
+            margin: margin as f32,
+        };
+        output.body = body;
         let source = self.pixels();
         let out_width = output.width as usize;
         for (index, pixel) in output
@@ -448,9 +476,7 @@ impl Bitmap {
         {
             let x = (index % out_width) as f32 - margin as f32 + 0.5;
             let y = (index / out_width) as f32 - margin as f32 + 0.5;
-            let qx = (x - width / 2.0).abs() - (width / 2.0 - radius);
-            let qy = (y - height / 2.0).abs() - (height / 2.0 - radius);
-            let distance = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+            let distance = body.distance(x, y);
             let outer = (0.5 - distance).clamp(0.0, 1.0);
             let inner = (0.5 - distance - border_width).clamp(0.0, 1.0);
             let shadow_alpha = if shadow > 0.0 {
@@ -534,6 +560,11 @@ impl Bitmap {
                 bits: bits.cast(),
                 width,
                 height,
+                body: BitmapBody {
+                    width: width as f32,
+                    height: height as f32,
+                    ..Default::default()
+                },
             })
         }
     }
