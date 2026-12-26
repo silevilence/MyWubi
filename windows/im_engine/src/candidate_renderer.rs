@@ -77,9 +77,9 @@ impl Renderer {
         self.scroll = (self.scroll + delta).max(0.0);
         self.dirty = true;
     }
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self, hwnd: HWND) {
         if self.last.is_some() {
-            self.hide_shadow();
+            self.hide_shadow(hwnd);
         }
         self.last = None;
         self.scene = None;
@@ -428,12 +428,53 @@ impl Renderer {
             .map(Some)
     }
 
-    fn hide_shadow(&self) {
-        if let Some(shadow) = self.shadow {
+    fn owned_shadow(&mut self, owner: HWND) -> Option<HWND> {
+        // The decoration can be closed independently. Never operate on a
+        // recycled HWND belonging to a different owner.
+        self.shadow = self
+            .shadow
+            .filter(|&window| unsafe { GetWindow(window, GW_OWNER) }.ok() == Some(owner));
+        self.shadow
+    }
+
+    fn hide_shadow(&mut self, owner: HWND) {
+        if let Some(shadow) = self.owned_shadow(owner) {
             unsafe {
                 let _ = ShowWindow(shadow, SW_HIDE);
             }
         }
+    }
+
+    fn show_shadow(&mut self, owner: HWND, position: (i32, i32), bitmap: &Bitmap) -> Result<()> {
+        // HTTRANSPARENT alone cannot pass nonzero-alpha pixels to other
+        // threads. Only the decorative layer may ignore all mouse input.
+        let window = if let Some(window) = self.owned_shadow(owner) {
+            window
+        } else {
+            let window = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+                    windows::core::w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(owner),
+                    None,
+                    None,
+                    None,
+                )?
+            };
+            self.shadow = Some(window);
+            window
+        };
+        Self::update_layer(window, position, bitmap)?;
+        unsafe {
+            let _ = ShowWindow(window, SW_SHOWNA);
+        }
+        Ok(())
     }
 
     fn present(
@@ -445,38 +486,13 @@ impl Renderer {
         items: Vec<(RECT, u64, usize)>,
     ) -> Result<HitMap> {
         Self::update_layer(hwnd, position, bitmap)?;
-        // HTTRANSPARENT alone cannot pass nonzero-alpha pixels to other
-        // threads. Only the decorative layer may ignore all mouse input.
         if let Some(decoration) = shadow {
-            let window = match self.shadow {
-                Some(window) => window,
-                None => {
-                    let window = unsafe {
-                        CreateWindowExW(
-                            WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
-                            windows::core::w!("STATIC"),
-                            None,
-                            WS_POPUP,
-                            0,
-                            0,
-                            0,
-                            0,
-                            Some(hwnd),
-                            None,
-                            None,
-                            None,
-                        )?
-                    };
-                    self.shadow = Some(window);
-                    window
-                }
-            };
-            Self::update_layer(window, position, decoration)?;
-            unsafe {
-                let _ = ShowWindow(window, SW_SHOWNA);
+            if let Err(error) = self.show_shadow(hwnd, position, decoration) {
+                self.hide_shadow(hwnd);
+                log::warn!("候选窗口阴影未显示: {error}");
             }
         } else {
-            self.hide_shadow();
+            self.hide_shadow(hwnd);
         }
         self.position = Some(position);
         self.dirty = false;

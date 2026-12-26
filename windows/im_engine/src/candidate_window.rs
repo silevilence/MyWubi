@@ -514,7 +514,7 @@ fn handle_timer(hwnd: HWND) {
             Ok(Some(hits)) => *window_data.hits.borrow_mut() = hits,
             Ok(None) => {}
             Err(error) => {
-                renderer.reset();
+                renderer.reset(hwnd);
                 window_data.hits.take();
                 log::error!("候选窗口系统文字渲染失败: {error}");
                 unsafe {
@@ -529,7 +529,7 @@ fn handle_timer(hwnd: HWND) {
             let _ = ShowWindow(hwnd, SW_SHOWNA);
         }
     } else {
-        window_data.renderer.borrow_mut().reset();
+        window_data.renderer.borrow_mut().reset(hwnd);
         window_data.hits.take();
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
@@ -750,6 +750,29 @@ mod tests {
         assert!(!unsafe { IsWindowVisible(shadow) }.as_bool());
         drop(window);
         assert!(!unsafe { IsWindow(Some(shadow)) }.as_bool());
+    }
+
+    #[test]
+    fn losing_the_decoration_does_not_hide_or_disable_the_candidate() {
+        let skin = core_engine::skin::parameters::builtin("plain", false).unwrap();
+        let window = TestWindow::new(CandidateData {
+            spelling: "a".into(),
+            theme: crate::candidate_data::ThemeSnapshot::from_parameters(skin.into()),
+            ..Default::default()
+        });
+        let shadow = unsafe { GetWindow(window.hwnd, GW_ENABLEDPOPUP) }.unwrap();
+        assert_ne!(shadow, window.hwnd);
+        unsafe { DestroyWindow(shadow) }.unwrap();
+        let mut view = (**window.view.load()).clone();
+        view.spelling.push('b');
+        window.view.store(view.into());
+        window.send(WM_TIMER, TIMER_ID, 0);
+        assert!(unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        let rect = window.bounds();
+        assert_eq!(
+            window.hit((rect.right - rect.left) / 2, (rect.bottom - rect.top) / 2),
+            HTCLIENT as isize
+        );
     }
 
     fn first_page() -> (TestWindow, isize) {
