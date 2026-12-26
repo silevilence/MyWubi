@@ -19,6 +19,28 @@ fn text(engine: &mut SemanticEngine, text: &str) {
 }
 
 #[test]
+fn touch_one_shot_shift_starts_english_and_leaves_the_base_unchanged() {
+    let mut e = engine(BehaviorProfile::TouchV1);
+    let shift_m: Action = serde_json::from_str(r#"{"InputText":["M","Shifted"]}"#).unwrap();
+    e.dispatch(shift_m.clone());
+    assert_eq!(e.temporary_mode(), Some(TemporaryMode::English));
+    text(&mut e, "yWubi!");
+    assert_eq!(
+        e.dispatch(Action::Enter).transition,
+        Transition::Commit("MyWubi!".into())
+    );
+    assert_eq!(e.base_mode(), BaseMode::Main);
+    assert_eq!(e.temporary_mode(), None);
+    text(&mut e, "a");
+    e.dispatch(shift_m.clone());
+    assert_eq!(e.state_machine().spelling(), "aM");
+    e.dispatch(Action::Cancel);
+    e.dispatch(Action::BeginTemporary(TemporaryMode::Pinyin));
+    e.dispatch(shift_m);
+    assert_ne!(e.temporary_mode(), Some(TemporaryMode::English));
+}
+
+#[test]
 fn typing_from_the_mode_chooser_publishes_a_temporary_pinyin_session() {
     let mut e = engine(BehaviorProfile::TouchV1);
     e.dispatch(Action::OpenModeChooser);

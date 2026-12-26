@@ -367,9 +367,9 @@ impl Session {
             | Action::Space
             | Action::CommitPreferred
             | Action::Legacy(InputEvent::Space | InputEvent::Select(_)) => {}
-            Action::InputText(c, TextIntent::Normal)
+            Action::InputText(c, TextIntent::Normal | TextIntent::Shifted)
             | Action::InputCode(c)
-            | Action::Legacy(InputEvent::Char(c)) => {
+            | Action::Legacy(InputEvent::Char(c) | InputEvent::ShiftLetter(c)) => {
                 if !matches!(op, EditSessionOp::CommitThenUpdate { .. }) && !c.is_ascii_digit() {
                     code.push(*c);
                 }
@@ -1126,7 +1126,9 @@ impl Session {
                     Action::InputText(..)
                     | Action::InputCode(_)
                     | Action::InputSymbol(_)
-                    | Action::Legacy(InputEvent::Char(_) | InputEvent::Symbol(_)) => true,
+                    | Action::Legacy(
+                        InputEvent::Char(_) | InputEvent::ShiftLetter(_) | InputEvent::Symbol(_),
+                    ) => true,
                     Action::InsertLiteral(text) => !text.is_empty() && text.len() <= 65536,
                     _ => false,
                 };
@@ -1153,7 +1155,11 @@ impl Session {
             return true;
         }
         match event {
-            InputEvent::Char(c) | InputEvent::Symbol(c) if sm.accepts_code_char(*c) => true,
+            InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c)
+                if sm.accepts_code_char(*c) =>
+            {
+                true
+            }
             InputEvent::Symbol(_) => sm.would_consume(event),
             _ => !sm.spelling().is_empty(),
         }
@@ -1256,9 +1262,9 @@ impl Session {
                 Action::InputText(c, _)
                 | Action::InputCode(c)
                 | Action::InputSymbol(c)
-                | Action::Legacy(InputEvent::Char(c) | InputEvent::Symbol(c)) => {
-                    Action::InsertLiteral(c.to_string())
-                }
+                | Action::Legacy(
+                    InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c),
+                ) => Action::InsertLiteral(c.to_string()),
                 Action::InsertLiteral(text) => Action::InsertLiteral(text),
                 Action::Space
                 | Action::Enter

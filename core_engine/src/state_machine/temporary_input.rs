@@ -3,6 +3,24 @@ use super::*;
 use crate::temporary::InputMode;
 
 impl StateMachine {
+    pub(super) fn starts_english(&self, c: char, shifted: bool) -> bool {
+        c.is_ascii_uppercase()
+            && self.mode == InputMode::Main
+            && self.spelling.is_empty()
+            && self.groups.is_none()
+            && self.temporary.english_error.is_none()
+            && match self.uppercase_english {
+                UppercaseEnglish::Off => false,
+                UppercaseEnglish::Shift => shifted,
+                UppercaseEnglish::All => true,
+            }
+    }
+
+    pub(super) fn start_english(&mut self, first: char) -> Transition {
+        self.mode = InputMode::English;
+        self.handle_temporary(InputEvent::Char(first))
+    }
+
     pub(super) fn handle_temporary(&mut self, event: InputEvent) -> Transition {
         if event == InputEvent::Esc || (event == InputEvent::Backspace && self.spelling.is_empty())
         {
@@ -69,7 +87,7 @@ impl StateMachine {
             InputEvent::Char(c) if c.is_ascii_digit() => {
                 return self.on_candidate_digit(c);
             }
-            InputEvent::Char(c) | InputEvent::Symbol(c) => {
+            InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) => {
                 if self.mode == InputMode::Pinyin {
                     if c == '\'' {
                         if self.spelling.is_empty() || self.spelling.ends_with('\'') {

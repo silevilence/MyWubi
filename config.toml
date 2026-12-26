@@ -15,6 +15,8 @@ commit_on_max_code_overflow = true
 show_code_hints = true
 # 模式菜单中输入小写字母直接进入临时拼音
 menu_pinyin = true
+# 大写首字母进入临时英文：off 关闭，shift 仅 Shift + 字母，all 包括大写锁定
+uppercase_english = "shift"
 # 标点输入: "buffered_commit" 加入缓冲后最后一起上屏, "direct_commit" 立即上屏
 punctuation_mode = "buffered_commit"
 # Windows：刚输入数字时，紧接着的标点使用英文形式

@@ -1,7 +1,7 @@
 //! 常规设置面板。
 
 use crate::state::AppState;
-use core_engine::config::{CommitMode, PunctuationMode, SwitchKey};
+use core_engine::config::{CommitMode, PunctuationMode, SwitchKey, UppercaseEnglish};
 use eframe::egui::{self, Ui};
 
 const HOTKEY_OPTIONS: [(&str, &str); 11] = [
@@ -119,6 +119,22 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             state.mark_dirty();
         }
         ui.small("需配置拼音码表。仍可按数字选择其他模式。");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("大写首字母开启临时英文");
+            for (value, label) in [
+                (UppercaseEnglish::Off, "关闭"),
+                (UppercaseEnglish::Shift, "仅 Shift + 字母"),
+                (UppercaseEnglish::All, "所有大写字母（含 CapsLock）"),
+            ] {
+                if ui
+                    .radio_value(&mut state.config.basic.uppercase_english, value, label)
+                    .changed()
+                {
+                    state.mark_dirty();
+                }
+            }
+        });
+        ui.small("只在没有编码时生效。回车提交原文后自动返回中文。");
         if ui
             .checkbox(
                 &mut state.config.basic.ascii_punctuation_after_digit,

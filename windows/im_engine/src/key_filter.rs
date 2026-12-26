@@ -177,7 +177,8 @@ pub fn translate_for_mode(
     let vk = wparam as u16;
     // Plain arrows move the highlight. Keep existing arrow bindings available
     // with Shift so paging and quick selection can coexist with navigation.
-    let shortcut_modifier = is_shift_pressed() == matches!(VIRTUAL_KEY(vk), VK_LEFT | VK_RIGHT);
+    let shifted = is_shift_pressed();
+    let shortcut_modifier = shifted == matches!(VIRTUAL_KEY(vk), VK_LEFT | VK_RIGHT);
     if expression_tab(vk, mode) {
         return Some(InputEvent::FindExpressions);
     }
@@ -250,7 +251,13 @@ pub fn translate_for_mode(
     }
 
     // 可打印字符：由系统根据键盘布局 + 修饰键状态自动映射。
-    printable.map(|c| classify_printable_char(c, vk))
+    printable.map(|c| {
+        if shifted && c.is_ascii_uppercase() {
+            InputEvent::ShiftLetter(c)
+        } else {
+            classify_printable_char(c, vk)
+        }
+    })
 }
 
 fn mode_character(

@@ -53,6 +53,60 @@ fn legacy_text(s: &mut Session, text: &str) {
 }
 
 #[test]
+fn shifted_initial_enters_temporary_english_unless_disabled() {
+    // Windows sends the translated Shift key through the shared engine protocol.
+    let shift_m: InputEvent = serde_json::from_str(r#"{"ShiftLetter":"M"}"#).unwrap();
+    for (option, shifted, expected) in [
+        ("shift", true, InputMode::English),
+        ("shift", false, InputMode::Main),
+        ("all", false, InputMode::English),
+        ("off", true, InputMode::Main),
+    ] {
+        let mut r = runtime(1);
+        let snapshot = Arc::make_mut(&mut r);
+        snapshot.dict = Dictionary::from_text("---\ncharset: Ma\n---\nM\t大写\na\t甲\n").unwrap();
+        snapshot.config =
+            Config::from_str(&format!("[basic]\nuppercase_english = '{option}'")).unwrap();
+        let mut s = Session::new(&r, BehaviorProfile::LegacyV1, HostContext::default());
+        let event = if shifted {
+            shift_m.clone()
+        } else {
+            InputEvent::Char('M')
+        };
+        assert!(!s.would_handle_legacy(&event, true));
+        assert!(s.would_handle_legacy(&event, false));
+        apply(&mut s, event.into());
+        assert_eq!(s.state_machine().mode(), expected);
+        assert_eq!(s.state_machine().spelling(), "M");
+        if expected == InputMode::Main {
+            assert_eq!(s.state_machine().candidates(), ["大写"]);
+        }
+        apply(&mut s, InputEvent::Esc.into());
+        legacy_text(&mut s, "a");
+        apply(&mut s, shift_m.clone().into());
+        assert_eq!(s.state_machine().mode(), InputMode::Main);
+        assert_eq!(s.state_machine().spelling(), "aM");
+    }
+}
+
+#[test]
+fn all_uppercase_setting_starts_english_only_at_the_start_of_a_round() {
+    let mut r = runtime(1);
+    Arc::make_mut(&mut r).config = Config::from_str("[basic]\nuppercase_english = 'all'").unwrap();
+    let mut s = Session::new(&r, BehaviorProfile::LegacyV1, HostContext::default());
+    legacy_text(&mut s, "MyWubi");
+    assert_eq!(s.temporary_mode(), Some(TemporaryMode::English));
+    assert_eq!(s.state_machine().spelling(), "MyWubi");
+    assert!(matches!(
+        apply(&mut s, Action::Legacy(InputEvent::Enter)).op,
+        EditSessionOp::CommitAndReplace {text, ..} if text == "MyWubi"
+    ));
+    legacy_text(&mut s, "aB");
+    assert_eq!(s.state_machine().mode(), InputMode::Main);
+    assert_eq!(s.state_machine().spelling(), "aB");
+}
+
+#[test]
 fn touch_preview_is_not_published_busy_does_not_consume_next_key_and_ack_is_unique() {
     let mut s = session(BehaviorProfile::TouchV1);
     let p = s.prepare(Action::InputCode('a')).unwrap();

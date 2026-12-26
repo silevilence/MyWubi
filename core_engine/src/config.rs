@@ -182,6 +182,9 @@ pub struct Basic {
     /// 模式菜单中用第一个小写字母开始临时拼音。
     #[serde(default = "default_true")]
     pub menu_pinyin: bool,
+    /// 中文主模式无码时，哪些大写字母可以开始临时英文。
+    #[serde(default)]
+    pub uppercase_english: UppercaseEnglish,
     /// 标点输入处理策略。
     #[serde(default)]
     pub punctuation_mode: PunctuationMode,
@@ -215,6 +218,15 @@ pub enum SwitchKey {
     CapsLock,
     #[serde(rename = "ctrl_space")]
     CtrlSpace,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UppercaseEnglish {
+    Off,
+    #[default]
+    Shift,
+    All,
 }
 
 /// 标点输入处理策略。
@@ -307,6 +319,7 @@ impl Default for Basic {
             commit_on_max_code_overflow: true,
             show_code_hints: true,
             menu_pinyin: true,
+            uppercase_english: UppercaseEnglish::default(),
             punctuation_mode: PunctuationMode::BufferedCommit,
             ascii_punctuation_after_digit: false,
             ignore_unmatched_candidate_digit: false,

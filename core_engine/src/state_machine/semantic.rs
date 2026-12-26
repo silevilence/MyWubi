@@ -86,6 +86,8 @@ pub enum BehaviorProfile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TextIntent {
     Normal,
+    /// One-shot Shift, as distinct from a locked uppercase keyboard.
+    Shifted,
     Literal,
 }
 
@@ -853,6 +855,18 @@ impl SemanticEngine {
     }
 
     fn dispatch_inner(&mut self, action: Action) -> ActionResult {
+        // Only the initial letter needs the Shift distinction. Other input,
+        // including active group and symbol searches, retains normal routing.
+        let action = match action {
+            Action::InputText(c, intent @ (TextIntent::Normal | TextIntent::Shifted)) => {
+                if self.sm.starts_english(c, intent == TextIntent::Shifted) {
+                    self.temporary = Some(TemporaryMode::English);
+                    return ActionResult::from_transition(self.sm.start_english(c));
+                }
+                Action::InputText(c, TextIntent::Normal)
+            }
+            other => other,
+        };
         if let Some(result) = self.dispatch_expression_groups(&action) {
             return result;
         }
@@ -1113,7 +1127,7 @@ impl SemanticEngine {
                 self.sm.select_expression_candidate(id.0)
             }
             Action::InputCode(c) => self.sm.handle_expression_code(*c),
-            Action::InputText(c, TextIntent::Normal) => {
+            Action::InputText(c, TextIntent::Normal | TextIntent::Shifted) => {
                 self.sm.handle_expression(InputEvent::Char(*c))
             }
             Action::InputText(c, TextIntent::Literal) | Action::InputSymbol(c) => {

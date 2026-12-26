@@ -153,6 +153,9 @@ private fun SettingsScreen(model: SettingsModel, diagnostics: DiagnosticViewMode
                         model.change("basic", "menu_pinyin", it)
                     }
                     Text("需配置拼音码表。软键盘可直接点拼音键。", style = MaterialTheme.typography.bodySmall)
+                    val uppercase = listOf("关闭" to "off", "仅本次大写（Shift + 字母）" to "shift", "所有大写字母（含大写锁定）" to "all")
+                    TableChoice("大写首字母开启临时英文", uppercase.first { it.second == basic.getString("uppercase_english") }.first,
+                        uppercase, !model.busy) { model.change("basic", "uppercase_english", it) }
                     SettingToggle("启用用户词库", dict.getBoolean("enable_user_dict"), !model.busy) { model.change("dictionary", "enable_user_dict", it) }
                     HorizontalDivider()
                     val frequency = config.getJSONObject("frequency")

@@ -6,7 +6,7 @@
 //! 状态本身非常轻量，可由 Windows TSF / Android `InputMethodService` 在每次按键时
 //! 调用 `handle` 推进；候选列表由 [`crate::dictionary::Dictionary`] 提供。
 
-use crate::config::PunctuationMode;
+use crate::config::{PunctuationMode, UppercaseEnglish};
 use crate::dictionary::{Dictionary, Entry, SearchOptions};
 use crate::expressions::{ExpressionResources, ExpressionsConfig};
 use crate::temporary::{InputMode, TemporaryTables};
@@ -36,6 +36,8 @@ pub enum InputState {
 pub enum InputEvent {
     /// 字母/数字按键输入（编码字符）。
     Char(char),
+    /// 布局转换后由 Shift 产生的大写字母，区别于大写锁定。
+    ShiftLetter(char),
     /// 由前端按当前键盘布局翻译出的符号字符；不进入编码缓冲。
     Symbol(char),
     /// 空格键（按 `commit_mode` 行为决定上屏/翻页/选定）。
@@ -141,6 +143,7 @@ pub struct StateMachine {
     commit_on_max_code_overflow: bool,
     pub(crate) ignore_unmatched_candidate_digit: bool,
     pub(crate) menu_pinyin: bool,
+    pub(crate) uppercase_english: UppercaseEnglish,
     /// 原始输入缓冲区：保存用户当前已输入但尚未上屏的字符串。
     spelling: String,
     /// 当前候选页。
@@ -224,6 +227,7 @@ impl StateMachine {
             commit_on_max_code_overflow,
             ignore_unmatched_candidate_digit: false,
             menu_pinyin: true,
+            uppercase_english: UppercaseEnglish::default(),
             spelling: String::new(),
             page: 0,
             candidates: Vec::new(),
@@ -326,7 +330,7 @@ impl StateMachine {
         if self.mode != InputMode::Main {
             return true;
         }
-        if matches!(event, InputEvent::Char(c) | InputEvent::Symbol(c) if self.is_temporary_trigger(*c))
+        if matches!(event, InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) if self.is_temporary_trigger(*c))
         {
             return true;
         }
@@ -334,7 +338,7 @@ impl StateMachine {
             InputEvent::Select(index) => (1..=self.candidates.len()).contains(&index),
             InputEvent::Char(c) if self.can_select_with_digit(c) => true,
             InputEvent::Char(c) if self.is_idle_literal_digit(c) => false,
-            InputEvent::Char(c) => {
+            InputEvent::Char(c) | InputEvent::ShiftLetter(c) => {
                 self.accepts_code_char(c)
                     || (is_buffered_punctuation(c) && !self.spelling.is_empty())
             }
@@ -418,14 +422,20 @@ impl StateMachine {
         if self.mode != InputMode::Main {
             return self.handle_temporary(event);
         }
-        if matches!(event, InputEvent::Char(c) | InputEvent::Symbol(c) if self.is_temporary_trigger(c))
+        if matches!(event, InputEvent::Char(c) | InputEvent::ShiftLetter(c) | InputEvent::Symbol(c) if self.is_temporary_trigger(c))
         {
             self.mode = InputMode::Menu;
             return self.refresh_temporary();
         }
         match event {
             InputEvent::FindExpressions => Transition::Passthrough(InputEvent::FindExpressions),
-            InputEvent::Char(c) => self.on_char(c),
+            InputEvent::Char(c) | InputEvent::ShiftLetter(c) => {
+                if self.starts_english(c, matches!(event, InputEvent::ShiftLetter(_))) {
+                    self.start_english(c)
+                } else {
+                    self.on_char(c)
+                }
+            }
             InputEvent::Symbol(c) if self.dict.table_config().charset.contains(c) => {
                 self.on_char(c)
             }

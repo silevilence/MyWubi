@@ -156,8 +156,10 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
     var specialMenu by remember(model.epoch) { mutableStateOf(false) }
     var keyboardMenu by remember(model.epoch, model.mainKeyboards, model.base, model.temporary, panel) { mutableStateOf(false) }
     val showExpanded = expanded && latest.value.candidates.isNotEmpty() && !model.privateInput
-    var asciiSymbols by remember(model.epoch, model.base, model.privateInput, model.layout) {
-        mutableStateOf(model.privateInput || model.base == "English" || model.layout != "letters")
+    val temporaryEnglish = model.temporary == "English"
+    val chinese = model.base == "Main" && !temporaryEnglish && !model.privateInput
+    var asciiSymbols by remember(model.epoch, model.base, temporaryEnglish, model.privateInput, model.layout) {
+        mutableStateOf(!chinese || model.layout != "letters")
     }
     LaunchedEffect(latest) {
         snapshotFlow { latest.value.spelling.isEmpty() }.collect { empty -> if (empty) expanded = false }
@@ -395,7 +397,7 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                     }
                 }
                 TypingGrid(layout, model.enabled, model.epoch, model.enterLabel, model.privateInput,
-                    !model.privateInput && model.layout == "letters" && (model.base == "Main" || model.temporary == "Pinyin"),
+                    !model.privateInput && model.layout == "letters" && (chinese || model.temporary == "Pinyin"),
                     model.base, model.mappingIdentity, model.expression?.input == "Literal", shiftState, { panel = it }, dispatch)
             }
             if (panel != "numbers" || showExpanded) CompositionLocalProvider(LocalKeyboardKeyHeight provides footerHeight) { Row(Modifier.fillMaxWidth()) {
@@ -407,16 +409,19 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                     repeat=showBackspace,description=if(showBackspace) "退格" else "符号",function=true,clearAction={dispatch("ClearEditor")}) {
                     if(showBackspace) dispatch("Backspace") else {panel="symbols";expanded=false}
                 }
-                val punctuation = when(model.layout) { "email" -> "@"; "url" -> "/"; else -> if(model.base=="Main" && !model.privateInput) "，" else "," }
+                val punctuation = when(model.layout) { "email" -> "@"; "url" -> "/"; else -> if(chinese) "，" else "," }
                 if (panel == "symbols") {
                     Key(if(asciiSymbols) "英符" else "中符",model.enabled,model.epoch,Modifier.weight(1.3f),
                         description=if(asciiSymbols) "切换为中文符号" else "切换为英文符号",function=true) {asciiSymbols=!asciiSymbols}
                 } else Key(punctuation,model.enabled,model.epoch,Modifier.weight(0.9f),previewEnabled=!model.privateInput) {input(punctuation)}
                 Key("空格",model.enabled,model.epoch,Modifier.weight(3.4f),space=true) {dispatch("Space")}
-                Key(if(model.base=="Main" && model.layout=="letters" && !model.privateInput) "。" else ".",model.enabled,model.epoch,Modifier.weight(0.9f),previewEnabled=!model.privateInput) {
-                    input(if(model.base=="Main" && model.layout=="letters" && !model.privateInput) "。" else ".")
+                val period = if (chinese && model.layout == "letters") "。" else "."
+                Key(period,model.enabled,model.epoch,Modifier.weight(0.9f),previewEnabled=!model.privateInput) {
+                    input(period)
                 }
-                Key(if(model.base=="Main") "中" else "英",baseEnabled,model.epoch,Modifier.weight(1.3f),description=baseLabel,function=true) {toggleBase()}
+                if (temporaryEnglish) {
+                    Key("英",baseEnabled,model.epoch,Modifier.weight(1.3f),description="取消临时英文",function=true) {dispatch("EndTemporary")}
+                } else Key(if(model.base=="Main") "中" else "英",baseEnabled,model.epoch,Modifier.weight(1.3f),description=baseLabel,function=true) {toggleBase()}
                 Key(model.enterLabel,model.enabled,model.epoch,Modifier.weight(1.7f),accent=true) {dispatch("Enter")}
             } }
         }
@@ -570,7 +575,9 @@ private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, en
                        dispatch: (Any) -> Unit) {
     var shift by shiftState
     var literalKey by remember(epoch, layout, literalSearch) { mutableStateOf<LayoutKey?>(null) }
-    fun input(text: String) { dispatch(JSONObject().put("InputText", JSONArray().put(text).put("Normal"))) }
+    fun input(text: String, shifted: Boolean = false) {
+        dispatch(JSONObject().put("InputText", JSONArray().put(text).put(if (shifted) "Shifted" else "Normal")))
+    }
     // On gesture-navigation devices the side strips may cover the first
     // and last key centres. Protect only the typing grid, within Android's
     // exclusion quota. The navigation band remains available below it.
@@ -600,7 +607,11 @@ private fun TypingGrid(layout: KeyboardLayout, enabled: Boolean, epoch: Long, en
                 }
                 when(action.kind) {
                     "InputSymbol" -> dispatch(JSONObject().put("InputSymbol",action.value))
-                    "Character" -> {input(if(action == key.action) value else action.value); if(isLetter) shift = shift.consumed()}
+                    "Character" -> {
+                        input(if (action == key.action) value else action.value,
+                            shifted = action == key.action && isLetter && shift == KeyMode.Once)
+                        if (isLetter) shift = shift.consumed()
+                    }
                     "Group" -> if (literalSearch) {
                         // An alias needs one exact character.
                         val letter = key.groupCharacters.singleOrNull()
