@@ -394,7 +394,7 @@ impl Renderer {
                         right: (x + layout.width).ceil() as i32,
                         bottom: height.ceil() as i32,
                     },
-                    0,
+                    data.selection_token.unwrap_or_default(),
                     id,
                 ));
             }

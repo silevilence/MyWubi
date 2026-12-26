@@ -13,6 +13,7 @@ use windows::core::w;
 use windows::core::Interface;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::candidate_data::CandidateData;
@@ -30,8 +31,52 @@ struct WindowData {
     data_src: std::sync::Arc<ArcSwap<CandidateData>>,
     target: HWND,
     hits: std::cell::RefCell<crate::candidate_renderer::HitMap>,
-    pressed: std::cell::Cell<Option<(u64, usize)>>,
+    pressed: std::cell::Cell<Option<ClickTarget>>,
     renderer: std::cell::RefCell<crate::candidate_renderer::Renderer>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ClickTarget {
+    token: u64,
+    id: usize,
+    right: bool,
+}
+
+impl ClickTarget {
+    fn is_current(self, view: &CandidateData) -> bool {
+        // Local scroll buttons can also appear on a panel without a selection.
+        view.visible && view.selection_token.unwrap_or_default() == self.token
+    }
+}
+
+impl WindowData {
+    fn item_at(&self, x: i32, y: i32, right: bool) -> Option<ClickTarget> {
+        let hits = self.hits.borrow();
+        if !hits.body.contains(x, y) {
+            return None;
+        }
+        let (_, token, id) = hits.items.iter().find(|(rect, _, _)| {
+            x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+        })?;
+        // The TSF thread can publish a different page before the next timer tick.
+        let view = self.data_src.load();
+        let hit = ClickTarget {
+            token: *token,
+            id: *id,
+            right,
+        };
+        (hit.is_current(&view) && (!right || view.selection_ids.contains(id))).then_some(hit)
+    }
+
+    fn end_press(&self, hwnd: HWND) -> Option<ClickTarget> {
+        let pressed = self.pressed.take()?;
+        unsafe {
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+        Some(pressed)
+    }
 }
 
 /// 透明候选框窗口句柄（拥有窗口线程生命周期）。
@@ -371,49 +416,32 @@ unsafe extern "system" fn wnd_proc(
                 let data = &*ptr;
                 let x = (lparam.0 as u16) as i16 as i32;
                 let y = ((lparam.0 >> 16) as u16) as i16 as i32;
-                let hit = data
-                    .hits
-                    .borrow()
-                    .items
-                    .iter()
-                    .find(|(r, _, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
-                    .map(|(_, q, id)| (*q, *id));
+                let right = matches!(msg, WM_RBUTTONDOWN | WM_RBUTTONUP);
+                let hit = data.item_at(x, y, right);
                 if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+                    if data.pressed.get().is_some() {
+                        data.end_press(hwnd);
+                        return LRESULT(0);
+                    }
                     data.pressed.set(hit);
                     if hit.is_some() {
-                        windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                        SetCapture(hwnd);
                     }
-                } else {
-                    let pressed = data.pressed.take();
-                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-                    if let Some((query, id)) = pressed.filter(|p| Some(*p) == hit) {
-                        if msg == WM_RBUTTONUP {
-                            if !data.target.is_invalid() {
-                                let _ = PostMessageW(
-                                    Some(data.target),
-                                    crate::candidate_dispatch::RANK_MENU,
-                                    WPARAM(query as usize),
-                                    LPARAM(id as isize),
-                                );
-                            }
-                        } else if id == crate::candidate_renderer::SCROLL_UP
-                            || id == crate::candidate_renderer::SCROLL_DOWN
-                        {
-                            data.renderer.borrow_mut().scroll(
-                                if id == crate::candidate_renderer::SCROLL_UP {
-                                    -120.0
-                                } else {
-                                    120.0
-                                },
-                            );
-                        } else if !data.target.is_invalid() {
+                } else if let Some(click) = data.end_press(hwnd).filter(|p| Some(*p) == hit) {
+                    use crate::candidate_dispatch::{RANK_MENU, SELECT};
+                    use crate::candidate_renderer::{SCROLL_DOWN, SCROLL_UP};
+                    match click.id {
+                        SCROLL_UP => data.renderer.borrow_mut().scroll(-120.0),
+                        SCROLL_DOWN => data.renderer.borrow_mut().scroll(120.0),
+                        id if !data.target.is_invalid() => {
                             let _ = PostMessageW(
                                 Some(data.target),
-                                crate::candidate_dispatch::SELECT,
-                                WPARAM(query as usize),
+                                if click.right { RANK_MENU } else { SELECT },
+                                WPARAM(click.token as usize),
                                 LPARAM(id as isize),
                             );
                         }
+                        _ => {}
                     }
                 }
             }
@@ -470,10 +498,13 @@ fn handle_timer(hwnd: HWND) {
     }
     let window_data = unsafe { &*ptr };
 
-    if window_data.pressed.get().is_some() {
-        return;
-    }
     let data = window_data.data_src.load_full();
+    if let Some(press) = window_data.pressed.get() {
+        if press.is_current(&data) {
+            return;
+        }
+        window_data.end_press(hwnd);
+    }
 
     if data.visible {
         // 实际文字尺寸、位置和贴图由 UpdateLayeredWindow 一次性提交。
@@ -553,19 +584,16 @@ mod tests {
         }
     }
 
-    struct TestWindow(HWND);
+    struct TestWindow {
+        hwnd: HWND,
+        view: std::sync::Arc<ArcSwap<CandidateData>>,
+    }
 
     impl TestWindow {
-        fn new(mut view: CandidateData, target: HWND) -> Self {
+        fn new(mut view: CandidateData) -> Self {
             view.visible = true;
             view.anchor = Some(crate::candidate_data::ScreenPoint { x: 100, y: 100 });
-            let data = Box::new(WindowData {
-                data_src: std::sync::Arc::new(ArcSwap::from_pointee(view)),
-                target,
-                hits: Default::default(),
-                pressed: Default::default(),
-                renderer: Default::default(),
-            });
+            let view = std::sync::Arc::new(ArcSwap::from_pointee(view));
             unsafe {
                 let hwnd = CreateWindowExW(
                     WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -582,21 +610,37 @@ mod tests {
                     None,
                 )
                 .unwrap();
+                let data = Box::new(WindowData {
+                    data_src: view.clone(),
+                    // Observe posted host actions on the test window's message queue.
+                    target: hwnd,
+                    hits: Default::default(),
+                    pressed: Default::default(),
+                    renderer: Default::default(),
+                });
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(data) as _);
                 SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wnd_proc as *const () as _);
-                let window = Self(hwnd);
+                let window = Self { hwnd, view };
                 window.send(WM_TIMER, TIMER_ID, 0);
                 window
             }
         }
 
         fn send(&self, msg: u32, wp: usize, lp: isize) -> isize {
-            unsafe { SendMessageW(self.0, msg, Some(WPARAM(wp)), Some(LPARAM(lp))).0 }
+            unsafe { SendMessageW(self.hwnd, msg, Some(WPARAM(wp)), Some(LPARAM(lp))).0 }
+        }
+
+        fn action(&self) -> Option<(u32, usize, usize)> {
+            use crate::candidate_dispatch::{RANK_MENU, SELECT};
+            let mut msg = MSG::default();
+            unsafe { PeekMessageW(&mut msg, Some(self.hwnd), SELECT, RANK_MENU, PM_REMOVE) }
+                .as_bool()
+                .then_some((msg.message, msg.wParam.0, msg.lParam.0 as usize))
         }
 
         fn bounds(&self) -> RECT {
             let mut rect = RECT::default();
-            unsafe { GetWindowRect(self.0, &mut rect).unwrap() };
+            unsafe { GetWindowRect(self.hwnd, &mut rect).unwrap() };
             assert!(rect.right > rect.left && rect.bottom > rect.top);
             rect
         }
@@ -610,19 +654,21 @@ mod tests {
 
     impl Drop for TestWindow {
         fn drop(&mut self) {
-            unsafe { DestroyWindow(self.0).unwrap() };
+            unsafe {
+                DestroyWindow(self.hwnd).unwrap();
+                // WM_DESTROY ends the production message loop. Drain its WM_QUIT
+                // before creating another test window on this thread.
+                let _ = PeekMessageW(&mut MSG::default(), None, WM_QUIT, WM_QUIT, PM_REMOVE);
+            }
         }
     }
 
     #[test]
     fn empty_candidate_row_and_padding_belong_to_the_nonactivating_window() {
-        let window = TestWindow::new(
-            CandidateData {
-                spelling: "zzzz".into(),
-                ..Default::default()
-            },
-            HWND::default(),
-        );
+        let window = TestWindow::new(CandidateData {
+            spelling: "zzzz".into(),
+            ..Default::default()
+        });
         let rect = window.bounds();
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         for (x, y) in [
@@ -642,14 +688,11 @@ mod tests {
     #[test]
     fn rounded_body_stops_at_the_edge_of_the_skin_before_the_shadow() {
         let skin = core_engine::skin::parameters::builtin("plain", false).unwrap();
-        let window = TestWindow::new(
-            CandidateData {
-                spelling: "a".into(),
-                theme: crate::candidate_data::ThemeSnapshot::from_parameters(skin.into()),
-                ..Default::default()
-            },
-            HWND::default(),
-        );
+        let window = TestWindow::new(CandidateData {
+            spelling: "a".into(),
+            theme: crate::candidate_data::ThemeSnapshot::from_parameters(skin.into()),
+            ..Default::default()
+        });
         let rect = window.bounds();
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         // A single letter leaves the ordinary row at its 200 px minimum.
@@ -665,6 +708,94 @@ mod tests {
         }
         for (x, y) in [(margin, h / 2), (w / 2, h - margin - 1), (w / 2, margin)] {
             assert_eq!(window.hit(x, y), HTCLIENT as isize, "{x}, {y}");
+        }
+    }
+
+    fn first_page() -> (TestWindow, isize) {
+        let window = TestWindow::new(CandidateData {
+            spelling: "a".into(),
+            selection_token: Some(17),
+            selection_ids: vec![42],
+            items: vec![crate::candidate_data::CandidateItem {
+                text: "工".into(),
+                label: "1. ".into(),
+                hint: String::new(),
+                disabled: false,
+                expression_kind: None,
+            }],
+            total_pages: 2,
+            ..Default::default()
+        });
+        let rect = window.bounds();
+        let h = rect.bottom - rect.top;
+        let word = ((h * 3 / 4) << 16) | (h / 4);
+        (window, word as isize)
+    }
+
+    #[test]
+    fn page_change_between_press_and_release_cancels_selection_and_ranking() {
+        for (down, up) in [
+            (WM_LBUTTONDOWN, WM_LBUTTONUP),
+            (WM_RBUTTONDOWN, WM_RBUTTONUP),
+        ] {
+            let (window, word) = first_page();
+            window.send(down, 0, word);
+            let mut page = (**window.view.load()).clone();
+            page.page = 1;
+            page.selection_token = Some(18);
+            page.items[0].text = "式".into();
+            window.view.store(page.into());
+            window.send(up, 0, word); // before the next 16 ms refresh
+            assert_eq!(window.action(), None);
+            window.send(WM_TIMER, TIMER_ID, 0);
+            window.send(down, 0, word);
+            window.send(up, 0, word);
+            assert_eq!(
+                window.action().map(|(_, token, id)| (token, id)),
+                Some((18, 42))
+            );
+        }
+    }
+
+    #[test]
+    fn cancelling_input_while_pressed_hides_the_popup_and_releases_capture() {
+        let (window, word) = first_page();
+        window.send(WM_LBUTTONDOWN, 0, word);
+        assert_eq!(unsafe { GetCapture() }, window.hwnd);
+        window.view.store(CandidateData::default().into());
+        window.send(WM_TIMER, TIMER_ID, 0);
+        assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
+        assert_ne!(unsafe { GetCapture() }, window.hwnd);
+        assert_eq!(window.hit(1, 1), HTTRANSPARENT as isize);
+        window.send(WM_LBUTTONUP, 0, word);
+        assert_eq!(window.action(), None);
+    }
+
+    #[test]
+    fn only_a_matching_button_on_the_same_word_posts_one_action() {
+        use crate::candidate_dispatch::{RANK_MENU, SELECT};
+        let (window, word) = first_page();
+        let padding = (1 << 16) | 1;
+        for (down, up, other_up, action) in [
+            (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP, SELECT),
+            (WM_RBUTTONDOWN, WM_RBUTTONUP, WM_LBUTTONUP, RANK_MENU),
+        ] {
+            window.send(down, 0, word);
+            window.send(up, 0, word);
+            assert_eq!(window.action(), Some((action, 17, 42)));
+            assert_eq!(window.action(), None);
+            for (from, to) in [(word, padding), (padding, word), (padding, padding)] {
+                window.send(down, 0, from);
+                window.send(up, 0, to);
+                assert_eq!(window.action(), None);
+            }
+            window.send(down, 0, word);
+            window.send(other_up, 0, word);
+            assert_eq!(window.action(), None);
+            window.send(down, 0, word);
+            window.send(WM_CANCELMODE, 0, 0);
+            window.send(up, 0, word);
+            assert_eq!(window.action(), None);
         }
     }
 
