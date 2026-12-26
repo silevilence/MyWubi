@@ -1,0 +1,217 @@
+{
+  "date": "2026-12-26",
+  "commit": "51bbc79",
+  "sha256": {
+    "im_engine.dll": "FDE4543CEED8619AA1B0924513A5C562C781BD6F54815599D1BF6B8D05D0BD6C",
+    "settings.exe": "450B34B34988A38C304B216AB174180E6F15DC4EE5C19344E04DC80F00B294E3",
+    "x86/im_engine.dll": "1839B401635D5F50B9D9EE20B60724FCF1DF5EA864F6562119BF13E9CA5C4A40",
+    "pinyin.dict": "234008541B549A2906C2879D8A9537400E82C5DD6B030F6440674C6B451D693B",
+    "wubi86.dict": "FD6DA44922A630B75B8DC4A778CB9DDB01296AAFA2A339CB202A45BBD9AC46D3",
+    "english.dict": "FE4A45B9325FBB53311DA1978362FE6C3F29CB4A3185729DEB99B68421E7F3E7",
+    "profile.exe": "5020A8C455631CF171D9B6D671BDAE1BF52B276715586121FB78D3D17C1C6BA2",
+    "app-debug.apk": "AB7920DC2BE30EC32C16C8DCCC762873D8364DE55B1304B47689572C9794FBD2",
+    "app-debug-androidTest.apk": "7C8EAE9DCB43293D1DFA6DF9524B2EC41101A33A63F200B821CFDAF85E01FE7D",
+    "acceptance-host-debug.apk": "ADD32D855B56BA32EFF18321F4B699EABAF88D1A447E9F15C572A14D94384E1B"
+  },
+  "androidNative": [
+    {
+      "abi": "arm64-v8a",
+      "source": "728647E5802F540EB5E1A7937C0FC7B5E918BD9278D12AE51CA7B1C4E2DBBA74",
+      "stripped": "5C25DADDA5E6E7FAEE830B0E06C162FC01A81D12F0A8DFDCB28EEF2B6229F487",
+      "size": 9114096
+    },
+    {
+      "abi": "x86_64",
+      "source": "F6AE033B6DABBC3A693E8FEE383297C32F4F9DB444A5194B1173BC5C606057DD",
+      "stripped": "637B5E5CB669996587D4D31F75363CD49CAF45D2FB40383E09EDCDB1AA425D2A",
+      "size": 10760336
+    }
+  ],
+  "windows": {
+    "pinyinEnglishWidthAndBar": [
+      "Wubi baseline | text=[工] focus=Editor selection=1,1",
+      "direct beijin | 下一页|被禁，|北京，uxyi|背景，uxjy|北京市，uyym|北京大学，",
+      "Pinyin Esc | text=[] focus=Editor selection=0,0",
+      "numbered beijin same code and candidates | 下一页|被禁，|北京，uxyi|背景，uxjy|北京市，uyym|北京大学，",
+      "direct Beijing | text=[北京] focus=Editor selection=2,2",
+      "back to Wubi | text=[北京工] focus=Editor selection=3,3",
+      "apostrophe separator | text=[北京] focus=Editor selection=2,2",
+      "menu backspace | text=[] focus=Editor selection=0,0",
+      "menu pages Esc | text=[] focus=Editor selection=0,0",
+      "English menu raw slash | text=[x/] focus=Editor selection=2,2",
+      "Shift initiates temporary English | text=[MyWubi] focus=Editor selection=6,6",
+      "English returns to Wubi | text=[MyWubi工] focus=Editor selection=7,7",
+      "cancel English | text=[MyWubi工] focus=Editor selection=7,7",
+      "Ctrl+A replace | text=[X] focus=Editor selection=1,1",
+      "single Shift English | text=[abc] focus=Editor selection=3,3",
+      "single Shift Chinese | text=[abc工] focus=Editor selection=4,4",
+      "half digits space | text=[123 ] focus=Editor selection=4,4",
+      "no inserted space at width change | text=[123 ] focus=Editor selection=4,4",
+      "full digits space | text=[123 １２３　] focus=Editor selection=8,8",
+      "preserved candidates after width toggle | text=[123 １２３　工] focus=Editor selection=9,9",
+      "full space selects unchanged candidate | text=[工] focus=Editor selection=1,1",
+      "raw English retained in full mode | text=[工MyWubi] focus=Editor selection=7,7",
+      "direct English full width | text=[工MyWubiＡｂ　３] focus=Editor selection=11,11",
+      "width independent from language | text=[工MyWubiＡｂ　３工] focus=Editor selection=12,12",
+      "ASCII only once after digit | text=[3.14.。] focus=Editor selection=6,6",
+      "initial buttons | ITfLangBarItemButton.GetText=中半",
+      "shortcut updates both buttons | ITfLangBarItemButton.GetText=中全",
+      "click width | ITfLangBarItemButton.GetText=中半",
+      "half digit after width button click | text=[1] focus=Editor selection=1,1",
+      "click again | ITfLangBarItemButton.GetText=中全",
+      "full digit after width button click | text=[1１] focus=Editor selection=2,2",
+      "shortcut restores half | ITfLangBarItemButton.GetText=中半"
+    ],
+    "customPunctuation": [
+      "reloaded half slash | text=[——] focus=Editor selection=2,2",
+      "backslash shifted and literal | text=[——、……!] focus=Editor selection=6,6",
+      "independent paired quotes | text=[——、……!‘“”’] focus=Editor selection=10,10",
+      "full mappings | text=[／＼↑※] focus=Editor selection=4,4",
+      "full quotes | text=[／＼↑※『』「」] focus=Editor selection=8,8",
+      "preferred word and multi-character suffix | text=[工——] focus=Editor selection=3,3",
+      "decimal wins | text=[工——3.14] focus=Editor selection=7,7",
+      "temporary English ignores mapping | text=[M/^] focus=Editor selection=3,3"
+    ],
+    "alternateTable": [
+      "off keeps uppercase code | text=[大写首码] focus=Editor selection=4,4",
+      "custom entry and direct pinyin disabled | text=[] focus=Editor selection=0,0",
+      "code beats punctuation | text=[符号编码] focus=Editor selection=4,4",
+      "custom entry with direct pinyin | text=[北京] focus=Editor selection=2,2",
+      "uppercase during code | text=[北京大写续码] focus=Editor selection=6,6",
+      "paging beats mapped comma | text=[末项] focus=Editor selection=2,2",
+      "caps ignored by shift-only entry | text=[大写首码] focus=Editor selection=4,4",
+      "caps starts raw English with no English table | text=[My] focus=Editor selection=2,2"
+    ],
+    "widthShortcuts": [
+      "remapped Ctrl Shift F12 | text=[１] focus=Editor selection=1,1",
+      "remap back, language unchanged | text=[１1工] focus=Editor selection=3,3",
+      "initial full after reload | text=[１] focus=Editor selection=1,1",
+      "remapped Shift F12 | text=[１1] focus=Editor selection=2,2",
+      "restore defaults after reload | text=[、、] focus=Editor selection=2,2"
+    ],
+    "moreWidthAndQuotes": [
+      "one raw slash after full digit across toggles | text=[１/、] focus=Editor selection=3,3",
+      "Ctrl Shift Space remap | text=[１] focus=Editor selection=1,1",
+      "Ctrl Shift Space back, no language toggle | text=[１1工] focus=Editor selection=3,3",
+      "unbound Shift Space followed by 1 |  1",
+      "opening quote | text=[‘] focus=Editor selection=1,1",
+      "quote alternates across widths | text=[‘』] focus=Editor selection=2,2"
+    ],
+    "focus": [
+      "partial pinyin candidates | 下一页|被，puhc|呗，kmy|北，ux / uxn|背，uxe / uxef|倍，wuk / wukg",
+      "partial pinyin Esc | text=[] focus=Editor selection=0,0",
+      "bei focus loss | old=[bei] new=[] candidatePanel=0",
+      "new editor gets main Wubi | 工",
+      "bei refocus | bei",
+      "bei focus return to Wubi | text=[bei工] focus=Editor selection=4,4",
+      "My focus loss | old=[My] new=[] candidatePanel=0",
+      "new editor gets main Wubi | 工",
+      "My refocus | My",
+      "My focus return to Wubi | text=[My工] focus=Editor selection=3,3"
+    ],
+    "reload": [
+      "hot reload discards temporary spelling and switches to main | text=[工] focus=Editor selection=1,1",
+      "hot reload discards temporary English | text=[工] focus=Editor selection=1,1",
+      "new mapping takes effect | text=[工——] focus=Editor selection=3,3",
+      "language change cancels temporary English | text=[] focus=Editor selection=0,0",
+      "direct half English | text=[a] focus=Editor selection=1,1",
+      "language restored | text=[a工] focus=Editor selection=2,2"
+    ]
+  },
+  "android": {
+    "editor": [
+      {
+        "text": "MyWubi",
+        "focused": true,
+        "start": 6,
+        "end": 6
+      },
+      {
+        "text": "MyWubi工",
+        "focused": true,
+        "start": 7,
+        "end": 7
+      },
+      {
+        "text": "MyWubi工",
+        "focused": true,
+        "start": 7,
+        "end": 7
+      },
+      {
+        "text": "MyWubi工北京",
+        "focused": true,
+        "start": 9,
+        "end": 9
+      },
+      {
+        "text": "MyWubi工北京——",
+        "focused": true,
+        "start": 11,
+        "end": 11
+      },
+      {
+        "text": "MyWubi工北京——“”／",
+        "focused": true,
+        "start": 14,
+        "end": 14
+      },
+      {
+        "text": "MyWubi工北京——“”／※１２３　",
+        "focused": true,
+        "start": 19,
+        "end": 19
+      },
+      {
+        "text": "MyWubi工北京——“”／※１２３　工",
+        "focused": true,
+        "start": 20,
+        "end": 20
+      },
+      {
+        "text": "MyWubi工北京——“”／※１２３　工",
+        "focused": true,
+        "start": 0,
+        "end": 20
+      },
+      {
+        "text": "3.14",
+        "focused": true,
+        "start": 4,
+        "end": 4
+      },
+      {
+        "text": "3.14；",
+        "focused": true,
+        "start": 5,
+        "end": 5
+      },
+      {
+        "text": "/.",
+        "focused": true,
+        "start": 2,
+        "end": 2
+      }
+    ],
+    "firstVisibleControls": {
+      "portraitLight100": {
+        "自定义标点": "[65,222][365,309]",
+        "恢复全部默认": "[187,396][418,451]",
+        "使用成对引号": "[662,396][893,451]",
+        "中文半角": "[109,641][247,689]",
+        "中文全角": "[595,641][733,689]",
+        "取消": "[686,2094][764,2149]",
+        "确定": "[871,2094][949,2149]"
+      },
+      "landscapeDark130": {
+        "自定义标点": "[226,116][566,216]",
+        "恢复全部默认": "[577,307][887,381]",
+        "使用成对引号": "[1589,307][1899,381]",
+        "中文半角": "[923,430][1098,492]",
+        "中文全角": "[1472,430][1647,492]",
+        "取消": "[1877,861][1981,935]",
+        "确定": "[2080,861][2184,935]"
+      }
+    }
+  }
+}
