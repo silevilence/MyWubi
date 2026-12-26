@@ -207,30 +207,6 @@ impl Renderer {
                 return Ok(None);
             }
             let bitmap = scene.render(system, self.scroll)?;
-            unsafe {
-                UpdateLayeredWindow(
-                    hwnd,
-                    None,
-                    Some(&POINT {
-                        x: position.0,
-                        y: position.1,
-                    }),
-                    Some(&SIZE {
-                        cx: bitmap.width as i32,
-                        cy: bitmap.height as i32,
-                    }),
-                    Some(bitmap.dc()),
-                    Some(&POINT { x: 0, y: 0 }),
-                    COLORREF::default(),
-                    Some(&BLENDFUNCTION {
-                        BlendOp: AC_SRC_OVER as u8,
-                        BlendFlags: 0,
-                        SourceConstantAlpha: 255,
-                        AlphaFormat: AC_SRC_ALPHA as u8,
-                    }),
-                    ULW_ALPHA,
-                )?;
-            }
             let items = scene
                 .hits(self.scroll)
                 .into_iter()
@@ -249,12 +225,7 @@ impl Renderer {
                     })
                 })
                 .collect();
-            self.position = Some(position);
-            self.dirty = false;
-            return Ok(Some(HitMap {
-                body: bitmap.body,
-                items,
-            }));
+            return self.present(hwnd, position, &bitmap, items).map(Some);
         }
         self.browser = None;
         let changed = self
@@ -447,6 +418,16 @@ impl Renderer {
                 &draws,
             )?
         };
+        self.present(hwnd, position, &bitmap, next_hits).map(Some)
+    }
+
+    fn present(
+        &mut self,
+        hwnd: HWND,
+        position: (i32, i32),
+        bitmap: &text_render::Bitmap,
+        items: Vec<(RECT, u64, usize)>,
+    ) -> Result<HitMap> {
         unsafe {
             UpdateLayeredWindow(
                 hwnd,
@@ -456,8 +437,8 @@ impl Renderer {
                     y: position.1,
                 }),
                 Some(&SIZE {
-                    cx: width,
-                    cy: height_px,
+                    cx: bitmap.width as i32,
+                    cy: bitmap.height as i32,
                 }),
                 Some(bitmap.dc()),
                 Some(&POINT { x: 0, y: 0 }),
@@ -473,9 +454,9 @@ impl Renderer {
         }
         self.position = Some(position);
         self.dirty = false;
-        Ok(Some(HitMap {
+        Ok(HitMap {
             body: bitmap.body,
-            items: next_hits,
-        }))
+            items,
+        })
     }
 }
