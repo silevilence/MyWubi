@@ -106,12 +106,13 @@ internal fun PunctuationSettings(model: SettingsModel, basic: JSONObject) {
                         }
                     }
                 }
+                val hasChanges = draft.toList() != initial
                 val valid = draft.all { it.half.validOutput() && it.full.validOutput() }
                 if (!valid) Text("请填入标点，不可留空或使用控制字符。", color = MaterialTheme.colorScheme.error)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { open = false }) { Text("取消") }
                     Button(enabled = valid && !model.busy, onClick = {
-                        if (draft != initial) {
+                        if (hasChanges) {
                             val changed = JSONArray()
                             rows.forEachIndexed { i, row ->
                                 val output = draft[i]
@@ -123,7 +124,7 @@ internal fun PunctuationSettings(model: SettingsModel, basic: JSONObject) {
                         }
                         open = false
                     }) { Text(when {
-                        draft == initial -> "确定"
+                        !hasChanges -> "确定"
                         model.dirty -> "确定并保存全部更改"
                         else -> "确定并保存"
                     }) }
