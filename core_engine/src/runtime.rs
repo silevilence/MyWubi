@@ -40,6 +40,7 @@ impl RuntimeSnapshot {
         sm.ignore_unmatched_candidate_digit = self.config.basic.ignore_unmatched_candidate_digit;
         sm.menu_pinyin = self.config.basic.menu_pinyin;
         sm.uppercase_english = self.config.basic.uppercase_english;
+        sm.width = self.config.basic.character_width;
         sm.set_temporary_tables(Arc::clone(&self.temporary));
         sm.set_expression_resources(
             Arc::clone(&self.expressions),

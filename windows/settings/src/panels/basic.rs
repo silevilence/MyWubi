@@ -1,7 +1,9 @@
 //! 常规设置面板。
 
 use crate::state::AppState;
-use core_engine::config::{CommitMode, PunctuationMode, SwitchKey, UppercaseEnglish};
+use core_engine::config::{
+    CharacterWidth, CommitMode, PunctuationMode, SwitchKey, UppercaseEnglish, WidthKey,
+};
 use eframe::egui::{self, Ui};
 
 const HOTKEY_OPTIONS: [(&str, &str); 11] = [
@@ -135,6 +137,55 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             }
         });
         ui.small("只在没有编码时生效。回车提交原文后自动返回中文。");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("初始字符宽度");
+            for (width, label) in [
+                (CharacterWidth::Half, "半角"),
+                (CharacterWidth::Full, "全角"),
+            ] {
+                if ui
+                    .radio_value(&mut state.config.basic.character_width, width, label)
+                    .changed()
+                {
+                    state.mark_dirty();
+                }
+            }
+            ui.separator();
+            ui.label("全半角切换");
+            let bindings = [
+                (WidthKey::ShiftSpace, "Shift + Space"),
+                (WidthKey::CtrlShiftSpace, "Ctrl + Shift + Space"),
+                (WidthKey::ShiftF12, "Shift + F12"),
+                (WidthKey::CtrlShiftF12, "Ctrl + Shift + F12"),
+                (WidthKey::Disabled, "关闭快捷键"),
+            ];
+            let current = state.config.hotkey.toggle_width;
+            egui::ComboBox::from_id_source("toggle_width")
+                .selected_text(
+                    bindings
+                        .iter()
+                        .find(|(key, _)| *key == current)
+                        .map_or("", |b| b.1),
+                )
+                .show_ui(ui, |ui| {
+                    for (key, label) in bindings {
+                        if ui
+                            .selectable_value(&mut state.config.hotkey.toggle_width, key, label)
+                            .changed()
+                        {
+                            state.mark_dirty();
+                        }
+                    }
+                });
+        });
+        if state.config.hotkey.toggle_width == WidthKey::CtrlShiftF12
+            && state.config.hotkey.quick_word == core_engine::config::QuickWordKey::CtrlShiftF12
+        {
+            ui.colored_label(
+                crate::ui_style::ERROR,
+                "与快速造词快捷键冲突，请更换其中一个。",
+            );
+        }
         if ui
             .checkbox(
                 &mut state.config.basic.ascii_punctuation_after_digit,

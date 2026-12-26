@@ -99,6 +99,52 @@ fn nested_preflight_and_failed_edit_round_trip_on_one_connection() {
 }
 
 #[test]
+fn width_switch_round_trips_without_an_edit_or_replacing_the_candidate_view() {
+    let (_guard, _, channel, peer) = connection_pair();
+    let snapshot = crate::RuntimeSnapshot {
+        dict: core_engine::Dictionary::from_text("a\t甲\n").unwrap(),
+        config: Config::default(),
+        revision: 1,
+        expressions: Default::default(),
+        temporary: Default::default(),
+        config_path: Default::default(),
+        system_table_path: Default::default(),
+        user_table_path: Default::default(),
+    };
+    let server =
+        thread::spawn(move || server::Peer::serve(peer, Arc::new(ArcSwap::from_pointee(snapshot))));
+    let timeout = Duration::from_secs(3);
+    assert!(matches!(
+        receive(&channel, timeout).unwrap(),
+        Response::Done {
+            state: State {
+                full_width: false,
+                ..
+            },
+            ..
+        }
+    ));
+    for full in [true, false] {
+        send(&channel, &Request::Command(Command::ToggleWidth), timeout).unwrap();
+        assert!(
+            matches!(receive(&channel, timeout).unwrap(), Response::Done {
+            handled: true, state, candidates: None, .. } if state.full_width == full && state.chinese)
+        );
+        send(
+            &channel,
+            &Request::Command(Command::WouldHandle(InputEvent::Space)),
+            timeout,
+        )
+        .unwrap();
+        assert!(
+            matches!(receive(&channel, timeout).unwrap(), Response::Done { handled, .. } if handled == full)
+        );
+    }
+    drop(channel);
+    assert!(server.join().unwrap().is_err());
+}
+
+#[test]
 fn restricted_session_uses_shared_candidates_without_exposing_desktop_data() {
     let (_guard, _, channel, peer) = connection_pair();
     let mut config = Config::default();

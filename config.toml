@@ -17,6 +17,8 @@ show_code_hints = true
 menu_pinyin = true
 # 大写首字母进入临时英文：off 关闭，shift 仅 Shift + 字母，all 包括大写锁定
 uppercase_english = "shift"
+# 初始字符宽度：half 半角，full 全角
+character_width = "half"
 # 标点输入: "buffered_commit" 加入缓冲后最后一起上屏, "direct_commit" 立即上屏
 punctuation_mode = "buffered_commit"
 # Windows：刚输入数字时，紧接着的标点使用英文形式
@@ -56,6 +58,8 @@ enable_exact_match = true
 enable_fuzzy = false
 
 [hotkey]
+# Windows 全半角切换：shift_space、ctrl_shift_space、shift_f12、ctrl_shift_f12、disabled
+toggle_width = "shift_space"
 # Windows 快速造词，可选 ctrl_shift_w、ctrl_shift_f12、disabled
 quick_word = "ctrl_shift_w"
 # 翻页键

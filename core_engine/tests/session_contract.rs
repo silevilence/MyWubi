@@ -53,6 +53,106 @@ fn legacy_text(s: &mut Session, text: &str) {
 }
 
 #[test]
+fn touch_english_converts_direct_letters_without_rewriting_lookup_results() {
+    let mut r = runtime(1);
+    Arc::make_mut(&mut r).temporary = Arc::new(TemporaryTables {
+        english: Some(Dictionary::from_text("hi\tHello\n").unwrap()),
+        ..Default::default()
+    });
+    let mut s = Session::new(&r, BehaviorProfile::TouchV1, HostContext::default());
+    apply(&mut s, Action::SetBaseMode(BaseMode::English));
+    s.toggle_width().unwrap();
+    for (input, key, expected) in [
+        ("hi", Action::Space, "Hello　"),
+        ("Ab", Action::Enter, "Ａｂ"),
+        ("xy", Action::Space, "ｘｙ　"),
+        ("Cd", Action::InputText('3', TextIntent::Normal), "Ｃｄ３"),
+    ] {
+        text(&mut s, input);
+        assert_eq!(s.state_machine().spelling(), input);
+        assert!(
+            matches!(apply(&mut s, key).op,
+            EditSessionOp::CommitAndReplace {text, ..} if text == expected),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn width_switch_keeps_candidate_identity_and_never_converts_private_or_pasted_text() {
+    use config::CharacterWidth;
+    let mut s = session(BehaviorProfile::TouchV1);
+    assert_eq!(s.character_width(), CharacterWidth::Half);
+    text(&mut s, "a");
+    let before = s.candidate_window(0, 5);
+    assert_eq!(s.toggle_width().unwrap(), CharacterWidth::Full);
+    assert_eq!(s.candidate_window(0, 5), before);
+    assert!(
+        matches!(apply(&mut s, Action::Space).op, EditSessionOp::CommitAndReplace {text, ..} if text == "甲")
+    );
+    for (action, expected) in [
+        (Action::InputText('3', TextIntent::Normal), "３"),
+        (Action::Space, "　"),
+        (Action::InsertLiteral("A B1".into()), "A B1"),
+        (Action::InputText('A', TextIntent::Literal), "A"),
+    ] {
+        assert!(
+            matches!(apply(&mut s, action).op, EditSessionOp::CommitAndReplace {text, ..} if text == expected),
+            "{expected}"
+        );
+    }
+    s.invalidate_context(
+        HostContext {
+            purpose: InputPurpose::Password,
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(
+        matches!(apply(&mut s, Action::InputText('3', TextIntent::Normal)).op, EditSessionOp::CommitAndReplace {text, ..} if text == "3")
+    );
+    assert_eq!(s.toggle_width().unwrap(), CharacterWidth::Half);
+}
+
+#[test]
+fn full_width_affects_only_direct_text_and_not_codes_selections_or_temporary_english() {
+    let mut r = runtime(1);
+    let snapshot = Arc::make_mut(&mut r);
+    snapshot.config = Config::from_str("[basic]\ncharacter_width = 'full'").unwrap();
+    snapshot.dict =
+        Dictionary::from_text("---\ntemporary:\n  key: '`'\n---\na\tA1\nb\tB2\n").unwrap();
+    let mut s = Session::new(&r, BehaviorProfile::LegacyV1, HostContext::default());
+    for (event, expected) in [(InputEvent::Char('3'), "３"), (InputEvent::Space, "　")] {
+        assert!(s.would_handle_legacy(&event, false));
+        assert!(matches!(apply(&mut s, event.into()).op,
+            EditSessionOp::CommitAndReplace {text, ..} if text == expected));
+    }
+    for key in [InputEvent::Char('1'), InputEvent::Space] {
+        legacy_text(&mut s, "a");
+        assert_eq!(s.state_machine().spelling(), "a");
+        assert!(matches!(apply(&mut s, key.into()).op,
+            EditSessionOp::CommitAndReplace {text, ..} if text == "A1"));
+    }
+    legacy_text(&mut s, "`2MyWubi");
+    assert!(matches!(apply(&mut s, InputEvent::Enter.into()).op,
+        EditSessionOp::CommitAndReplace {text, ..} if text == "MyWubi"));
+    let close = s.set_input_gate(false).unwrap().unwrap();
+    s.acknowledge(close.token, HostOutcome::Applied);
+    for (event, expected) in [
+        (InputEvent::Char('A'), "Ａ"),
+        (InputEvent::Char('z'), "ｚ"),
+        (InputEvent::Char('0'), "０"),
+        (InputEvent::Space, "　"),
+    ] {
+        assert!(!s.would_handle_legacy(&event, true));
+        assert!(s.would_handle_legacy(&event, false));
+        assert!(matches!(apply(&mut s, event.into()).op,
+            EditSessionOp::CommitAndReplace {text, ..} if text == expected));
+    }
+    assert!(!s.would_handle_legacy(&InputEvent::Enter, false));
+}
+
+#[test]
 fn shifted_initial_enters_temporary_english_unless_disabled() {
     // Windows sends the translated Shift key through the shared engine protocol.
     let shift_m: InputEvent = serde_json::from_str(r#"{"ShiftLetter":"M"}"#).unwrap();

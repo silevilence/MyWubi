@@ -5,6 +5,10 @@
 
 pub use tip_manager::guids::*;
 
+/// 全半角按钮使用独立标识，不占用系统中英文按钮。
+pub(crate) const GUID_LBI_WIDTH: windows::core::GUID =
+    windows::core::GUID::from_u128(0x363fb5d5_f273_4b3d_ab15_9406f75b6846);
+
 /// 中英文切换保留键。
 pub(crate) const GUID_PRESERVED_SHIFT: windows::core::GUID =
     windows::core::GUID::from_u128(0x1a2b3c4d_5e6f_7a8b_9c0d_1e2f3a4b5c6d);

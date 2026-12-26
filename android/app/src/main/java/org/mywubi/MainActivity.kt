@@ -156,6 +156,16 @@ private fun SettingsScreen(model: SettingsModel, diagnostics: DiagnosticViewMode
                     val uppercase = listOf("关闭" to "off", "仅本次大写（Shift + 字母）" to "shift", "所有大写字母（含大写锁定）" to "all")
                     TableChoice("大写首字母开启临时英文", uppercase.first { it.second == basic.getString("uppercase_english") }.first,
                         uppercase, !model.busy) { model.change("basic", "uppercase_english", it) }
+                    TableChoice("初始字符宽度", if (basic.optString("character_width") == "full") "全角" else "半角",
+                        listOf("半角" to "half", "全角" to "full"), !model.busy) { model.change("basic", "character_width", it) }
+                    Text("打字时也可在「特殊输入」中切换全半角。", style = MaterialTheme.typography.bodySmall)
+                    val hotkeys = config.getJSONObject("hotkey")
+                    val widthKeys = listOf("Shift + Space" to "shift_space", "Ctrl + Shift + Space" to "ctrl_shift_space",
+                        "Shift + F12" to "shift_f12", "Ctrl + Shift + F12" to "ctrl_shift_f12", "关闭快捷键" to "disabled")
+                    val widthKey = hotkeys.optString("toggle_width", "shift_space")
+                    TableChoice("全半角快捷键（Windows）", widthKeys.first { it.second == widthKey }.first,
+                        widthKeys.filterNot { it.second != "disabled" && it.second == hotkeys.optString("quick_word") },
+                        !model.busy) { model.change("hotkey", "toggle_width", it) }
                     SettingToggle("启用用户词库", dict.getBoolean("enable_user_dict"), !model.busy) { model.change("dictionary", "enable_user_dict", it) }
                     HorizontalDivider()
                     val frequency = config.getJSONObject("frequency")

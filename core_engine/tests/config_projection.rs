@@ -58,6 +58,18 @@ fn inactive_values_roundtrip_without_changing_effective_projection() {
 }
 
 #[test]
+fn width_hotkey_cannot_claim_the_active_quick_word_binding() {
+    let mut config = core_engine::Config::from_str(
+        "[hotkey]\nquick_word='ctrl_shift_f12'\ntoggle_width='ctrl_shift_f12'",
+    )
+    .unwrap();
+    let error = config.validate_for_save().unwrap_err();
+    assert!(error.to_string().contains("toggle_width"));
+    config.hotkey.quick_word = core_engine::config::QuickWordKey::Disabled;
+    config.validate_for_save().unwrap();
+}
+
+#[test]
 fn desktop_conflicts_are_diagnostics_for_touch_and_read_but_block_desktop_save() {
     let mut config = Config::default();
     config.hotkey.page_next = config.hotkey.page_prev.clone();

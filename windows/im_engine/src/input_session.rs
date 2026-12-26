@@ -137,6 +137,12 @@ impl InputSession {
     pub fn chinese(&self) -> bool {
         self.core.lock().input_gate()
     }
+    pub fn full_width(&self) -> bool {
+        self.core.lock().character_width() == core_engine::config::CharacterWidth::Full
+    }
+    pub fn toggle_width(&self) -> bool {
+        self.core.lock().toggle_width().is_ok()
+    }
     fn ready_between_words(core: &Session) -> bool {
         core.status() == SessionStatus::Ready
             && core.state_machine().state() == core_engine::state_machine::InputState::Idle

@@ -497,6 +497,12 @@ impl Adapter {
     pub fn selecting(&self) -> bool {
         self.state(InputSession::selecting, |s| s.selecting)
     }
+    pub fn full_width(&self) -> bool {
+        self.state(InputSession::full_width, |s| s.full_width)
+    }
+    pub fn toggle_width(&self) -> bool {
+        self.simple(Command::ToggleWidth)
+    }
     pub fn has_prediction(&self) -> bool {
         self.state(InputSession::has_prediction, |s| s.prediction)
     }

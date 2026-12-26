@@ -303,6 +303,57 @@ impl Session {
     pub fn input_gate(&self) -> bool {
         self.gate
     }
+    pub fn character_width(&self) -> config::CharacterWidth {
+        self.state_machine().width
+    }
+
+    /// No edit, query revision or candidate position changes on a width switch.
+    pub fn toggle_width(&mut self) -> Result<config::CharacterWidth, SessionError> {
+        use config::CharacterWidth::{Full, Half};
+        if self.closed {
+            return Err(SessionError::Closed);
+        }
+        if self.pending.is_some() {
+            return Err(SessionError::Busy);
+        }
+        let width = match self.character_width() {
+            Half => Full,
+            Full => Half,
+        };
+        self.engine.set_width(width);
+        self.published_engine.set_width(width);
+        Ok(width)
+    }
+
+    fn loaded_machine(&self, runtime: &RuntimeSnapshot) -> StateMachine {
+        let mut sm = runtime.state_machine();
+        sm.set_clock(Arc::clone(&self.clock));
+        if self.config.basic.character_width == runtime.config.basic.character_width {
+            sm.width = self.character_width();
+        }
+        sm
+    }
+
+    // With the Windows gate closed, only explicitly requested full-width
+    // alphanumerics and spaces need an edit. System shortcuts bypass this path.
+    fn direct_english(&self, action: &Action) -> Option<char> {
+        if !self.legacy()
+            || self.context.purpose != InputPurpose::Text
+            || self.character_width() != config::CharacterWidth::Full
+        {
+            return None;
+        }
+        let c = match action {
+            Action::Legacy(InputEvent::Char(c) | InputEvent::ShiftLetter(c))
+                if c.is_ascii_alphanumeric() =>
+            {
+                *c
+            }
+            Action::Legacy(InputEvent::Space) => ' ',
+            _ => return None,
+        };
+        Some(self.character_width().direct(c))
+    }
     pub fn context(&self) -> HostContext {
         self.context
     }
@@ -1133,7 +1184,13 @@ impl Session {
                     _ => false,
                 };
         }
-        !self.closed && self.cleanup.is_none() && self.gate && self.engine.would_handle(action)
+        !self.closed
+            && self.cleanup.is_none()
+            && if self.gate {
+                self.engine.would_handle(action)
+            } else {
+                self.direct_english(action).is_some()
+            }
     }
     pub fn would_handle_legacy(&self, event: &InputEvent, system_modifier: bool) -> bool {
         if !system_modifier
@@ -1160,7 +1217,7 @@ impl Session {
             {
                 true
             }
-            InputEvent::Symbol(_) => sm.would_consume(event),
+            InputEvent::Symbol(_) | InputEvent::Space => true,
             _ => !sm.spelling().is_empty(),
         }
     }
@@ -1310,6 +1367,11 @@ impl Session {
         let retry_action = action.clone();
         let result = if self.gate {
             next.dispatch_with_time(action, time)
+        } else if let Some(c) = self.direct_english(&action) {
+            ActionResult {
+                disposition: Disposition::Handled,
+                transition: Transition::Commit(c.to_string()),
+            }
         } else {
             ActionResult {
                 disposition: Disposition::NotHandled,
@@ -1433,7 +1495,8 @@ impl Session {
             self.engine = next.clone();
         }
         let plan = PreparedEdit {
-            learnable: !next.state_machine().committed_shortcut()
+            learnable: self.gate
+                && !next.state_machine().committed_shortcut()
                 && !parts
                     .view
                     .expression
@@ -1734,9 +1797,7 @@ impl Session {
         self.engine.invalidate_query();
         if let Some(runtime) = self.deferred_runtime.take() {
             let base = self.engine.base_mode();
-            let mut sm = runtime.state_machine();
-            sm.set_clock(Arc::clone(&self.clock));
-            self.engine = SemanticEngine::new(sm, self.engine.profile);
+            self.engine = SemanticEngine::new(self.loaded_machine(&runtime), self.engine.profile);
             if preserve_base && base == BaseMode::English {
                 self.engine.dispatch(Action::SetBaseMode(BaseMode::English));
             }
@@ -1834,9 +1895,7 @@ impl Session {
         let temporary = self.engine.temporary_mode().is_some()
             || self.state_machine().mode() == InputMode::Menu;
         let op = self.finish_operation(temporary);
-        let mut sm = runtime.state_machine();
-        sm.set_clock(Arc::clone(&self.clock));
-        let mut next = SemanticEngine::new(sm, self.engine.profile);
+        let mut next = SemanticEngine::new(self.loaded_machine(&runtime), self.engine.profile);
         let _ = next.set_expression_context(
             self.context.purpose == InputPurpose::Text && self.context.allows_assistance,
         );

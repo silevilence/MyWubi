@@ -6,7 +6,7 @@
 //! 状态本身非常轻量，可由 Windows TSF / Android `InputMethodService` 在每次按键时
 //! 调用 `handle` 推进；候选列表由 [`crate::dictionary::Dictionary`] 提供。
 
-use crate::config::{PunctuationMode, UppercaseEnglish};
+use crate::config::{CharacterWidth, PunctuationMode, UppercaseEnglish};
 use crate::dictionary::{Dictionary, Entry, SearchOptions};
 use crate::expressions::{ExpressionResources, ExpressionsConfig};
 use crate::temporary::{InputMode, TemporaryTables};
@@ -144,6 +144,7 @@ pub struct StateMachine {
     pub(crate) ignore_unmatched_candidate_digit: bool,
     pub(crate) menu_pinyin: bool,
     pub(crate) uppercase_english: UppercaseEnglish,
+    pub(crate) width: CharacterWidth,
     /// 原始输入缓冲区：保存用户当前已输入但尚未上屏的字符串。
     spelling: String,
     /// 当前候选页。
@@ -228,6 +229,7 @@ impl StateMachine {
             ignore_unmatched_candidate_digit: false,
             menu_pinyin: true,
             uppercase_english: UppercaseEnglish::default(),
+            width: CharacterWidth::default(),
             spelling: String::new(),
             page: 0,
             candidates: Vec::new(),
@@ -337,7 +339,10 @@ impl StateMachine {
         match *event {
             InputEvent::Select(index) => (1..=self.candidates.len()).contains(&index),
             InputEvent::Char(c) if self.can_select_with_digit(c) => true,
-            InputEvent::Char(c) if self.is_idle_literal_digit(c) => false,
+            InputEvent::Char(c) if self.is_idle_literal_digit(c) => {
+                self.width == CharacterWidth::Full
+            }
+            InputEvent::Space if self.width == CharacterWidth::Full => true,
             InputEvent::Char(c) | InputEvent::ShiftLetter(c) => {
                 self.accepts_code_char(c)
                     || (is_buffered_punctuation(c) && !self.spelling.is_empty())
@@ -465,6 +470,9 @@ impl StateMachine {
             return self.on_candidate_digit(c);
         }
         if self.is_idle_literal_digit(c) {
+            if self.width == CharacterWidth::Full {
+                return Transition::Commit(self.width.direct(c).to_string());
+            }
             return Transition::Passthrough(InputEvent::Char(c));
         }
 
@@ -567,6 +575,9 @@ impl StateMachine {
 
     fn on_space(&mut self) -> Transition {
         if self.spelling.is_empty() {
+            if self.width == CharacterWidth::Full {
+                return Transition::Commit(self.width.direct(' ').to_string());
+            }
             return Transition::Passthrough(InputEvent::Space);
         }
 
@@ -661,7 +672,12 @@ impl StateMachine {
         if self.ignore_unmatched_candidate_digit || self.candidates.is_empty() {
             return Transition::None;
         }
-        self.commit_first_with_suffix(digit.encode_utf8(&mut [0; 4]))
+        let suffix = if self.mode == InputMode::Main {
+            self.width.direct(digit)
+        } else {
+            digit
+        };
+        self.commit_first_with_suffix(suffix.encode_utf8(&mut [0; 4]))
     }
 
     fn commit_first_with_suffix(&mut self, suffix: &str) -> Transition {

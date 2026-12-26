@@ -478,6 +478,7 @@ class MyWubiService : InputMethodService() {
             pinyinMode = pinyinMode,
             base = state.optString("base", "Main"),
             temporary = temporary,
+            fullWidth = state.optString("width") == "full",
             pinyinAvailable = state.optJSONObject("pinyin")?.optBoolean("available") == true,
             modesAvailable = inputPolicy.purpose == "Text",
             layout = inputPolicy.layout,
@@ -652,6 +653,11 @@ class MyWubiService : InputMethodService() {
             syncPredictionPrefix()
             val recovery = NativeBridge.call("Recover", "session" to s.value) as? JSONObject
             if (recovery != null && !applyPlan(recovery)) { refresh(); return }
+            if (request == "ToggleWidth") {
+                NativeBridge.call("ToggleWidth", "session" to s.value)
+                refresh()
+                return
+            }
             if (request == "ClearEditor" || request is PasteClipboard) {
                 val localQuery = NativeBridge.objectCall("State", "session" to s.value)
                     .optJSONObject("view")?.optJSONObject("expression") != null

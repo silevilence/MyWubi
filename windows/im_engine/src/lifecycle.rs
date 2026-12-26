@@ -14,18 +14,22 @@ pub(crate) enum Registration<C> {
     TextEdit(C, u32),
     Compartment(u32),
     LanguageBar,
+    WidthBar(ITfLangBarItem),
     PreservedKey(windows::core::GUID, TF_PRESERVEDKEY),
 }
 
 impl<C> Registration<C> {
     fn retry_on_failure(&self) -> bool {
-        matches!(self, Self::Compartment(_) | Self::LanguageBar)
+        matches!(
+            self,
+            Self::Compartment(_) | Self::LanguageBar | Self::WidthBar(_)
+        )
     }
 
     fn priority(&self) -> u8 {
         match self {
             Self::Compartment(_) => 0,
-            Self::LanguageBar => 1,
+            Self::LanguageBar | Self::WidthBar(_) => 1,
             _ => 2,
         }
     }
@@ -179,6 +183,14 @@ impl<M: Clone, O: Clone, C: Clone> Lifecycle<M, O, C> {
             .any(|item| matches!(item, Registration::LanguageBar))
     }
 
+    pub fn has_width_bar(&self) -> bool {
+        self.state
+            .lock()
+            .records
+            .iter()
+            .any(|item| matches!(item, Registration::WidthBar(_)))
+    }
+
     #[cfg(test)]
     fn is_released(&self) -> bool {
         let state = self.state.lock();
@@ -270,10 +282,15 @@ pub(crate) fn remove_registration(
             }?;
             unsafe { compartment.cast::<ITfSource>()?.UnadviseSink(*cookie) }
         }
-        Registration::LanguageBar => {
+        Registration::LanguageBar | Registration::WidthBar(_) => {
             let manager: ITfLangBarItemMgr =
                 unsafe { CoCreateInstance(&CLSID_TF_LangBarItemMgr, None, CLSCTX_INPROC_SERVER) }?;
-            unsafe { manager.RemoveItem(&owner.cast::<ITfLangBarItem>()?) }
+            let item = if let Registration::WidthBar(item) = registration {
+                item.clone()
+            } else {
+                owner.cast::<ITfLangBarItem>()?
+            };
+            unsafe { manager.RemoveItem(&item) }
         }
         Registration::PreservedKey(guid, key) => unsafe {
             tm.cast::<ITfKeystrokeMgr>()?.UnpreserveKey(guid, key)

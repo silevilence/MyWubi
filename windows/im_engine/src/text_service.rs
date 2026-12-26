@@ -76,6 +76,7 @@ use crate::key_filter;
 use crate::lifecycle::{remove_registration, Registration, TsfLifecycle};
 use crate::screen_geometry::get_range_position;
 use crate::RuntimeSnapshot;
+mod lang_bar;
 
 // ── 类型定义 ────────────────────────────────────────────────────────
 
@@ -544,7 +545,7 @@ pub struct TextService {
     prediction_check_queued: AtomicBool,
     candidate_dispatch: Mutex<Option<crate::candidate_dispatch::CandidateDispatch>>,
     /// 编码、候选显示与编辑结果的统一会话。
-    input: crate::shared_input::client::Adapter,
+    input: std::rc::Rc<crate::shared_input::client::Adapter>,
     /// 注册记录、管理器与自身 owner 由生命周期模块共同持有。
     lifecycle: TsfLifecycle,
     /// 当前焦点所在文档管理器。
@@ -567,11 +568,8 @@ pub struct TextService {
     activate_flags: Mutex<u32>,
     /// 跟踪本轮 Shift 是否与其他按键组合使用，避免组合键误触发中英文切换。
     shift_toggle_tracker: Mutex<ShiftKeyToggleTracker>,
-    /// ── Phase 3 新增字段 ──
-    /// 语言栏按钮更新通知 sink。
-    lang_bar_sink: Mutex<Option<ITfLangBarItemSink>>,
-    /// 语言栏按钮是否可见。
-    lang_bar_visible: AtomicBool,
+    language_button: lang_bar::ButtonState,
+    width_button: windows::core::ComObject<lang_bar::WidthButton>,
 }
 
 impl TextService {
@@ -632,7 +630,10 @@ impl TextService {
         input: crate::shared_input::client::Adapter,
         candidate_tx: Arc<ArcSwap<CandidateData>>,
     ) -> Self {
+        let input = std::rc::Rc::new(input);
         Self {
+            language_button: lang_bar::ButtonState::new(),
+            width_button: windows::core::ComObject::new(lang_bar::WidthButton::new(input.clone())),
             input,
             digit_punctuation: Mutex::default(),
             entry_keys: Mutex::new(None),
@@ -650,8 +651,6 @@ impl TextService {
             ending_composition: AtomicBool::new(false),
             activate_flags: Mutex::new(0),
             shift_toggle_tracker: Mutex::new(ShiftKeyToggleTracker::default()),
-            lang_bar_sink: Mutex::new(None),
-            lang_bar_visible: AtomicBool::new(true),
         }
     }
 
@@ -829,6 +828,12 @@ impl TextService {
             let selection = (|| -> Result<_> {
                 AppendMenuW(menu, MF_STRING, 1, w!("辅助输入"))?;
                 AppendMenuW(menu, MF_STRING, 2, w!("快速造词"))?;
+                let label = if self.input.full_width() {
+                    w!("全角 → 切换为半角")
+                } else {
+                    w!("半角 → 切换为全角")
+                };
+                AppendMenuW(menu, MF_STRING, 3, label)?;
                 Ok(TrackPopupMenu(
                     menu,
                     TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -844,6 +849,7 @@ impl TextService {
             match selection? {
                 1 => self.show_mode_chooser(),
                 2 => self.open_quick_word(context.as_ref())?,
+                3 => self.width_button.toggle(),
                 _ => {}
             }
         }
@@ -940,6 +946,7 @@ impl TextService {
 
     fn sync_runtime_if_needed(&self) {
         self.input.reload(|op| self.run_edit(op, None));
+        self.width_button.sync();
     }
 
     /// 按键来自新 context 时，先结束旧文档的会话，失败则阻止本次输入。
@@ -1316,11 +1323,9 @@ impl TextService {
     }
 
     fn notify_lang_bar_flags(&self, flags: u32) {
-        let sink = self.lang_bar_sink.lock().clone();
-        if let Some(sink) = sink {
-            if let Err(error) = unsafe { sink.OnUpdate(flags) } {
-                log::warn!("[TSF] 语言栏更新通知失败: {error}");
-            }
+        self.language_button.notify(flags);
+        if flags & TF_LBI_ICON != 0 {
+            self.width_button.state.notify(TF_LBI_ICON);
         }
     }
 
@@ -1332,7 +1337,26 @@ impl TextService {
         let manager: ITfLangBarItemMgr =
             unsafe { CoCreateInstance(&CLSID_TF_LangBarItemMgr, None, CLSCTX_INPROC_SERVER) }?;
         let item: ITfLangBarItem = punk.cast()?;
-        unsafe { manager.AddItem(&item) }
+        unsafe { manager.AddItem(&item) }?;
+        self.lifecycle.record(Registration::LanguageBar);
+        let width: ITfLangBarItem = self
+            .width_button
+            .to_interface::<ITfLangBarItemButton>()
+            .cast()?;
+        match unsafe { manager.AddItem(&width) } {
+            Ok(()) => self.lifecycle.record(Registration::WidthBar(width)),
+            Err(error) => log::warn!("[TSF] 注册全半角按钮失败: {error}"),
+        }
+        Ok(())
+    }
+
+    fn release_button_sinks(&self) {
+        if !self.lifecycle.has_language_bar() {
+            self.language_button.clear();
+        }
+        if !self.lifecycle.has_width_bar() {
+            self.width_button.state.clear();
+        }
     }
 
     fn register_compartment_sink(&self, punk: &windows::core::IUnknown) -> Result<()> {
@@ -1383,16 +1407,48 @@ impl TextService {
         self.input.lose_focus(|op| self.run_edit(op, None));
     }
 
-    /// 两个按键回调共用同一组模式、修饰键与编码规则。
-    fn translated_key(&self, wparam: WPARAM, lparam: LPARAM) -> Option<InputEvent> {
+    fn width_key(&self, wparam: WPARAM) -> bool {
+        use core_engine::config::WidthKey;
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let vk = VIRTUAL_KEY(wparam.0 as u16);
+        if !matches!(vk, VK_SPACE | VK_F12) || !key_filter::is_shift_pressed() {
+            return false;
+        }
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) < 0 };
+        if down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN) {
+            return false;
+        }
+        let binding = match (vk, down(VK_CONTROL)) {
+            (VK_SPACE, false) => WidthKey::ShiftSpace,
+            (VK_SPACE, true) => WidthKey::CtrlShiftSpace,
+            (VK_F12, false) => WidthKey::ShiftF12,
+            (VK_F12, true) => WidthKey::CtrlShiftF12,
+            _ => return false,
+        };
+        self.config_snapshot().hotkey.toggle_width == binding
+    }
+
+    fn prepare_key(&self, context: Option<&ITfContext>, wparam: WPARAM) -> Result<bool> {
+        if !self.prepare_context(context)? {
+            return Ok(false);
+        }
         self.sync_runtime_if_needed();
         self.track_shift_toggle_keydown(wparam);
-        if !self.input.recover(|op| self.run_edit(op, None))
-            || !self.input.chinese()
-            || key_filter::is_system_modifier_pressed()
-        {
+        Ok(self.input.recover(|op| self.run_edit(op, None)))
+    }
+
+    /// 两个按键回调共用同一组模式、修饰键与编码规则。
+    fn translated_key(&self, wparam: WPARAM, lparam: LPARAM) -> Option<InputEvent> {
+        if key_filter::is_system_modifier_pressed() {
             *self.digit_punctuation.lock() = DigitPunctuation::default();
             return None;
+        }
+        if !self.input.chinese() {
+            return self
+                .input
+                .full_width()
+                .then(|| key_filter::direct_key(wparam.0, lparam.0))
+                .flatten();
         }
         let config = self.config_snapshot();
         let mode = self.input.mode();
@@ -1436,38 +1492,12 @@ impl ITfSource_Impl for TextService_Impl {
         reason = "windows-rs fixes this COM trait method as safe; TSF supplies riid and the method checks it for null before dereferencing"
     )]
     fn AdviseSink(&self, riid: *const GUID, punk: Ref<'_, windows::core::IUnknown>) -> Result<u32> {
-        let punk = punk
-            .as_ref()
-            .ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
-        if riid.is_null() {
-            return Err(E_INVALIDARG.into());
-        }
-        if unsafe { *riid } != <ITfLangBarItemSink as Interface>::IID {
-            return Err(CONNECT_E_CANNOTCONNECT.into());
-        }
-        if self.lang_bar_sink.lock().is_some() {
-            return Err(CONNECT_E_ADVISELIMIT.into());
-        }
-        let sink: ITfLangBarItemSink = punk
-            .cast()
-            .map_err(|_| windows::core::Error::from(CONNECT_E_CANNOTCONNECT))?;
-
-        let mut current = self.lang_bar_sink.lock();
-        if current.is_some() {
-            return Err(CONNECT_E_ADVISELIMIT.into());
-        }
-        *current = Some(sink);
-        Ok(1)
+        // SAFETY: TSF supplies a GUID for the duration of this callback.
+        self.language_button.advise(unsafe { riid.as_ref() }, punk)
     }
 
-    fn UnadviseSink(&self, dwcookie: u32) -> Result<()> {
-        if dwcookie != 1 {
-            return Err(CONNECT_E_NOCONNECTION.into());
-        }
-        if self.lang_bar_sink.lock().take().is_none() {
-            return Err(CONNECT_E_NOCONNECTION.into());
-        }
-        Ok(())
+    fn UnadviseSink(&self, cookie: u32) -> Result<()> {
+        self.language_button.unadvise(cookie)
     }
 }
 
@@ -1494,19 +1524,11 @@ impl ITfLangBarItem_Impl for TextService_Impl {
     }
 
     fn GetStatus(&self) -> Result<u32> {
-        Ok(if self.lang_bar_visible.load(Ordering::Acquire) {
-            0
-        } else {
-            TF_LBI_STATUS_HIDDEN
-        })
+        self.language_button.status()
     }
 
     fn Show(&self, fshow: BOOL) -> Result<()> {
-        let visible = fshow.as_bool();
-        if self.lang_bar_visible.swap(visible, Ordering::AcqRel) != visible {
-            self.notify_lang_bar_flags(TF_LBI_STATUS);
-        }
-        Ok(())
+        self.language_button.show(fshow)
     }
 
     fn GetTooltipString(&self) -> Result<windows::core::BSTR> {
@@ -1538,19 +1560,7 @@ impl ITfLangBarItemButton_Impl for TextService_Impl {
 
     fn GetIcon(&self) -> Result<HICON> {
         let chinese = self.input.chinese();
-        use windows::Win32::UI::{
-            HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi},
-            WindowsAndMessaging::{GetForegroundWindow, SM_CXSMICON},
-        };
-        let size = unsafe {
-            let dpi = GetDpiForWindow(GetForegroundWindow());
-            GetSystemMetricsForDpi(SM_CXSMICON, if dpi == 0 { GetDpiForSystem() } else { dpi })
-        };
-        create_lang_bar_icon(
-            lang_bar_display(chinese).0,
-            crate::skin_runtime::taskbar_ink(),
-            size,
-        )
+        lang_bar::icon(lang_bar_display(chinese).0)
     }
 
     fn GetText(&self) -> Result<windows::core::BSTR> {
@@ -1578,9 +1588,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         let dispatch = self.candidate_dispatch.lock().take();
         drop(dispatch);
         let result = self.lifecycle.deactivate(remove_registration);
-        if !self.lifecycle.has_language_bar() {
-            self.lang_bar_sink.lock().take();
-        }
+        self.release_button_sinks();
         *self.focus_doc_mgr.lock() = None;
 
         // 清理状态机内部缓冲。
@@ -1708,9 +1716,8 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
 
         if let Some(ref punk) = punk_self_later {
             if !self.lifecycle.has_language_bar() {
-                match self.register_language_bar(punk) {
-                    Ok(()) => self.lifecycle.record(Registration::LanguageBar),
-                    Err(error) => log::warn!("[TSF] 注册语言栏按钮失败: {error}"),
+                if let Err(error) = self.register_language_bar(punk) {
+                    log::warn!("[TSF] 注册语言栏按钮失败: {error}");
                 }
             }
             if let Err(error) = self.register_compartment_sink(punk) {
@@ -1770,9 +1777,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
 
         let activated = self.lifecycle.finish_activation(remove_registration);
         if !matches!(activated, Ok(true)) {
-            if !self.lifecycle.has_language_bar() {
-                self.lang_bar_sink.lock().take();
-            }
+            self.release_button_sinks();
             self.input.terminated();
             *self.ga_input.lock() = 0;
             *self.ga_converted.lock() = 0;
@@ -2004,10 +2009,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Result<BOOL> {
-        if !self.prepare_context(_pic.as_ref())? {
+        if !self.prepare_key(_pic.as_ref(), wparam)? {
             return Ok(BOOL(0));
         }
-        if self.quick_word_key(wparam.0) {
+        if self.quick_word_key(wparam.0) || self.width_key(wparam) {
             return Ok(BOOL(1));
         }
         let event = self.translated_key(wparam, lparam);
@@ -2052,12 +2057,18 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnKeyDown(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
-        if !self.prepare_context(pic.as_ref())? {
+        if !self.prepare_key(pic.as_ref(), wparam)? {
             return Ok(BOOL(0));
         }
         if self.quick_word_key(wparam.0) {
             if lparam.0 & (1 << 30) == 0 {
                 self.open_quick_word(pic.as_ref())?;
+            }
+            return Ok(BOOL(1));
+        }
+        if self.width_key(wparam) {
+            if lparam.0 & (1 << 30) == 0 {
+                self.width_button.toggle();
             }
             return Ok(BOOL(1));
         }
@@ -2088,6 +2099,18 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             self.input.clear_prediction_context();
             return Ok(BOOL(0));
         };
+        if !self.input.chinese() {
+            // Direct English bypasses context capture, assistance and candidates.
+            let handled = self.input.handle_in_context(
+                pic.as_ref()
+                    .map_or(0, |context| context.as_raw() as usize as u64),
+                event,
+                false,
+                None,
+                |op| self.run_edit(op, pic.as_ref()),
+            );
+            return Ok(BOOL(handled as i32));
+        }
         let config = self.config_snapshot();
         if config.prediction.enabled
             || (config.personal.collect || config.frequency.record)
@@ -2129,8 +2152,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             .and_then(|context| context.cast::<IUnknown>().ok())
             .map(|context| context.as_raw() as usize as u64)
             .unwrap_or(0);
-        // An unmatched number can now be inserted by the IME itself. Count it for
-        // decimal punctuation only after the host accepts the combined edit.
+        // A direct full-width digit or unmatched selection digit counts only
+        // after the host accepts the corresponding edit.
         let suffix = match event {
             InputEvent::Char(c @ '0'..='9') if config.basic.ascii_punctuation_after_digit => {
                 let view = self.candidate_tx.load();
@@ -2139,10 +2162,21 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 } else {
                     c as usize - '0' as usize
                 };
-                view.items
-                    .first()
-                    .filter(|_| slot > view.items.len())
-                    .map(|first| format!("{}{c}", first.text))
+                let digit = if self.input.full_width()
+                    && self.input.mode() == core_engine::InputMode::Main
+                {
+                    core_engine::config::CharacterWidth::Full.direct(c)
+                } else {
+                    c
+                };
+                if view.items.is_empty() && digit != c {
+                    Some(digit.to_string())
+                } else {
+                    view.items
+                        .first()
+                        .filter(|_| slot > view.items.len())
+                        .map(|first| format!("{}{digit}", first.text))
+                }
             }
             _ => None,
         };
@@ -2240,6 +2274,30 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn width_button_changes_the_session_without_switching_language() {
+        let service = com_text_service();
+        let width: ITfLangBarItemButton = service.width_button.to_interface();
+        let language: ITfLangBarItemButton = service.to_interface();
+        let mut info = TF_LANGBARITEMINFO::default();
+        unsafe {
+            width.GetInfo(&mut info).unwrap();
+            assert_ne!(info.guidItem, GUID_LBI_INPUTMODE);
+            assert_eq!(width.GetText().unwrap().to_string(), "半");
+            assert!(!service.input.test_key(&InputEvent::Space, false));
+            width
+                .OnClick(TF_LBI_CLK_LEFT, POINT::default(), ptr::null())
+                .unwrap();
+            assert_eq!(width.GetText().unwrap().to_string(), "全");
+            assert!(service.input.test_key(&InputEvent::Space, false));
+            assert_eq!(language.GetText().unwrap().to_string(), "中");
+            width
+                .OnClick(TF_LBI_CLK_LEFT, POINT::default(), ptr::null())
+                .unwrap();
+            assert_eq!(width.GetText().unwrap().to_string(), "半");
+        }
     }
 
     #[test]

@@ -113,6 +113,17 @@ fn to_char(vk: u16, lparam: isize) -> Option<char> {
     }
 }
 
+/// A full-width English key never invokes Chinese punctuation or selection rules.
+pub fn direct_key(wparam: usize, lparam: isize) -> Option<InputEvent> {
+    let vk = wparam as u16;
+    if vk == VK_SPACE.0 {
+        return Some(InputEvent::Space);
+    }
+    to_char(vk, lparam)
+        .filter(char::is_ascii_alphanumeric)
+        .map(InputEvent::Char)
+}
+
 fn classify_printable_char(c: char, vk: u16) -> InputEvent {
     // Keep the layout's decimal separator and arithmetic operators literal.
     if (VK_MULTIPLY.0..=VK_DIVIDE.0).contains(&vk) {

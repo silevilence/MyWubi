@@ -214,6 +214,10 @@ impl SemanticEngine {
         &self.sm
     }
 
+    pub(crate) fn set_width(&mut self, width: CharacterWidth) {
+        self.sm.width = width;
+    }
+
     pub(crate) fn set_frequency(&mut self, ranking: Arc<crate::frequency::Ranking>) {
         self.sm.frequency = ranking;
     }
@@ -993,9 +997,10 @@ impl SemanticEngine {
                 self.sm.on_code_char(c)
             }
             Action::InputText(c, TextIntent::Normal)
-                if self.persistent_english() && !c.is_alphabetic() =>
+                if self.sm.mode == InputMode::Main
+                    || (self.persistent_english() && !c.is_alphabetic()) =>
             {
-                self.insert_literal(&c.to_string())
+                self.insert_literal(&self.sm.width.direct(c).to_string())
             }
             Action::InputText(c, TextIntent::Normal)
                 if self.sm.mode != InputMode::Main && c.is_ascii_digit() =>
@@ -1019,25 +1024,17 @@ impl SemanticEngine {
             Action::CommitPreferred | Action::CommitRaw if self.sm.spelling.is_empty() => {
                 Transition::None
             }
-            Action::CommitPreferred => self
-                .sm
-                .take_current(false)
-                .map_or(Transition::None, |(text, _)| Transition::Commit(text)),
-            Action::CommitRaw => self
-                .sm
-                .take_current(true)
-                .map_or(Transition::None, |(text, _)| Transition::Commit(text)),
+            Action::CommitPreferred => Transition::Commit(self.take_text(false)),
+            Action::CommitRaw => Transition::Commit(self.take_text(true)),
             Action::Space if self.persistent_english() => {
-                let mut text = self
-                    .sm
-                    .take_current(false)
-                    .map_or_else(String::new, |(text, _)| text);
-                text.push(' ');
+                let mut text = self.take_text(false);
+                text.push(self.sm.width.direct(' '));
                 Transition::Commit(text)
             }
             Action::Enter if self.persistent_english() && self.sm.spelling.is_empty() => {
                 Transition::Passthrough(InputEvent::Enter)
             }
+            Action::Enter if self.persistent_english() => Transition::Commit(self.take_text(true)),
             Action::Backspace if self.persistent_english() && self.sm.spelling.is_empty() => {
                 Transition::Passthrough(InputEvent::Backspace)
             }
@@ -1066,16 +1063,25 @@ impl SemanticEngine {
         ActionResult::from_transition(transition)
     }
 
+    fn take_text(&mut self, raw: bool) -> String {
+        let convert = self.persistent_english()
+            && self.sm.width == CharacterWidth::Full
+            && (raw || self.sm.candidates.is_empty());
+        let Some((text, _)) = self.sm.take_current(raw) else {
+            return String::new();
+        };
+        if convert {
+            text.chars().map(|c| self.sm.width.direct(c)).collect()
+        } else {
+            text
+        }
+    }
+
     fn insert_literal(&mut self, literal: &str) -> Transition {
         if literal.is_empty() {
             return Transition::None;
         }
-        let previous = if self.sm.mode == InputMode::Main {
-            self.sm.take_current(false)
-        } else {
-            self.sm.take_current(true)
-        };
-        let text = previous.map_or_else(String::new, |(text, _)| text);
+        let text = self.take_text(self.sm.mode != InputMode::Main);
         self.sm.commit_with_literal(text, literal)
     }
 

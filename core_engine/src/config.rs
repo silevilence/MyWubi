@@ -185,6 +185,9 @@ pub struct Basic {
     /// 中文主模式无码时，哪些大写字母可以开始临时英文。
     #[serde(default)]
     pub uppercase_english: UppercaseEnglish,
+    /// 每次启动时的字符宽度，运行中切换不写回配置。
+    #[serde(default)]
+    pub character_width: CharacterWidth,
     /// 标点输入处理策略。
     #[serde(default)]
     pub punctuation_mode: PunctuationMode,
@@ -227,6 +230,27 @@ pub enum UppercaseEnglish {
     #[default]
     Shift,
     All,
+}
+
+/// 只用于直接输入的字符。候选文本、编码和临时英文不做整串转换。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CharacterWidth {
+    #[default]
+    Half,
+    Full,
+}
+
+impl CharacterWidth {
+    pub fn direct(self, c: char) -> char {
+        match (self, c) {
+            (Self::Full, ' ') => '\u{3000}',
+            (Self::Full, 'a'..='z' | 'A'..='Z' | '0'..='9') => {
+                char::from_u32(c as u32 + 0xfee0).unwrap_or(c)
+            }
+            _ => c,
+        }
+    }
 }
 
 /// 标点输入处理策略。
@@ -287,9 +311,22 @@ pub enum QuickWordKey {
     Disabled,
 }
 
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidthKey {
+    #[default]
+    ShiftSpace,
+    CtrlShiftSpace,
+    ShiftF12,
+    CtrlShiftF12,
+    Disabled,
+}
+
 /// 快捷键配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hotkey {
+    #[serde(default)]
+    pub toggle_width: WidthKey,
     #[serde(default)]
     pub quick_word: QuickWordKey,
     /// 下一页键。
@@ -320,6 +357,7 @@ impl Default for Basic {
             show_code_hints: true,
             menu_pinyin: true,
             uppercase_english: UppercaseEnglish::default(),
+            character_width: CharacterWidth::default(),
             punctuation_mode: PunctuationMode::BufferedCommit,
             ascii_punctuation_after_digit: false,
             ignore_unmatched_candidate_digit: false,
@@ -353,6 +391,7 @@ impl Default for DictionaryCfg {
 impl Default for Hotkey {
     fn default() -> Self {
         Self {
+            toggle_width: WidthKey::default(),
             quick_word: Default::default(),
             page_next: default_page_next(),
             page_prev: default_page_prev(),
@@ -591,6 +630,14 @@ impl Config {
     }
 
     fn validate_hotkey_conflicts(&self) -> Result<(), Error> {
+        if self.hotkey.toggle_width == WidthKey::CtrlShiftF12
+            && self.hotkey.quick_word == QuickWordKey::CtrlShiftF12
+        {
+            return Err(Error::Invalid(
+                "hotkey.toggle_width".into(),
+                "全半角切换与快速造词都使用 Ctrl + Shift + F12，请更换其中一个快捷键".into(),
+            ));
+        }
         let bindings = [
             ("hotkey.page_next", self.hotkey.page_next.as_str()),
             ("hotkey.page_prev", self.hotkey.page_prev.as_str()),

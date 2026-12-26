@@ -84,6 +84,7 @@ data class KeyboardModel(
     val epoch: Long = 0, val enabled: Boolean = false, val spelling: String = "",
     val status: String = "正在加载码表…", val statusError: Boolean = false,
     val base: String = "Main", val temporary: String? = null,
+    val fullWidth: Boolean = false,
     val pinyinAvailable: Boolean = false, val modesAvailable: Boolean = false, val candidates: List<CandidateItem> = emptyList(),
     val partialWindow: Boolean = false, val query: String = "{}", val total: Int = 0, val offset: Int = 0,
     val layout: String = "letters", val enterLabel: String = "回车", val privateInput: Boolean = false,
@@ -332,7 +333,10 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                                     }
                                     Box {
                                         ToolbarIconButton(R.drawable.ic_emoji, "特殊输入", enabled=baseEnabled) { specialMenu=true }
-                                        SpecialCategoryMenu(model,!showCandidates && specialMenu && baseEnabled,quickWord={specialMenu=false; dispatch("QuickWord")},dismiss={specialMenu=false}) { mode ->
+                                        SpecialCategoryMenu(model,!showCandidates && specialMenu && baseEnabled,
+                                            quickWord={specialMenu=false; dispatch("QuickWord")},
+                                            toggleWidth={specialMenu=false; dispatch("ToggleWidth")},
+                                            dismiss={specialMenu=false}) { mode ->
                                             specialMenu=false
                                             dispatch(JSONObject().put("BeginTemporary",mode))
                                             dispatch("BrowseExpressions")

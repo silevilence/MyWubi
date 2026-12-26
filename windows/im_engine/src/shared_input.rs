@@ -34,6 +34,7 @@ pub(super) enum Command {
     Pump,
     Recover,
     Gate(bool),
+    ToggleWidth,
     LoseFocus,
     Terminate,
     Reload,
@@ -57,6 +58,8 @@ enum Response {
 #[derive(Default, Serialize, Deserialize)]
 struct State {
     chinese: bool,
+    #[serde(default)]
+    full_width: bool,
     selecting: bool,
     prediction: bool,
     mode: InputMode,
@@ -68,6 +71,7 @@ impl State {
     fn read(input: &InputSession) -> Self {
         Self {
             chinese: input.chinese(),
+            full_width: input.full_width(),
             selecting: input.selecting(),
             prediction: input.has_prediction(),
             mode: input.mode(),
@@ -113,6 +117,7 @@ impl Command {
             Self::Pump => return input.pump_prediction(),
             Self::Recover => return input.recover(edit),
             Self::Gate(chinese) => input.set_chinese(chinese, edit),
+            Self::ToggleWidth => return input.toggle_width(),
             Self::LoseFocus => input.lose_focus(edit),
             Self::Terminate => input.terminated(),
             Self::Reload => input.reload(runtime, edit),
