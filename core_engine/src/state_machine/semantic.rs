@@ -1037,10 +1037,16 @@ impl SemanticEngine {
                 InputEvent::PagePrev
             }),
         };
-        if !legacy && self.sm.mode == InputMode::Main && self.profile == BehaviorProfile::TouchV1 {
-            self.temporary = None;
-            if self.base == BaseMode::English {
-                self.sm.mode = InputMode::English;
+        if !legacy && self.profile == BehaviorProfile::TouchV1 {
+            match self.sm.mode {
+                InputMode::Pinyin => self.temporary = Some(TemporaryMode::Pinyin),
+                InputMode::Main => {
+                    self.temporary = None;
+                    if self.base == BaseMode::English {
+                        self.sm.mode = InputMode::English;
+                    }
+                }
+                _ => {}
             }
         }
         ActionResult::from_transition(transition)

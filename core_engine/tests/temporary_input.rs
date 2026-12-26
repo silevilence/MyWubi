@@ -37,6 +37,23 @@ fn enter(sm: &mut StateMachine, index: usize) {
 }
 
 #[test]
+fn menu_accepts_the_first_pinyin_letter_without_a_number() {
+    let mut direct = setup();
+    let mut numbered = setup();
+    type_text(&mut direct, "`");
+    assert_eq!(direct.mode(), InputMode::Menu);
+    enter(&mut numbered, 1);
+    for c in "ni'hao".chars() {
+        assert_eq!(direct.handle(E::Char(c)), numbered.handle(E::Char(c)));
+        assert_eq!(direct.mode(), InputMode::Pinyin);
+    }
+    assert_eq!(direct.spelling(), "ni'hao");
+    assert_eq!(direct.handle(E::Space), T::Commit("你好".into()));
+    type_text(&mut direct, "a");
+    assert_eq!(direct.candidates(), ["主"]);
+}
+
+#[test]
 fn commits_once_and_the_next_key_uses_the_main_table() {
     for (mode, text, event, expected) in [
         (1, "nihao", E::Space, "你好"),
@@ -88,6 +105,7 @@ fn unavailable_modes_remain_in_menu_and_english_without_dictionary_works() {
     let mut sm = setup();
     sm.set_temporary_tables(Arc::default());
     enter(&mut sm, 1);
+    type_text(&mut sm, "ni");
     assert_eq!(sm.mode(), InputMode::Menu);
     sm.handle(E::Char('2'));
     type_text(&mut sm, "hello");

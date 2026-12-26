@@ -140,6 +140,7 @@ pub struct StateMachine {
     /// 超过最大编码长度时，已有候选则先上屏首选并把新按键作为下一轮编码。
     commit_on_max_code_overflow: bool,
     pub(crate) ignore_unmatched_candidate_digit: bool,
+    pub(crate) menu_pinyin: bool,
     /// 原始输入缓冲区：保存用户当前已输入但尚未上屏的字符串。
     spelling: String,
     /// 当前候选页。
@@ -222,6 +223,7 @@ impl StateMachine {
             max_code_len: max_code_len.max(1),
             commit_on_max_code_overflow,
             ignore_unmatched_candidate_digit: false,
+            menu_pinyin: true,
             spelling: String::new(),
             page: 0,
             candidates: Vec::new(),

@@ -11,6 +11,13 @@ impl StateMachine {
         }
         if self.mode == InputMode::Menu {
             match event {
+                InputEvent::Char(c @ 'a'..='z')
+                    if self.menu_pinyin && self.temporary.pinyin.is_some() =>
+                {
+                    self.mode = InputMode::Pinyin;
+                    self.reset_candidates();
+                    return self.handle_temporary(InputEvent::Char(c));
+                }
                 InputEvent::PageNext if self.page + 1 < self.total_pages() => {
                     self.page += 1;
                     return self.refresh_temporary();

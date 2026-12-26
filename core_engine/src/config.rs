@@ -179,6 +179,9 @@ pub struct Basic {
     /// 候选编码不全时显示后续编码提示。
     #[serde(default = "default_true")]
     pub show_code_hints: bool,
+    /// 模式菜单中用第一个小写字母开始临时拼音。
+    #[serde(default = "default_true")]
+    pub menu_pinyin: bool,
     /// 标点输入处理策略。
     #[serde(default)]
     pub punctuation_mode: PunctuationMode,
@@ -303,6 +306,7 @@ impl Default for Basic {
             auto_commit_unique: true,
             commit_on_max_code_overflow: true,
             show_code_hints: true,
+            menu_pinyin: true,
             punctuation_mode: PunctuationMode::BufferedCommit,
             ascii_punctuation_after_digit: false,
             ignore_unmatched_candidate_digit: false,

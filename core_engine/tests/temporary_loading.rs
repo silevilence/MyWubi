@@ -7,6 +7,36 @@ static NEXT_BUNDLE: AtomicU64 = AtomicU64::new(0);
 struct Bundle(PathBuf);
 
 #[test]
+fn menu_pinyin_respects_custom_trigger_settings_and_table_availability() {
+    use core_engine::{runtime::RuntimeSnapshot, Config, InputEvent as Key, InputMode};
+    let bundle = Bundle::new();
+    bundle.write(
+        "main.dict",
+        "---\ntemporary:\n  key: '/'\n  pinyin_table: py.dict\n---\na\t主\n",
+    );
+    let open = |settings: &str| {
+        let mut config = Config::from_str(settings).unwrap();
+        config.dictionary.system_table = "main.dict".into();
+        config.dictionary.enable_user_dict = false;
+        let mut sm = RuntimeSnapshot::initial_from_config(bundle.0.join("config.toml"), config)
+            .unwrap()
+            .state_machine();
+        sm.handle(Key::Char('/'));
+        sm.handle(Key::Char('n'));
+        sm
+    };
+    assert_eq!(open("").mode(), InputMode::Menu);
+    bundle.write("py.dict", "---\ntype: pinyin\n---\nni\t你\n");
+    assert_eq!(open("").candidates(), ["你"]);
+    let mut sm = open("[basic]\nmenu_pinyin = false");
+    assert_eq!(sm.mode(), InputMode::Menu);
+    assert!(sm.spelling().is_empty());
+    sm.handle(Key::Char('1'));
+    sm.handle(Key::Char('n'));
+    assert_eq!(sm.candidates(), ["你"]);
+}
+
+#[test]
 fn capability_loading_does_not_require_desktop_entry_or_hotkeys() {
     let bundle = Bundle::new();
     bundle.write(

@@ -149,6 +149,10 @@ private fun SettingsScreen(model: SettingsModel, diagnostics: DiagnosticViewMode
                     for ((key, label) in listOf("auto_commit_unique" to "唯一候选自动上屏", "commit_on_max_code_overflow" to "超过最大码长时顶字", "show_code_hints" to "显示候选编码提示")) {
                         SettingToggle(label, basic.getBoolean(key), !model.busy) { model.change("basic", key, it) }
                     }
+                    SettingToggle("模式菜单中输入小写字母直接进入拼音", basic.getBoolean("menu_pinyin"), !model.busy) {
+                        model.change("basic", "menu_pinyin", it)
+                    }
+                    Text("需配置拼音码表。软键盘可直接点拼音键。", style = MaterialTheme.typography.bodySmall)
                     SettingToggle("启用用户词库", dict.getBoolean("enable_user_dict"), !model.busy) { model.change("dictionary", "enable_user_dict", it) }
                     HorizontalDivider()
                     val frequency = config.getJSONObject("frequency")

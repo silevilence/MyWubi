@@ -13,6 +13,8 @@ auto_commit_unique = true
 commit_on_max_code_overflow = true
 # 候选编码不全时显示后续编码提示
 show_code_hints = true
+# 模式菜单中输入小写字母直接进入临时拼音
+menu_pinyin = true
 # 标点输入: "buffered_commit" 加入缓冲后最后一起上屏, "direct_commit" 立即上屏
 punctuation_mode = "buffered_commit"
 # Windows：刚输入数字时，紧接着的标点使用英文形式

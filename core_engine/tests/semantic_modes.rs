@@ -19,6 +19,19 @@ fn text(engine: &mut SemanticEngine, text: &str) {
 }
 
 #[test]
+fn typing_from_the_mode_chooser_publishes_a_temporary_pinyin_session() {
+    let mut e = engine(BehaviorProfile::TouchV1);
+    e.dispatch(Action::OpenModeChooser);
+    e.dispatch(Action::MoveCandidatePage(true));
+    text(&mut e, "n");
+    assert_eq!(e.temporary_mode(), Some(TemporaryMode::Pinyin));
+    assert_eq!(e.state_machine().page(), 0);
+    assert_eq!(e.state_machine().candidates(), ["你"]);
+    e.dispatch(Action::Cancel);
+    assert_eq!(e.temporary_mode(), None);
+}
+
+#[test]
 fn persistent_english_and_temporary_pinyin_restore_base_without_entry_key() {
     let mut e = engine(BehaviorProfile::TouchV1);
     e.dispatch(Action::SetBaseMode(BaseMode::English));

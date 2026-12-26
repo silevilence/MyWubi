@@ -107,7 +107,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             }
         });
         ui.small("万能键由当前码表 YAML 头配置，请在“码表与词库”面板编辑。");
-
+    });
+    crate::ui_style::card(ui, "输入习惯", |ui| {
+        if ui
+            .checkbox(
+                &mut state.config.basic.menu_pinyin,
+                "模式菜单中输入小写字母直接进入拼音",
+            )
+            .changed()
+        {
+            state.mark_dirty();
+        }
+        ui.small("需配置拼音码表。仍可按数字选择其他模式。");
         if ui
             .checkbox(
                 &mut state.config.basic.ascii_punctuation_after_digit,
