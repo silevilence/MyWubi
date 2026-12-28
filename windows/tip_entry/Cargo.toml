@@ -2,7 +2,7 @@
 name = "tip_entry"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 build = "../im_engine/build.rs"
 
 [build-dependencies]

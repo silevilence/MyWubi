@@ -6,7 +6,7 @@
 
 [AUTHORS](https://github.com/rime/rime-wubi/blob/152a0d3f3efe40cae216d1e3b338242446848d07/AUTHORS) 逐文件标明码表来自 Yu Yuwei 的 ibus-table，并记录原始工作归属；[LICENSE](https://github.com/rime/rime-wubi/blob/152a0d3f3efe40cae216d1e3b338242446848d07/LICENSE) 为 LGPL v3。[Debian 版权核查](https://metadata.ftp-master.debian.org/changelogs/main/r/rime-wubi/rime-wubi_0.0~git20231025.152a0d3-1_copyright) 也将该数据标为 LGPL-3.0。文件头中的 Wozy、Chen Xing、Yu Yuwei、Gong Chen 等原始归属一并保留。
 
-集成方式：单独分发可替换、可编辑的 UTF-8 码表，不编译进输入法算法；修改后的数据仍按 LGPL-3.0 提供，完整 LGPL/GPL、作者及修改说明内嵌并另存。程序代码继续采用 MIT，不能把码表也声称为 MIT。按这些条件转换和再分发与当前项目使用方式相容。Windows 正式/简易包和 Android 资源包含许可；单独分享码表时也有内嵌声明。编辑器重新保存会丢失注释，再分发编辑结果须随附完整许可与修改说明，详见码表 README。
+集成方式：单独分发可替换、可编辑的 UTF-8 码表，不编译进输入法算法；修改后的数据仍按 LGPL-3.0 提供，完整 LGPL/GPL、作者及修改说明内嵌并另存。程序代码采用 [MITNC-1.0](../LICENSE)，码表保留各自许可。按这些条件转换和再分发与当前项目使用方式相容。Windows 正式/简易包和 Android 资源包含许可；单独分享码表时也有内嵌声明。编辑器重新保存会丢失注释，再分发编辑结果须随附完整许可与修改说明，详见码表 README。
 
 比较时也查看了 KyleBing 的极点方案；本次采用官方基础表，依据是其逐文件归属记录及 Debian 已分发的具体版本。没有将其他项目的仓库级 LICENSE 自动视为它所引用的一切词库的授权。
 

@@ -4,7 +4,7 @@
 
 `wubi86.dict` 已替换开发占位表，使用 [Rime 官方五笔 86](https://github.com/rime/rime-wubi) 的固定提交 `152a0d3f3efe40cae216d1e3b338242446848d07`，保留 **136,239 条**字词。该版本也由 [Debian rime-data-wubi](https://packages.debian.org/sid/rime-data-wubi) 分发；这是选择其作为稳定基础表的依据，不代表保证所有用词习惯或热词覆盖。
 
-数据按 **LGPL-3.0** 分发，与本项目程序代码的 MIT 许可分开。`.dict` 是可直接修改的 UTF-8 源码表，文件内嵌上游作者、修改说明、完整 LGPL 与 GPL 文本；`licenses/rime-wubi-AUTHORS.txt`、`licenses/rime-wubi-LICENSE.txt`、`licenses/GPL-3.0.txt` 另存原文。发布和分享时保留这些声明，修改后的码表继续按 LGPL-3.0 提供可编辑形式。GPL 文本复用本机 Git for Windows 所附 XZ 的标准 `COPYING.GPLv3`，脚本校验其 SHA-256；规范文本见 [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html)。
+数据按 **LGPL-3.0** 分发，与本项目程序代码的 [MITNC-1.0](../LICENSE) 许可分开。`.dict` 是可直接修改的 UTF-8 源码表，文件内嵌上游作者、修改说明、完整 LGPL 与 GPL 文本；`licenses/rime-wubi-AUTHORS.txt`、`licenses/rime-wubi-LICENSE.txt`、`licenses/GPL-3.0.txt` 另存原文。发布和分享时保留这些声明，修改后的码表继续按 LGPL-3.0 提供可编辑形式。GPL 文本复用本机 Git for Windows 所附 XZ 的标准 `COPYING.GPLv3`，脚本校验其 SHA-256；规范文本见 [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html)。
 
 默认配置已关联同目录下的 `pinyin.dict`、`english.dict`，并开启五笔反查。Windows 在空编码时按反引号，再按 `1` 进入拼音、`2` 进入英文；Android 使用键盘的拼音入口。输入 `nihao` 可选「你好」，拼音候选同时提示对应五笔编码，一次上屏后返回主模式。两端现有码表编辑界面可修改辅助表和反查配置；Windows 还可修改入口键。
 
@@ -35,7 +35,7 @@ max_code_len: 4
 | `pinyin.dict` | 65,125 | [Rime 袖珍简化字拼音](https://github.com/rime/rime-pinyin-simp)，固定提交 `0c6861ef7420ee780270ca6d993d18d4101049d0` | Apache-2.0 |
 | `english.dict` | 79,650 | [SCOWL](https://wordlist.aspell.net/other/) 2020.12.07 | SCOWL 及各组件的宽松许可，详见完整 Copyright |
 
-这两个文件允许按其条款提交 Git、修改和再分发，不因项目代码采用 MIT 而变更其原有许可。完整许可、归属和修改说明已嵌入各自 `.dict` 的注释中；`licenses/` 另存上游原文，供审阅。现有构建和打包流程复制 `.dict` 时会同时带走内嵌声明。
+这两个文件允许按其条款提交 Git、修改和再分发，不因项目代码采用 MITNC-1.0 而变更其原有许可。完整许可、归属和修改说明已嵌入各自 `.dict` 的注释中；`licenses/` 另存上游原文，供审阅。现有构建和打包流程复制 `.dict` 时会同时带走内嵌声明。
 
 ## 在 MyWubi 中使用
 

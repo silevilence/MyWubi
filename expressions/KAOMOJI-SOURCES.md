@@ -6,7 +6,7 @@
 
 1. [kaomojiya-collection/kaomoji-collection](https://github.com/kaomojiya-collection/kaomoji-collection/tree/2ca1b394345a437bbec9e9b9445d1dd75ae3f7d4)：固定提交 `2ca1b394345a437bbec9e9b9445d1dd75ae3f7d4`。README 明确将 `kaomoji.json` 列为完整数据集，标示由 Kaomojiya 整理，仓库整体使用 MIT，版权主体 Kaomojiya。原始 README 与 LICENSE 已归档。其[来源站点条款](https://www.kaomojiya.org/terms-of-service)允许个人/商业使用颜文字，同时禁止自动化批量采集网站；本次使用明确发布的 MIT 仓库数据，没有抓取站点集合。
 2. [kaomojikan/kaomoji-data](https://github.com/kaomojikan/kaomoji-data/tree/60c92ea4e85279ad42ff525e9a40464ebeb1003e)：固定提交 `60c92ea4e85279ad42ff525e9a40464ebeb1003e`。README 明确说明整理、分类和元数据为 MIT；仓库 LICENSE 版权主体 kaomojikan。与其[网站条款](https://kaomojikan.com/terms)对单个颜文字使用的说明相符；不复制网站解说、角色或版面，不进行网站批量抓取。
-3. 中文分类映射由本项目编写，按项目 MIT 许可提供，声明见 `licenses/MyWubi-MIT.txt`。映射针对已发布类别含义，不使用上游罗马字类别或日语读音作为编码。
+3. 中文分类映射由本项目编写，按独立的 MIT 许可提供，声明见 `licenses/MyWubi-MIT.txt`。映射针对已发布类别含义，不使用上游罗马字类别或日语读音作为编码。
 
 接受上述两个有明确数据范围和再分发许可的固定仓库版本。原始文件与 SHA-256 在 `kaomoji-sources.json`，每个输出标明一个或两个上游来源及中文映射来源；完整许可文本也写入 `.mwe`，因此单独导出词库不会丢失声明。不据此宣称对互联网全部颜文字的权利已核验；以后新增来源须独立核对，不沿用本结论。
 

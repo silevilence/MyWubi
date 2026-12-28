@@ -14,7 +14,7 @@
 
 格式及字段见 [契约](../../docs/skin-package-format.md)，操作步骤见 [作者指南](../../docs/skin-author-guide.md)。
 `assets/bamboo-paper.png` 是通过内置 imagegen 生成并人工选用的原始 PNG，未做裁切或改色。
-它是静态装饰，不含键位；两端文字和状态反馈使用原生参数样式。素材随本仓库 MIT 许可提供。
+它是静态装饰，不含键位；两端文字和状态反馈使用原生参数样式。素材随本仓库 [MITNC-1.0](../../LICENSE) 许可提供。
 生成提示和来源记录在 [provenance.md](provenance.md)。
 
 复用仓库素材重新生成到一个新目录：
