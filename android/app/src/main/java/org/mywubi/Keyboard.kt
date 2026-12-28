@@ -233,6 +233,14 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
             // Reserve the same single text line while idle, composing or showing predictions.
             val showSpelling = model.spelling.isNotEmpty() && !model.privateInput
             val showClipboard = model.clipboard != null && model.expression == null && model.spelling.isEmpty() && model.candidates.isEmpty() && !model.privateInput
+            val dismissPrediction: @Composable () -> Unit = {
+                if (model.prediction) {
+                    ToolbarIconButton(R.drawable.ic_close, "关闭本次预测", enabled=model.enabled) {
+                        expanded = false
+                        dispatch("Cancel")
+                    }
+                }
+            }
             if (showExpanded) {
                 Row(Modifier.fillMaxWidth().heightIn(min=48.dp), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                     val heading = if (showSpelling) model.spelling else if (model.prediction) "字词预测" else "全部候选"
@@ -252,6 +260,7 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                             overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         Text("${model.total} 个候选", color=colors.onSurfaceVariant, fontSize=12.sp, maxLines=1)
                     }
+                    dismissPrediction()
                     ToolbarIconButton(R.drawable.ic_collapse_candidates, "收起") { expanded=false }
                     IconButton(onClick=hideKeyboard,
                         modifier=Modifier.size(48.dp).imeAction("收起键盘", true, hideKeyboard)) {
@@ -295,6 +304,7 @@ private fun KeyboardSurface(model: KeyboardModel, latest: State<KeyboardModel>, 
                                     }
                                 }
                             }
+                            dismissPrediction()
                             ToolbarIconButton(R.drawable.ic_expand_candidates, "展开") {
                                 if (model.partialWindow) dispatch(LoadCandidateWindow(model.query))
                                 expanded = true

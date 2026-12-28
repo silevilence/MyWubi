@@ -119,6 +119,8 @@ class KeyboardLayoutTest {
                     device.hasObject(By.desc("拼音").pkg("org.mywubi")))
                 assertTrue("Hide keyboard must remain available in $label",
                     device.hasObject(By.desc("收起键盘").pkg("org.mywubi")))
+                assertEquals("Only predictions should have a dismiss button in $label", next.prediction,
+                    device.hasObject(By.desc("关闭本次预测").pkg("org.mywubi").clickable(true)))
                 if (next.candidates.isNotEmpty()) {
                     val candidate = device.wait(Until.findObject(By.desc("候选 是，编码提示 j").pkg("org.mywubi")), 5000)
                         ?: error("Missing candidate in $label")
