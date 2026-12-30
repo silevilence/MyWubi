@@ -410,6 +410,13 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(HTTRANSPARENT as isize)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR if lparam.0 as u16 as u32 == HTCLIENT => {
+            if let Ok(cursor) = LoadCursorW(None, IDC_ARROW) {
+                SetCursor(Some(cursor));
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowData;
             if !ptr.is_null() {
@@ -880,6 +887,21 @@ mod tests {
             }
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    #[test]
+    fn candidate_body_uses_the_standard_arrow_cursor() {
+        let window = TestWindow::new(CandidateData {
+            spelling: "a".into(),
+            ..Default::default()
+        });
+        let set_cursor = ((WM_MOUSEMOVE << 16) | HTCLIENT) as isize;
+        assert_eq!(
+            window.send(WM_SETCURSOR, window.hwnd.0 as isize as usize, set_cursor),
+            1
+        );
+        let arrow = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap();
+        assert_eq!(unsafe { GetCursor() }, arrow);
     }
 
     #[test]
